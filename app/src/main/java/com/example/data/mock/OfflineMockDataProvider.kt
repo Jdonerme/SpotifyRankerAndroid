@@ -5,6 +5,7 @@ import com.example.data.api.RecentlyPlayedItem
 import com.example.data.store.ModifierPlaylistConfig
 import com.example.data.store.PlaylistConfig
 import com.example.domain.PlaylistRole
+import java.util.Locale
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -14,9 +15,10 @@ data class MockPlaylistData(
 )
 
 /**
- * Deterministic Offline / Mock Dev Mode dataset (Phase 1A) so all Phase 0 Auditor flows,
- * one-click fixes, Same-Recording Version Duplicates, and Phase 1 Elo Seeding + Rankings
- * can be exercised end-to-end with ZERO Spotify API calls while quota-blocked.
+ * Deterministic Offline / Mock Dev Mode dataset (scaled to 1,000 unique seeded tracks) so all
+ * Phase 0 Auditor flows, one-click fixes, Same-Recording Version Duplicates, Phase 1 Elo Seeding
+ * + Rankings, and Phase 2 Listening Sessions + Quick Compare can be exercised at realistic scale
+ * with ZERO Spotify API calls.
  */
 class OfflineMockDataProvider {
     private val mutex = Mutex()
@@ -158,7 +160,7 @@ class OfflineMockDataProvider {
         }
 
     private fun resetSync() {
-        // Tier 1 (10 ordered tracks -> linear 1800 down to 1600)
+        // Flagship Tier 1 (10 handcrafted + 90 generated = 100 tracks -> linear 1800 down to 1600)
         val t1Midnight = mockTrack("m_t1_01", "Midnight Skyline", "Solaris Drive", "Nocturne", 224_000, "USMOCK000001")
         val t1Velvet = mockTrack("m_t1_02", "Velvet Static", "Glass Harbor", "Afterglow", 205_000, "USMOCK000002")
         val t1Obsidian = mockTrack("m_t1_03", "Obsidian Echo", "Kestrel & Co.", "Mono Bloom", 248_000, "USMOCK000003")
@@ -170,12 +172,13 @@ class OfflineMockDataProvider {
         val t1Starlight = mockTrack("m_t1_09", "Starlight Overpass", "Vespera", "Highway 9", 239_000, "USMOCK000009")
         val t1Cinder = mockTrack("m_t1_10", "Cinder & Chrome", "Parallel Youth", "Night Shift", 217_000, "USMOCK000010")
 
+        val generatedTier1 = generateSyntheticTracks(tierNumber = 1, startSeq = 11, count = 90)
         tier1 = mutableListOf(
             t1Midnight, t1Velvet, t1Obsidian, t1PaperPlanes, t1Emerald,
             t1Golden, t1Drift, t1Cobalt, t1Starlight, t1Cinder,
-        )
+        ).apply { addAll(generatedTier1) }
 
-        // Tier 2 (10 tracks -> base 1400; includes 1 intentional exact cross-tier duplicate: t1Cinder)
+        // Flagship Tier 2 (9 handcrafted + 241 generated = 250 unique Tier 2 + 1 intentional cross-tier dup t1Cinder)
         val t2Neon = mockTrack("m_t2_01", "Neon Shoreline", "Tidal Circuit", "Waveforms", 208_000, "USMOCK000021")
         val t2Sunburst = mockTrack("m_t2_02", "Sunburst (2021 Remaster)", "The Echoes", "Sunburst Deluxe", 201_500, "USMOCK000022")
         val t2Glass = mockTrack("m_t2_03", "Glass Elevator", "Maren Vale", "Atrium", 195_000, "USMOCK000023")
@@ -186,13 +189,14 @@ class OfflineMockDataProvider {
         val t2Subway = mockTrack("m_t2_08", "Subway Sonata", "The Harborlines", "Line 4", 233_000, "USMOCK000028")
         val t2Quartz = mockTrack("m_t2_09", "Quartz Horizon", "Solaris Drive", "Refraction", 209_000, "USMOCK000029")
 
+        val generatedTier2 = generateSyntheticTracks(tierNumber = 2, startSeq = 10, count = 241)
         tier2 = mutableListOf(
             t2Neon, t2Sunburst, t2Glass, t2Signal, t2Amber,
             t2Monochrome, t2Breeze, t2Subway, t2Quartz,
             t1Cinder, // Intentional exact cross-tier duplicate (in Tier 1 & Tier 2)
-        )
+        ).apply { addAll(generatedTier2) }
 
-        // Tier 3 (9 tracks -> base 1200; includes ISRC version dup, Local file version dup, and Live non-dup)
+        // Flagship Tier 3 (9 handcrafted + 341 generated = 350 tracks -> base 1200)
         val t3MidnightSingle = mockTrack(
             id = "m_t3_isrc_dup",
             name = "Midnight Skyline - Single Version",
@@ -226,12 +230,15 @@ class OfflineMockDataProvider {
         val t3Harbor = mockTrack("m_t3_08", "Harbor Bells", "The Harborlines", "Dock 7", 253_000, "USMOCK000038")
         val t3Prism = mockTrack("m_t3_09", "Prism Alley", "Vespera", "Side Streets", 203_000, "USMOCK000039")
 
+        val generatedTier3 = generateSyntheticTracks(tierNumber = 3, startSeq = 10, count = 341)
         tier3 = mutableListOf(
             t3MidnightSingle, t3SunburstLocal, t3VelvetLive,
             t3Fading, t3Lantern, t3Copper, t3Cloud, t3Harbor, t3Prism,
-        )
+        ).apply { addAll(generatedTier3) }
 
-        // Tier 4 (optional -> base 1000)
+        // Flagship Tier 4 (6 handcrafted + 294 generated = 300 tracks -> base 1000)
+        // Total unique tiered tracks = 100 + 250 + 350 + 300 = 1,000 tracks!
+        val generatedTier4 = generateSyntheticTracks(tierNumber = 4, startSeq = 7, count = 294)
         tier4 = mutableListOf(
             mockTrack("m_t4_01", "Distant Freight", "Parallel Youth", "Outtakes", 230_000, "USMOCK000041"),
             mockTrack("m_t4_02", "Rain on Vinyl", "Glass Harbor", "Lo-Fi Tapes", 178_000, "USMOCK000042"),
@@ -239,7 +246,7 @@ class OfflineMockDataProvider {
             mockTrack("m_t4_04", "Tarmac Mirage", "Tidal Circuit", "Desert Run", 211_000, "USMOCK000044"),
             mockTrack("m_t4_05", "Silver Compass", "Maren Vale", "Northbound", 199_000, "USMOCK000045"),
             mockTrack("m_t4_06", "Last Ferry Home", "The Harborlines", "Midnight Pier", 246_000, "USMOCK000046"),
-        )
+        ).apply { addAll(generatedTier4) }
 
         // Extra orphan tracks sitting in Cumulative playlists (not in any source tier)
         val extraTrack1 = mockTrack("m_extra_01", "Ghost Frequency", "Static Loom", "Lost Tape", 215_000, "USMOCK000091")
@@ -275,19 +282,48 @@ class OfflineMockDataProvider {
         val unTieredTrack1 = mockTrack("m_untiered_01", "Unreleased Sketch", "Mystery Artist", "Demos", 180_000, "USMOCK000098")
         val unTieredTrack2 = mockTrack("m_untiered_02", "Forgotten B-Side", "Mystery Artist", "Demos", 190_000, "USMOCK000099")
 
-        // 5 Modifier Playlists testing additive stacking & NOT-in-Tier-1 guards:
-        modPromote = listOf(t1Emerald, t2Neon, t2Amber, t3Fading, unTieredTrack1)
+        // 5 Modifier Playlists testing additive stacking & NOT-in-Tier-1 guards (+ realistic sprinkle across 1,000 tracks)
+        modPromote = listOf(t1Emerald, t2Neon, t2Amber, t3Fading, unTieredTrack1) +
+            generatedTier2.take(15) + generatedTier3.take(10)
         modRankTodo = listOf(
             t1Velvet, // Ignored because it's in Tier 1!
             t2Glass, t2Signal, t3Copper, unTieredTrack2,
-        )
+        ) + generatedTier2.drop(15).take(12) + generatedTier3.drop(10).take(12)
         modHistoric = listOf(
             t1Midnight, // Ignored because it's in Tier 1!
             t2Neon,     // Stacks additively with Promote? (+75 + +40 = +115!)
             t3Lantern,
+        ) + generatedTier2.drop(27).take(10) + generatedTier3.drop(22).take(10)
+        modListenMore = listOf(t1Drift, t2Breeze, t3Cloud) +
+            generatedTier1.take(8) + generatedTier3.drop(32).take(12) + generatedTier4.take(10)
+        modDemote = listOf(t1Cinder, t2Monochrome, t3Harbor) +
+            generatedTier1.drop(80).take(6) + generatedTier2.drop(200).take(10)
+    }
+
+    private fun generateSyntheticTracks(
+        tierNumber: Int,
+        startSeq: Int,
+        count: Int,
+    ): List<NormalizedTrack> = List(count) { offset ->
+        val seq = startSeq + offset
+        val globalSeed = tierNumber * 1000 + seq
+        val adj = TITLE_ADJECTIVES[(globalSeed * 7 + offset) % TITLE_ADJECTIVES.size]
+        val noun = TITLE_NOUNS[(globalSeed * 13 + offset * 3) % TITLE_NOUNS.size]
+        val suffix = if (offset >= TITLE_ADJECTIVES.size) " Pt. ${(offset / TITLE_ADJECTIVES.size) + 1}" else ""
+        val artist = SYNTHETIC_ARTISTS[(globalSeed * 5 + offset) % SYNTHETIC_ARTISTS.size]
+        val album = ALBUM_NAMES[(globalSeed * 11 + offset) % ALBUM_NAMES.size]
+        val durationMs = 155_000L + ((globalSeed * 1931L) % 145_000L)
+        val id = String.format(Locale.US, "m_t%d_%04d", tierNumber, seq)
+        val isrc = String.format(Locale.US, "USM%d%08d", tierNumber, seq)
+
+        mockTrack(
+            id = id,
+            name = "$adj $noun$suffix",
+            artists = artist,
+            albumName = album,
+            durationMs = durationMs,
+            isrc = isrc,
         )
-        modListenMore = listOf(t1Drift, t2Breeze, t3Cloud)
-        modDemote = listOf(t1Cinder, t2Monochrome, t3Harbor)
     }
 
     private fun mockTrack(
@@ -309,4 +345,50 @@ class OfflineMockDataProvider {
         spotifyUrl = "https://open.spotify.com/track/$id",
         uri = "spotify:track:$id",
     )
+
+    companion object {
+        const val TARGET_UNIQUE_TIERED_TRACKS = 1000
+
+        private val TITLE_ADJECTIVES = listOf(
+            "Amber", "Arctic", "Astral", "Autumn", "Broken", "Cedar", "Cinder", "Cobalt",
+            "Copper", "Crimson", "Crystal", "Distant", "Drifting", "Electric", "Emerald", "Fading",
+            "Flicker", "Frozen", "Gilded", "Glass", "Golden", "Hollow", "Indigo", "Iron",
+            "Ivory", "Kinetic", "Lantern", "Lunar", "Magnetic", "Midnight", "Misty", "Monochrome",
+            "Neon", "Northern", "Obsidian", "Opal", "Pacific", "Pale", "Paper", "Parallel",
+            "Phantom", "Polar", "Prism", "Quartz", "Quiet", "Radiant", "Rustic", "Saffron",
+            "Saltwater", "Scarlet", "Shadow", "Silent", "Silver", "Solar", "Sonic", "Southern",
+            "Starlit", "Static", "Subway", "Summer", "Velvet", "Verdant", "Violet", "Winter",
+        )
+
+        private val TITLE_NOUNS = listOf(
+            "Alley", "Anthem", "Atrium", "Avenue", "Beacon", "Bells", "Boulevard", "Bridge",
+            "Cadence", "Canyon", "Carousel", "Cascade", "Channel", "Chorus", "Circuit", "Coastline",
+            "Compass", "Corridor", "Current", "Daybreak", "Drift", "Echo", "Elevator", "Ember",
+            "Engine", "Ferry", "Frequency", "Garden", "Glow", "Harbor", "Highway", "Horizon",
+            "Interlude", "Junction", "Labyrinth", "Lighthouse", "Line", "Meadow", "Mirage", "Motel",
+            "Nocturne", "Orbit", "Overpass", "Passage", "Pier", "Polaroid", "Pulse", "Radio",
+            "Rain", "Refraction", "Relay", "Reverie", "River", "Shoreline", "Signal", "Skyline",
+            "Sonata", "Station", "Streetlight", "Sunset", "Terminal", "Tide", "Tower", "Transit",
+            "Valley", "Vesper", "Voyage", "Waveform", "Window", "Wires",
+        )
+
+        private val SYNTHETIC_ARTISTS = listOf(
+            "Solaris Drive", "Glass Harbor", "Kestrel & Co.", "Maren Vale", "Tidal Circuit",
+            "The Harborlines", "Sable & Pine", "Nora Solis", "Vespera", "Parallel Youth",
+            "Static Loom", "Analog Drift", "Cinder Club", "Northbound Tape", "Redwood Telemetry",
+            "Opal Transit", "Monolith Choir", "Juniper Signal", "Halcyon Bay", "Lumen Atlas",
+            "Velvet Telemetry", "Mariner Nine", "Cedar & Brass", "Nightshift Orchestra",
+            "Echo Park Sound", "Boreal Arcade", "Silverline Express", "Cobalt Syndicate",
+            "Kite & Compass", "Driftwood Ensemble", "Vespera Quartet", "Aurelia Pulse",
+        )
+
+        private val ALBUM_NAMES = listOf(
+            "Nocturne Sessions", "Afterglow Vol. I", "Mono Bloom", "Low Orbit", "Subterranean",
+            "Commuter Tape", "Coastal FM", "Blue Hour", "Highway 9", "Night Shift",
+            "Waveforms", "Atrium Acoustics", "Relay Tower", "Late Return", "Still Frames",
+            "Low Tide", "Line 4 Express", "Refraction Studies", "Autumn Set", "Workshop Tapes",
+            "Monsoon Postcards", "Dock 7", "Side Streets", "Outtakes & Sketches", "Lo-Fi Archive",
+            "Layover", "Desert Run", "Northbound", "Midnight Pier", "Glass Architecture",
+        )
+    }
 }

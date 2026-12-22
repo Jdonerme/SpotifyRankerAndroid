@@ -8,21 +8,26 @@ import com.example.AppContainer
 import com.example.data.auth.SpotifyAuthState
 import com.example.data.db.PlayEventEntity
 import com.example.data.db.RankingSessionEntity
+import com.example.data.db.TierCountRow
 import com.example.data.db.TrackEloEntity
 import com.example.data.store.AppSettings
 import com.example.domain.ComparisonOutcome
 import com.example.domain.EloMath
 import com.example.domain.HistorySyncWorker
-import com.example.domain.MatchupBucket
 import com.example.domain.PairwiseMatchmaker
 import com.example.domain.PairwiseMatchup
 import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class ActiveRankingMode {
     HUB,
@@ -92,6 +97,7 @@ data class SessionsUiState(
     val arena: ArenaState = ArenaState(),
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class SessionsViewModel(
     private val appContext: Context,
     private val container: AppContainer,
@@ -106,96 +112,121 @@ class SessionsViewModel(
     private val quickSeenPairKeys = mutableSetOf<String>()
     private val runMovers = mutableMapOf<String, Pair<String, Double>>()
 
-    private data class DbFlows(
+    // Cached in-memory pool & cooldown set for the active Quick Compare run so consecutive taps
+    // never re-read 12,000 rows from SQLite.
+    private val quickPoolById = LinkedHashMap<String, TrackEloEntity>()
+    private val quickCooldownKeys = mutableSetOf<String>()
+
+    private data class SummaryFlows(
         val auth: SpotifyAuthState,
         val settings: AppSettings,
-        val tracks: List<TrackEloEntity>,
-        val sessions: List<RankingSessionEntity>,
-        val playEvents: List<PlayEventEntity>,
+        val trackCount: Int,
+        val tierCountRows: List<TierCountRow>,
+        val comparisonCount: Int,
     )
 
-    private val dbFlow = combine(
-        container.authManager.authState,
-        container.settingsStore.settingsFlow,
-        container.rankerDao.observeAllTracks(),
-        container.rankerDao.observeAllSessions(),
-        container.rankerDao.observeAllPlayEvents(),
-    ) { auth, settings, tracks, sessions, events ->
-        DbFlows(auth, settings, tracks, sessions, events)
-    }
+    private data class SessionData(
+        val pending: List<SessionCardItem>,
+        val past: List<SessionCardItem>,
+    )
 
     private data class UiControls(
-        val comparisonCount: Int,
         val quickTier: Int?,
         val syncing: Boolean,
         val feedback: Pair<String?, Boolean>,
         val arena: ArenaState,
     )
 
-    private val controlsFlow = combine(
+    private val summaryFlow = combine(
+        container.authManager.authState,
+        container.settingsStore.settingsFlow,
+        container.rankerDao.observeTrackCount(),
+        container.rankerDao.observeTierCounts(),
         container.rankerDao.observeComparisonCount(),
+    ) { auth, settings, trackCount, tierRows, compCount ->
+        SummaryFlows(auth, settings, trackCount, tierRows, compCount)
+    }
+
+    // Only loads the small subset of tracks actually referenced by listening sessions (not all 12k tracks)
+    private val sessionsDataFlow = combine(
+        container.rankerDao.observeAllSessions(),
+        container.rankerDao.observeAllPlayEvents(),
+        container.rankerDao.observeTrackCount(),
+    ) { sessions, events, _ ->
+        sessions to events
+    }.mapLatest { (sessions, events) ->
+        withContext(Dispatchers.IO) {
+            val eventsBySession = events
+                .filter { !it.sessionId.isNullOrBlank() }
+                .groupBy { it.sessionId!! }
+
+            val referencedTrackIds = sessions
+                .flatMap { s -> eventsBySession[s.sessionId].orEmpty().map { it.trackId } }
+                .distinct()
+
+            val tracksById = loadTracksByIdsChunked(referencedTrackIds)
+
+            val sessionItems = sessions.map { session ->
+                val sessionTrackIds = eventsBySession[session.sessionId].orEmpty()
+                    .map { it.trackId }
+                    .distinct()
+                val resolvedTracks = sessionTrackIds.mapNotNull { tracksById[it] }
+                SessionCardItem(
+                    session = session,
+                    previewTracks = resolvedTracks,
+                    canDragReorder = resolvedTracks.size in 3..7,
+                )
+            }
+
+            SessionData(
+                pending = sessionItems.filter { it.session.status == RankingSessionEntity.STATUS_PENDING },
+                past = sessionItems.filter { it.session.status != RankingSessionEntity.STATUS_PENDING },
+            )
+        }
+    }
+
+    private val controlsFlow = combine(
         selectedQuickTier,
         isSyncing,
         statusFeedback,
         arenaState,
-    ) { count, quickTier, syncing, feedback, arena ->
-        UiControls(count, quickTier, syncing, feedback, arena)
+    ) { quickTier, syncing, feedback, arena ->
+        UiControls(quickTier, syncing, feedback, arena)
     }
 
-    val uiState: StateFlow<SessionsUiState> = combine(dbFlow, controlsFlow) { db, ctrl ->
-        val tracksById = db.tracks.associateBy { it.trackId }
-        val eventsBySession = db.playEvents
-            .filter { !it.sessionId.isNullOrBlank() }
-            .groupBy { it.sessionId!! }
-
-        val sessionItems = db.sessions.map { session ->
-            val sessionTrackIds = eventsBySession[session.sessionId].orEmpty()
-                .map { it.trackId }
-                .distinct()
-            val resolvedTracks = sessionTrackIds.mapNotNull { tracksById[it] }
-            SessionCardItem(
-                session = session,
-                previewTracks = resolvedTracks,
-                canDragReorder = resolvedTracks.size in 3..7,
-            )
-        }
-
-        val pending = sessionItems.filter { it.session.status == RankingSessionEntity.STATUS_PENDING }
-        val past = sessionItems.filter { it.session.status != RankingSessionEntity.STATUS_PENDING }
-
+    val uiState: StateFlow<SessionsUiState> = combine(
+        summaryFlow,
+        sessionsDataFlow,
+        controlsFlow,
+    ) { summary, sessionData, ctrl ->
+        val countsByTier = summary.tierCountRows.associate { it.currentTier to it.trackCount }
         val tierCounts = mapOf(
-            1 to db.tracks.count { it.currentTier == 1 },
-            2 to db.tracks.count { it.currentTier == 2 },
-            3 to db.tracks.count { it.currentTier == 3 },
-            4 to db.tracks.count { it.currentTier == 4 },
+            1 to (countsByTier[1] ?: 0),
+            2 to (countsByTier[2] ?: 0),
+            3 to (countsByTier[3] ?: 0),
+            4 to (countsByTier[4] ?: 0),
         )
 
-        // Keep live track Elo/RD fresh inside the currently visible arena matchup
-        val hydratedArena = ctrl.arena.currentMatchup?.let { m ->
-            val freshA = tracksById[m.trackA.trackId] ?: m.trackA
-            val freshB = tracksById[m.trackB.trackId] ?: m.trackB
-            ctrl.arena.copy(currentMatchup = m.copy(trackA = freshA, trackB = freshB))
-        } ?: ctrl.arena
-
         SessionsUiState(
-            authState = db.auth,
-            settings = db.settings,
-            seededTrackCount = db.tracks.size,
-            totalComparisonsCount = ctrl.comparisonCount,
+            authState = summary.auth,
+            settings = summary.settings,
+            seededTrackCount = summary.trackCount,
+            totalComparisonsCount = summary.comparisonCount,
             tierCounts = tierCounts,
-            pendingSessions = pending,
-            pastSessions = past,
+            pendingSessions = sessionData.pending,
+            pastSessions = sessionData.past,
             selectedQuickCompareTier = ctrl.quickTier,
             isSyncing = ctrl.syncing,
             statusMessage = ctrl.feedback.first,
             isStatusError = ctrl.feedback.second,
-            arena = hydratedArena,
+            arena = ctrl.arena,
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = SessionsUiState(),
-    )
+    }.flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = SessionsUiState(),
+        )
 
     init {
         HistorySyncWorker.schedulePeriodic(appContext)
@@ -241,8 +272,19 @@ class SessionsViewModel(
 
     fun startQuickCompare(tierFilter: Int? = selectedQuickTier.value) {
         viewModelScope.launch {
-            val allTracks = container.rankerDao.getAllTracksOnce()
-            val pool = allTracks.filter { tierFilter == null || it.currentTier == tierFilter }
+            val loaded = withContext(Dispatchers.IO) {
+                val allTracks = container.rankerDao.getAllTracksOnce()
+                val recentLogs = container.rankerDao.getComparisonLogsSince(
+                    System.currentTimeMillis() - PairwiseMatchmaker.COOLDOWN_DAYS_MS,
+                )
+                allTracks to recentLogs
+            }
+            val (allTracks, recentLogs) = loaded
+            val pool = withContext(Dispatchers.Default) {
+                allTracks
+                    .distinctBy { it.trackId }
+                    .filter { tierFilter == null || it.currentTier == tierFilter }
+            }
             if (pool.size < 2) {
                 statusFeedback.value = "Need at least 2 seeded tracks in the selected tier to start Quick Compare." to true
                 return@launch
@@ -251,17 +293,19 @@ class SessionsViewModel(
             undoStack.clear()
             quickSeenPairKeys.clear()
             runMovers.clear()
+            quickPoolById.clear()
+            pool.forEach { quickPoolById[it.trackId] = it }
+            quickCooldownKeys.clear()
+            quickCooldownKeys.addAll(PairwiseMatchmaker.buildCooldownSet(recentLogs))
 
-            val recentLogs = container.rankerDao.getComparisonLogsSince(
-                System.currentTimeMillis() - PairwiseMatchmaker.COOLDOWN_DAYS_MS,
-            )
-            val firstMatch = PairwiseMatchmaker.pickNextQuickCompare(
-                allTracks = allTracks,
-                tierFilter = tierFilter,
-                recentLogs = recentLogs,
-                sessionSeenPairKeys = quickSeenPairKeys,
-                slotIndex = 0,
-            )
+            val firstMatch = withContext(Dispatchers.Default) {
+                PairwiseMatchmaker.pickNextQuickCompareFromPool(
+                    pool = quickPoolById.values.toList(),
+                    cooldownPairKeys = quickCooldownKeys.toSet(),
+                    sessionSeenPairKeys = quickSeenPairKeys.toSet(),
+                    slotIndex = 0,
+                )
+            }
             if (firstMatch == null) {
                 statusFeedback.value = "Could not generate a matchup from your seeded tracks." to true
                 return@launch
@@ -283,32 +327,38 @@ class SessionsViewModel(
 
     fun startSessionBurst(sessionId: String) {
         viewModelScope.launch {
-            val allTracks = container.rankerDao.getAllTracksOnce()
+            val loaded = withContext(Dispatchers.IO) {
+                val allTracks = container.rankerDao.getAllTracksOnce()
+                val events = container.rankerDao.getPlayEventsForSession(sessionId)
+                val recentLogs = container.rankerDao.getComparisonLogsSince(
+                    System.currentTimeMillis() - PairwiseMatchmaker.COOLDOWN_DAYS_MS,
+                )
+                Triple(allTracks, events, recentLogs)
+            }
+            val (allTracks, events, recentLogs) = loaded
             if (allTracks.size < 2) {
                 statusFeedback.value = "Seed your Elo database in Rankings before ranking a session." to true
                 return@launch
             }
-            val events = container.rankerDao.getPlayEventsForSession(sessionId)
-            val sessionTrackIds = events.map { it.trackId }.distinct()
-            val tracksById = allTracks.associateBy { it.trackId }
-            val sessionTracks = sessionTrackIds.mapNotNull { tracksById[it] }
-            if (sessionTracks.isEmpty()) {
-                statusFeedback.value = "No seeded tracks found in this session." to true
-                return@launch
-            }
 
-            val recentLogs = container.rankerDao.getComparisonLogsSince(
-                System.currentTimeMillis() - PairwiseMatchmaker.COOLDOWN_DAYS_MS,
-            )
-            val burst = PairwiseMatchmaker.generateSessionBurst(
-                sessionTracks = sessionTracks,
-                allTracks = allTracks,
-                recentLogs = recentLogs,
-                targetCount = 6,
-                maxCount = 8,
-            )
+            val burst = withContext(Dispatchers.Default) {
+                val sessionTrackIds = events.map { it.trackId }.distinct()
+                val tracksById = allTracks.associateBy { it.trackId }
+                val sessionTracks = sessionTrackIds.mapNotNull { tracksById[it] }
+                if (sessionTracks.isEmpty()) {
+                    emptyList()
+                } else {
+                    PairwiseMatchmaker.generateSessionBurst(
+                        sessionTracks = sessionTracks,
+                        allTracks = allTracks,
+                        recentLogs = recentLogs,
+                        targetCount = 6,
+                        maxCount = 8,
+                    )
+                }
+            }
             if (burst.isEmpty()) {
-                statusFeedback.value = "Not enough distinct tracks to build a session burst." to true
+                statusFeedback.value = "No seeded tracks found in this session." to true
                 return@launch
             }
 
@@ -331,10 +381,12 @@ class SessionsViewModel(
 
     fun startSessionReorder(sessionId: String) {
         viewModelScope.launch {
-            val allTracks = container.rankerDao.getAllTracksOnce().associateBy { it.trackId }
-            val events = container.rankerDao.getPlayEventsForSession(sessionId)
-            val tracks = events.map { it.trackId }.distinct().mapNotNull { allTracks[it] }
-                .sortedByDescending { it.elo }
+            val tracks = withContext(Dispatchers.IO) {
+                val events = container.rankerDao.getPlayEventsForSession(sessionId)
+                val ids = events.map { it.trackId }.distinct()
+                val byId = loadTracksByIdsChunked(ids)
+                ids.mapNotNull { byId[it] }.sortedByDescending { it.elo }
+            }
 
             if (tracks.size !in 3..7) {
                 statusFeedback.value = "Drag-and-drop list ranking is available for sessions with 3–7 tracks." to true
@@ -373,12 +425,14 @@ class SessionsViewModel(
                 orderedTracks = current.reorderTracks,
                 sessionId = sessionId,
             )
-            container.rankerDao.applyBatchRanking(
-                updatedTracks = result.updatedTracks,
-                logs = result.logs,
-                sessionId = sessionId,
-                comparisonsDone = result.logs.size,
-            )
+            withContext(Dispatchers.IO) {
+                container.rankerDao.applyBatchRanking(
+                    updatedTracks = result.updatedTracks,
+                    logs = result.logs,
+                    sessionId = sessionId,
+                    comparisonsDone = result.logs.size,
+                )
+            }
 
             val topEntry = result.deltasByTrackId.maxByOrNull { abs(it.value) }
             val topTrack = result.updatedTracks.firstOrNull { it.trackId == topEntry?.key }
@@ -396,12 +450,14 @@ class SessionsViewModel(
 
     fun dismissSession(sessionId: String) {
         viewModelScope.launch {
-            val existing = container.rankerDao.getSessionById(sessionId) ?: return@launch
-            container.rankerDao.updateSessionProgress(
-                sessionId = sessionId,
-                status = RankingSessionEntity.STATUS_DISMISSED,
-                comparisonsDone = existing.comparisonsDone,
-            )
+            withContext(Dispatchers.IO) {
+                val existing = container.rankerDao.getSessionById(sessionId) ?: return@withContext
+                container.rankerDao.updateSessionProgress(
+                    sessionId = sessionId,
+                    status = RankingSessionEntity.STATUS_DISMISSED,
+                    comparisonsDone = existing.comparisonsDone,
+                )
+            }
             statusFeedback.value = "Session dismissed." to false
         }
     }
@@ -412,35 +468,40 @@ class SessionsViewModel(
         if (current.completionSummary != null) return
 
         viewModelScope.launch {
-            // Re-read fresh track rows so consecutive matchups with the same track use exact live Elo/RD
-            val freshA = container.rankerDao.getTrackById(matchup.trackA.trackId) ?: matchup.trackA
-            val freshB = container.rankerDao.getTrackById(matchup.trackB.trackId) ?: matchup.trackB
-
-            val eval = EloMath.evaluateMatchup(
-                trackA = freshA,
-                trackB = freshB,
-                outcome = outcome,
-                sessionId = current.activeSessionId,
-            )
-
-            val nextComparisonsInRun = current.comparisonsInRun + 1
             val isSessionBurst = current.mode == ActiveRankingMode.SESSION_BURST
+            val nextComparisonsInRun = current.comparisonsInRun + 1
             val nextQueueIdx = current.queueIndex + 1
             val completedSession = isSessionBurst && nextQueueIdx >= current.sessionQueue.size
 
-            val existingSessionDone = current.activeSessionId?.let {
-                container.rankerDao.getSessionById(it)?.comparisonsDone ?: 0
-            }
-            val newSessionDone = existingSessionDone?.plus(1)
+            val dbResult = withContext(Dispatchers.IO) {
+                val freshA = container.rankerDao.getTrackById(matchup.trackA.trackId) ?: matchup.trackA
+                val freshB = container.rankerDao.getTrackById(matchup.trackB.trackId) ?: matchup.trackB
 
-            val insertedLogId = container.rankerDao.applyComparison(
-                updatedTrackA = eval.updatedTrackA,
-                updatedTrackB = eval.updatedTrackB,
-                log = eval.log,
-                sessionId = current.activeSessionId,
-                sessionComparisonsDone = newSessionDone,
-                markSessionCompleted = completedSession,
-            )
+                val eval = EloMath.evaluateMatchup(
+                    trackA = freshA,
+                    trackB = freshB,
+                    outcome = outcome,
+                    sessionId = current.activeSessionId,
+                )
+
+                val existingSessionDone = current.activeSessionId?.let {
+                    container.rankerDao.getSessionById(it)?.comparisonsDone ?: 0
+                }
+                val newSessionDone = existingSessionDone?.plus(1)
+
+                val insertedLogId = container.rankerDao.applyComparison(
+                    updatedTrackA = eval.updatedTrackA,
+                    updatedTrackB = eval.updatedTrackB,
+                    log = eval.log,
+                    sessionId = current.activeSessionId,
+                    sessionComparisonsDone = newSessionDone,
+                    markSessionCompleted = completedSession,
+                )
+                Quadruple(freshA, freshB, eval, existingSessionDone to insertedLogId)
+            }
+
+            val (freshA, freshB, eval, sessionPair) = dbResult
+            val (existingSessionDone, insertedLogId) = sessionPair
 
             undoStack.addLast(
                 UndoRecord(
@@ -455,7 +516,13 @@ class SessionsViewModel(
             )
             if (undoStack.size > 20) undoStack.removeFirst()
 
-            // Track net movers for the completion summary
+            // Keep in-memory Quick Compare pool & cooldown in sync without touching Room again
+            if (current.mode == ActiveRankingMode.QUICK_COMPARE) {
+                if (freshA.trackId in quickPoolById) quickPoolById[freshA.trackId] = eval.updatedTrackA
+                if (freshB.trackId in quickPoolById) quickPoolById[freshB.trackId] = eval.updatedTrackB
+                quickCooldownKeys.add(matchup.pairKey)
+            }
+
             runMovers[freshA.trackId] = freshA.title to ((runMovers[freshA.trackId]?.second ?: 0.0) + eval.deltaA)
             runMovers[freshB.trackId] = freshB.title to ((runMovers[freshB.trackId]?.second ?: 0.0) + eval.deltaB)
 
@@ -484,8 +551,7 @@ class SessionsViewModel(
                         ),
                     )
                 } else {
-                    val nextRaw = current.sessionQueue[nextQueueIdx]
-                    val hydratedNext = hydrateMatchup(nextRaw)
+                    val hydratedNext = hydrateMatchup(current.sessionQueue[nextQueueIdx])
                     arenaState.value = current.copy(
                         currentMatchup = hydratedNext,
                         queueIndex = nextQueueIdx,
@@ -495,18 +561,18 @@ class SessionsViewModel(
                     )
                 }
             } else {
-                // Quick Compare — load next 70/20/10 RD matchup
-                val allTracks = container.rankerDao.getAllTracksOnce()
-                val recentLogs = container.rankerDao.getComparisonLogsSince(
-                    System.currentTimeMillis() - PairwiseMatchmaker.COOLDOWN_DAYS_MS,
-                )
-                val nextQuick = PairwiseMatchmaker.pickNextQuickCompare(
-                    allTracks = allTracks,
-                    tierFilter = current.quickCompareTierFilter,
-                    recentLogs = recentLogs,
-                    sessionSeenPairKeys = quickSeenPairKeys,
-                    slotIndex = current.quickCompareRollIndex,
-                )
+                // Quick Compare — compute next 70/20/10 matchup from cached in-memory pool on Dispatchers.Default
+                val poolSnapshot = quickPoolById.values.toList()
+                val cooldownSnapshot = quickCooldownKeys.toSet()
+                val seenSnapshot = quickSeenPairKeys.toSet()
+                val nextQuick = withContext(Dispatchers.Default) {
+                    PairwiseMatchmaker.pickNextQuickCompareFromPool(
+                        pool = poolSnapshot,
+                        cooldownPairKeys = cooldownSnapshot,
+                        sessionSeenPairKeys = seenSnapshot,
+                        slotIndex = current.quickCompareRollIndex,
+                    )
+                }
                 if (nextQuick != null) {
                     quickSeenPairKeys.add(nextQuick.pairKey)
                 }
@@ -529,16 +595,17 @@ class SessionsViewModel(
             if (current.mode == ActiveRankingMode.SESSION_BURST) {
                 val nextIdx = current.queueIndex + 1
                 if (nextIdx >= current.sessionQueue.size) {
-                    // Complete session if at least 1 vote occurred, otherwise exit cleanly
                     val sid = current.activeSessionId
                     if (sid != null && current.comparisonsInRun > 0) {
-                        val existing = container.rankerDao.getSessionById(sid)
-                        container.rankerDao.updateSessionProgress(
-                            sessionId = sid,
-                            status = RankingSessionEntity.STATUS_COMPLETED,
-                            comparisonsDone = existing?.comparisonsDone ?: current.comparisonsInRun,
-                        )
-                        container.rankerDao.markSessionEventsRanked(sid)
+                        withContext(Dispatchers.IO) {
+                            val existing = container.rankerDao.getSessionById(sid)
+                            container.rankerDao.updateSessionProgress(
+                                sessionId = sid,
+                                status = RankingSessionEntity.STATUS_COMPLETED,
+                                comparisonsDone = existing?.comparisonsDone ?: current.comparisonsInRun,
+                            )
+                            container.rankerDao.markSessionEventsRanked(sid)
+                        }
                     }
                     val top = runMovers.values.maxByOrNull { abs(it.second) }
                     arenaState.value = current.copy(
@@ -559,17 +626,17 @@ class SessionsViewModel(
                     )
                 }
             } else if (current.mode == ActiveRankingMode.QUICK_COMPARE) {
-                val allTracks = container.rankerDao.getAllTracksOnce()
-                val recentLogs = container.rankerDao.getComparisonLogsSince(
-                    System.currentTimeMillis() - PairwiseMatchmaker.COOLDOWN_DAYS_MS,
-                )
-                val nextQuick = PairwiseMatchmaker.pickNextQuickCompare(
-                    allTracks = allTracks,
-                    tierFilter = current.quickCompareTierFilter,
-                    recentLogs = recentLogs,
-                    sessionSeenPairKeys = quickSeenPairKeys,
-                    slotIndex = current.quickCompareRollIndex,
-                )
+                val poolSnapshot = quickPoolById.values.toList()
+                val cooldownSnapshot = quickCooldownKeys.toSet()
+                val seenSnapshot = quickSeenPairKeys.toSet()
+                val nextQuick = withContext(Dispatchers.Default) {
+                    PairwiseMatchmaker.pickNextQuickCompareFromPool(
+                        pool = poolSnapshot,
+                        cooldownPairKeys = cooldownSnapshot,
+                        sessionSeenPairKeys = seenSnapshot,
+                        slotIndex = current.quickCompareRollIndex,
+                    )
+                }
                 if (nextQuick != null) {
                     quickSeenPairKeys.add(nextQuick.pairKey)
                 }
@@ -586,13 +653,25 @@ class SessionsViewModel(
         val current = arenaState.value
 
         viewModelScope.launch {
-            container.rankerDao.undoComparison(
-                restoredTrackA = last.previousTrackA,
-                restoredTrackB = last.previousTrackB,
-                logId = last.logId,
-                sessionId = last.sessionId,
-                revertedComparisonsDone = last.previousComparisonsDone,
-            )
+            withContext(Dispatchers.IO) {
+                container.rankerDao.undoComparison(
+                    restoredTrackA = last.previousTrackA,
+                    restoredTrackB = last.previousTrackB,
+                    logId = last.logId,
+                    sessionId = last.sessionId,
+                    revertedComparisonsDone = last.previousComparisonsDone,
+                )
+            }
+
+            if (current.mode == ActiveRankingMode.QUICK_COMPARE) {
+                if (last.previousTrackA.trackId in quickPoolById) {
+                    quickPoolById[last.previousTrackA.trackId] = last.previousTrackA
+                }
+                if (last.previousTrackB.trackId in quickPoolById) {
+                    quickPoolById[last.previousTrackB.trackId] = last.previousTrackB
+                }
+                quickCooldownKeys.remove(last.matchup.pairKey)
+            }
 
             arenaState.value = current.copy(
                 currentMatchup = last.matchup,
@@ -609,14 +688,35 @@ class SessionsViewModel(
         undoStack.clear()
         quickSeenPairKeys.clear()
         runMovers.clear()
+        quickPoolById.clear()
+        quickCooldownKeys.clear()
         arenaState.value = ArenaState()
     }
 
-    private suspend fun hydrateMatchup(raw: PairwiseMatchup): PairwiseMatchup {
-        val freshA = container.rankerDao.getTrackById(raw.trackA.trackId) ?: raw.trackA
-        val freshB = container.rankerDao.getTrackById(raw.trackB.trackId) ?: raw.trackB
-        return raw.copy(trackA = freshA, trackB = freshB)
+    private suspend fun hydrateMatchup(raw: PairwiseMatchup): PairwiseMatchup =
+        withContext(Dispatchers.IO) {
+            val freshA = container.rankerDao.getTrackById(raw.trackA.trackId) ?: raw.trackA
+            val freshB = container.rankerDao.getTrackById(raw.trackB.trackId) ?: raw.trackB
+            raw.copy(trackA = freshA, trackB = freshB)
+        }
+
+    private suspend fun loadTracksByIdsChunked(ids: List<String>): Map<String, TrackEloEntity> {
+        if (ids.isEmpty()) return emptyMap()
+        val result = HashMap<String, TrackEloEntity>(ids.size)
+        for (chunk in ids.chunked(500)) {
+            container.rankerDao.getTracksByIds(chunk).forEach { track ->
+                result[track.trackId] = track
+            }
+        }
+        return result
     }
+
+    private data class Quadruple<A, B, C, D>(
+        val first: A,
+        val second: B,
+        val third: C,
+        val fourth: D,
+    )
 
     class Factory(
         private val appContext: Context,

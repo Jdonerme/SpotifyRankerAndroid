@@ -156,10 +156,11 @@ class SpotifyRankerDomainTest {
             val cum12 = provider.getAuditPlaylist(PlaylistRole.CUMULATIVE_12).tracks
             val liked = provider.getAuditPlaylist(PlaylistRole.LIKED_SONGS).tracks
 
-            assertEquals(10, t1.size)
-            assertEquals(10, t2.size)
-            assertEquals(9, t3.size)
-            assertEquals(6, t4.size)
+            assertEquals(100, t1.size)
+            assertEquals(251, t2.size) // 250 unique Tier 2 + 1 intentional cross-tier dup (m_t1_10)
+            assertEquals(350, t3.size)
+            assertEquals(300, t4.size)
+            assertEquals(1000, (t1 + t2 + t3 + t4).distinctBy { it.id }.size)
 
             // Intentional exact cross-tier duplicate (m_t1_10 in both Tier 1 and Tier 2)
             assertTrue(t1.any { it.id == "m_t1_10" } && t2.any { it.id == "m_t1_10" })

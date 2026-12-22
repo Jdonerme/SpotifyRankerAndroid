@@ -26,15 +26,15 @@ data class PairwiseMatchup(
 }
 
 /**
- * Phase 2 Hybrid Pairwise Matchmaker:
+ * Phase 2 Hybrid Pairwise Matchmaker (optimized for 12,000+ track libraries):
  * 1. Session Burst Generator (5-8 matchups):
  *    - Tier 1: Close in-session pairs (<= 150 Elo)
- *    - Tier 2: Nearby library anchors (<= 150 Elo, preferring low-RD / high-matchCount anchors)
+ *    - Tier 2: Nearby library anchors (<= 150 Elo, O(N) minWithOrNull scan)
  *    - Tier 3: Progressive in-session widening (<= 250 -> <= 400 -> any) + cross-cluster fallback
  * 2. Free-Play "Quick Compare" Generator (Unlimited, 0 API calls):
  *    - Enforces 70 / 20 / 10 global mix (70% High-Uncertainty Local, 20% Cross-Cluster Bridges
  *      across +-200..400 Elo to eliminate locally sorted streaks, 10% Anchor Calibration).
- *    - Respects 7-day cooldown from ComparisonLog and active-session deduplication.
+ *    - Uses O(N) opponent scans (`minWithOrNull`) and avoids unnecessary full-library sorts.
  */
 object PairwiseMatchmaker {
 
@@ -53,11 +53,13 @@ object PairwiseMatchmaker {
         nowMs: Long = System.currentTimeMillis(),
     ): Set<String> {
         val cutoff = nowMs - COOLDOWN_DAYS_MS
-        return recentLogs
-            .asSequence()
-            .filter { it.createdAt >= cutoff }
-            .map { canonicalPairKey(it.winnerTrackId, it.loserTrackId) }
-            .toSet()
+        val set = HashSet<String>(recentLogs.size)
+        for (log in recentLogs) {
+            if (log.createdAt >= cutoff) {
+                set.add(canonicalPairKey(log.winnerTrackId, log.loserTrackId))
+            }
+        }
+        return set
     }
 
     /**
@@ -80,7 +82,7 @@ object PairwiseMatchmaker {
         val pickedKeys = mutableSetOf<String>()
         val result = mutableListOf<PairwiseMatchup>()
         val pairedSessionIds = mutableSetOf<String>()
-        val sessionIdSet = distinctSession.map { it.trackId }.toSet()
+        val sessionIdSet = distinctSession.mapTo(HashSet(distinctSession.size)) { it.trackId }
 
         fun tryAdd(a: TrackEloEntity, b: TrackEloEntity, bucket: MatchupBucket): Boolean {
             if (a.trackId == b.trackId) return false
@@ -116,7 +118,7 @@ object PairwiseMatchmaker {
             tryAdd(a, b, MatchupBucket.IN_SESSION_CLOSE)
         }
 
-        // Step 2: Nearby Library Anchors (<= 150 Elo) — prioritize unpaired session tracks first
+        // Step 2: Nearby Library Anchors (<= 150 Elo) — O(N) minWithOrNull scan per session track
         val libraryNonSession = distinctAll.filter { it.trackId !in sessionIdSet }
         val orderedSessionForAnchors = distinctSession.sortedWith(
             compareBy<TrackEloEntity> { it.trackId in pairedSessionIds }
@@ -124,20 +126,19 @@ object PairwiseMatchmaker {
         )
         for (sessionTrack in orderedSessionForAnchors) {
             if (result.size >= desiredCount) break
+            val anchorComparator = compareBy<TrackEloEntity> {
+                canonicalPairKey(sessionTrack.trackId, it.trackId) in cooldown
+            }.thenBy { it.ratingDeviation }
+                .thenByDescending { it.matchCount }
+                .thenBy { abs(it.elo - sessionTrack.elo) }
+
             val anchor = libraryNonSession
                 .asSequence()
                 .filter { candidate ->
                     abs(candidate.elo - sessionTrack.elo) <= CLOSE_WINDOW_ELO &&
                         canonicalPairKey(sessionTrack.trackId, candidate.trackId) !in pickedKeys
                 }
-                .sortedWith(
-                    compareBy<TrackEloEntity> {
-                        canonicalPairKey(sessionTrack.trackId, it.trackId) in cooldown
-                    }.thenBy { it.ratingDeviation } // lower RD = more reliable anchor
-                        .thenByDescending { it.matchCount }
-                        .thenBy { abs(it.elo - sessionTrack.elo) },
-                )
-                .firstOrNull()
+                .minWithOrNull(anchorComparator)
             if (anchor != null) {
                 tryAdd(sessionTrack, anchor, MatchupBucket.LIBRARY_ANCHOR)
             }
@@ -164,21 +165,28 @@ object PairwiseMatchmaker {
             }
         }
 
-        // Step 4: If session was tiny (1-2 tracks), fill remaining slots with widened library anchors
+        // Step 4: If session was tiny (1-2 tracks), fill remaining slots via O(N) widened anchor scans
         if (result.size < desiredCount && libraryNonSession.isNotEmpty()) {
-            for (sessionTrack in distinctSession) {
-                val widenedAnchors = libraryNonSession
-                    .filter { canonicalPairKey(sessionTrack.trackId, it.trackId) !in pickedKeys }
-                    .sortedWith(
-                        compareBy<TrackEloEntity> {
-                            canonicalPairKey(sessionTrack.trackId, it.trackId) in cooldown
-                        }.thenBy { abs(it.elo - sessionTrack.elo) }
-                            .thenBy { it.ratingDeviation },
-                    )
-                for (anchor in widenedAnchors) {
+            var guard = 0
+            while (result.size < desiredCount && guard < desiredCount * 2) {
+                guard++
+                var addedAny = false
+                for (sessionTrack in distinctSession) {
                     if (result.size >= desiredCount) break
-                    tryAdd(sessionTrack, anchor, MatchupBucket.LIBRARY_ANCHOR)
+                    val widenedComparator = compareBy<TrackEloEntity> {
+                        canonicalPairKey(sessionTrack.trackId, it.trackId) in cooldown
+                    }.thenBy { abs(it.elo - sessionTrack.elo) }
+                        .thenBy { it.ratingDeviation }
+
+                    val best = libraryNonSession
+                        .asSequence()
+                        .filter { canonicalPairKey(sessionTrack.trackId, it.trackId) !in pickedKeys }
+                        .minWithOrNull(widenedComparator)
+                    if (best != null && tryAdd(sessionTrack, best, MatchupBucket.LIBRARY_ANCHOR)) {
+                        addedAny = true
+                    }
                 }
+                if (!addedAny) break
             }
         }
 
@@ -217,48 +225,83 @@ object PairwiseMatchmaker {
         if (pool.size < 2) return null
 
         val cooldown = buildCooldownSet(recentLogs, nowMs)
+        return pickNextQuickCompareFromPool(
+            pool = pool,
+            cooldownPairKeys = cooldown,
+            sessionSeenPairKeys = sessionSeenPairKeys,
+            slotIndex = slotIndex,
+        )
+    }
+
+    /**
+     * Optimized Quick Compare selector operating directly on a pre-filtered pool & prebuilt cooldown set.
+     * Uses single-pass O(N) opponent selection (`minWithOrNull`) and lazy anchor filtering so each tap
+     * completes in a few milliseconds even on a 12,000-track library.
+     */
+    fun pickNextQuickCompareFromPool(
+        pool: List<TrackEloEntity>,
+        cooldownPairKeys: Set<String>,
+        sessionSeenPairKeys: Set<String>,
+        slotIndex: Int,
+    ): PairwiseMatchup? {
+        if (pool.size < 2) return null
+
         val bucket = bucketForQuickCompareSlot(slotIndex)
+        val uncertainOrdered = pool.sortedWith(
+            compareByDescending<TrackEloEntity> { it.ratingDeviation }
+                .thenBy { it.matchCount }
+                .thenBy { it.trackId },
+        )
+
+        // Focus primary rotation over the highest-uncertainty band (up to 64 tracks) to keep
+        // high-RD songs converging quickly while avoiding pinning a single track every round.
+        val highRdBandSize = uncertainOrdered.size.coerceAtMost(64)
+        val rotation = if (highRdBandSize > 1) {
+            (slotIndex * 3) % highRdBandSize
+        } else {
+            0
+        }
+
+        fun primarySequence(): Sequence<TrackEloEntity> = sequence {
+            for (offset in 0 until highRdBandSize) {
+                yield(uncertainOrdered[(rotation + offset) % highRdBandSize])
+            }
+            for (idx in highRdBandSize until uncertainOrdered.size) {
+                yield(uncertainOrdered[idx])
+            }
+        }
 
         fun isFresh(a: TrackEloEntity, b: TrackEloEntity, enforceCooldown: Boolean): Boolean {
             if (a.trackId == b.trackId) return false
             val key = canonicalPairKey(a.trackId, b.trackId)
             if (key in sessionSeenPairKeys) return false
-            if (enforceCooldown && key in cooldown) return false
+            if (enforceCooldown && key in cooldownPairKeys) return false
             return true
         }
 
-        fun pickFor(enforceCooldown: Boolean): PairwiseMatchup? {
-            // Sort pool by highest uncertainty (RD) first, rotating deterministically by slotIndex
-            // so the same #1 track isn't pinned for every consecutive matchup.
-            val uncertainOrdered = pool.sortedWith(
-                compareByDescending<TrackEloEntity> { it.ratingDeviation }
-                    .thenBy { it.matchCount }
-                    .thenBy { it.trackId },
-            )
-            val anchorOrdered = pool.sortedWith(
+        // Only compute anchor candidates on the 10% ANCHOR_CALIBRATION slots
+        val anchorCandidates: List<TrackEloEntity> by lazy {
+            val anchorCount = (pool.size / 3).coerceIn(2, 400)
+            pool.sortedWith(
                 compareBy<TrackEloEntity> { it.ratingDeviation }
                     .thenByDescending { it.matchCount }
                     .thenBy { it.trackId },
-            )
-            val rotation = if (uncertainOrdered.size > 1) {
-                (slotIndex * 3) % uncertainOrdered.size
-            } else {
-                0
-            }
-            val rotatedPrimary = uncertainOrdered.drop(rotation) + uncertainOrdered.take(rotation)
+            ).take(anchorCount)
+        }
 
+        fun pickFor(enforceCooldown: Boolean): PairwiseMatchup? {
             return when (bucket) {
                 MatchupBucket.HIGH_RD_LOCAL -> {
-                    for (primary in rotatedPrimary) {
+                    for (primary in primarySequence()) {
+                        val opponentComparator = compareBy<TrackEloEntity> {
+                            abs(it.elo - primary.elo) > CLOSE_WINDOW_ELO
+                        }.thenBy { abs(it.elo - primary.elo) }
+                            .thenByDescending { it.ratingDeviation }
+
                         val opponent = pool
                             .asSequence()
                             .filter { isFresh(primary, it, enforceCooldown) }
-                            .sortedWith(
-                                compareBy<TrackEloEntity> { abs(it.elo - primary.elo) > CLOSE_WINDOW_ELO }
-                                    .thenBy { abs(it.elo - primary.elo) }
-                                    .thenByDescending { it.ratingDeviation },
-                            )
-                            .firstOrNull()
+                            .minWithOrNull(opponentComparator)
                         if (opponent != null) {
                             return PairwiseMatchup(primary, opponent, MatchupBucket.HIGH_RD_LOCAL)
                         }
@@ -267,23 +310,23 @@ object PairwiseMatchmaker {
                 }
 
                 MatchupBucket.CROSS_CLUSTER_BRIDGE -> {
-                    for (primary in rotatedPrimary) {
+                    for (primary in primarySequence()) {
+                        val bridgeComparator = compareByDescending<TrackEloEntity> {
+                            it.currentTier != primary.currentTier
+                        }.thenByDescending { it.ratingDeviation }
+                            .thenBy { abs(abs(it.elo - primary.elo) - 280.0) }
+
                         val inBridgeRange = pool
                             .asSequence()
                             .filter { isFresh(primary, it, enforceCooldown) }
                             .filter { abs(it.elo - primary.elo) in BRIDGE_MIN_ELO..BRIDGE_MAX_ELO }
-                            .sortedWith(
-                                compareByDescending<TrackEloEntity> { it.currentTier != primary.currentTier }
-                                    .thenByDescending { it.ratingDeviation }
-                                    .thenBy { abs(abs(it.elo - primary.elo) - 280.0) },
-                            )
-                            .firstOrNull()
+                            .minWithOrNull(bridgeComparator)
                         if (inBridgeRange != null) {
                             return PairwiseMatchup(primary, inBridgeRange, MatchupBucket.CROSS_CLUSTER_BRIDGE)
                         }
                     }
                     // Fallback when filtered to a single narrow tier: pick largest available Elo gap
-                    for (primary in rotatedPrimary) {
+                    for (primary in primarySequence()) {
                         val widest = pool
                             .asSequence()
                             .filter { isFresh(primary, it, enforceCooldown) }
@@ -296,17 +339,17 @@ object PairwiseMatchmaker {
                 }
 
                 MatchupBucket.ANCHOR_CALIBRATION -> {
-                    val topAnchors = anchorOrdered.take((pool.size / 3).coerceAtLeast(2))
-                    for (primary in rotatedPrimary) {
+                    val topAnchors = anchorCandidates
+                    for (primary in primarySequence()) {
+                        val anchorComparator = compareBy<TrackEloEntity> {
+                            abs(it.elo - primary.elo) > WIDENED_WINDOW_1_ELO
+                        }.thenBy { it.ratingDeviation }
+                            .thenBy { abs(it.elo - primary.elo) }
+
                         val anchor = topAnchors
                             .asSequence()
                             .filter { isFresh(primary, it, enforceCooldown) }
-                            .sortedWith(
-                                compareBy<TrackEloEntity> { abs(it.elo - primary.elo) > WIDENED_WINDOW_1_ELO }
-                                    .thenBy { it.ratingDeviation }
-                                    .thenBy { abs(it.elo - primary.elo) },
-                            )
-                            .firstOrNull()
+                            .minWithOrNull(anchorComparator)
                         if (anchor != null) {
                             return PairwiseMatchup(primary, anchor, MatchupBucket.ANCHOR_CALIBRATION)
                         }

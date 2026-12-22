@@ -77,6 +77,7 @@ fun RankingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQueryState.collectAsStateWithLifecycle()
     val studio = LocalStudioColors.current
     var showReseedDialog by remember { mutableStateOf(false) }
     var preserveHistoryChecked by remember { mutableStateOf(true) }
@@ -302,7 +303,7 @@ fun RankingsScreen(
                 item(key = "controls") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(
-                            value = state.searchQuery,
+                            value = searchQuery,
                             onValueChange = { viewModel.updateSearchQuery(it) },
                             placeholder = {
                                 Text(
@@ -318,7 +319,7 @@ fun RankingsScreen(
                                 )
                             },
                             trailingIcon = {
-                                if (state.searchQuery.isNotEmpty()) {
+                                if (searchQuery.isNotEmpty()) {
                                     IconButton(onClick = { viewModel.updateSearchQuery("") }) {
                                         Icon(
                                             imageVector = Icons.Rounded.Close,
@@ -386,6 +387,7 @@ fun RankingsScreen(
                     items(
                         items = state.displayedTracks,
                         key = { it.entity.trackId },
+                        contentType = { "ranking_track_row" },
                     ) { row ->
                         RankingTrackItemRow(row = row)
                     }
@@ -419,7 +421,8 @@ private fun RankingTrackItemRow(row: RankedTrackRow) {
                 ),
                 color = if (row.globalRank <= 10) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.End,
-                modifier = Modifier.width(38.dp),
+                maxLines = 1,
+                modifier = Modifier.widthIn(min = 52.dp),
             )
 
             AlbumArtworkThumbnail(

@@ -15,9 +15,13 @@ import com.example.data.store.Phase3TuningConfig
 import com.example.data.store.PlaylistConfig
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
-import java.io.ByteArrayOutputStream
+import java.io.FilterInputStream
+import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okio.buffer
+import okio.sink
+import okio.source
 
 @JsonClass(generateAdapter = true)
 data class RankerBackupPayload(
@@ -50,13 +54,15 @@ data class BackupPreview(
 
 /**
  * Self-contained versioned JSON Export & Import manager using Android Storage Access Framework (SAF).
+ * Streams directly via Okio BufferedSink/BufferedSource to avoid large in-memory String/ByteArray
+ * allocations at 12,000+ tracks, and excludes replaceable playlist cache snapshots from exports.
  */
 class RankerBackupManager(
     private val rankerDao: RankerDao,
     private val settingsStore: AppSettingsStore,
     moshi: Moshi,
 ) {
-    private val adapter = moshi.adapter(RankerBackupPayload::class.java).indent("  ")
+    private val adapter = moshi.adapter(RankerBackupPayload::class.java)
 
     suspend fun exportToUri(contentResolver: ContentResolver, uri: Uri): RankerBackupPayload =
         withContext(Dispatchers.IO) {
@@ -72,14 +78,14 @@ class RankerBackupManager(
                 playEvents = rankerDao.getAllPlayEventsOnce(),
                 rankingSessions = rankerDao.getAllSessionsOnce(),
                 comparisonLogs = rankerDao.getAllComparisonLogsOnce(),
-                playlistSnapshots = rankerDao.getAllSnapshotsOnce(),
+                // Exclude replaceable playlist cache snapshots so exports stay lean at 12k+ tracks
+                playlistSnapshots = emptyList(),
             )
-            val json = adapter.toJson(payload)
             val stream = contentResolver.openOutputStream(uri, "wt")
                 ?: throw IllegalStateException("Could not open output file for writing.")
-            stream.use { out ->
-                out.write(json.toByteArray(Charsets.UTF_8))
-                out.flush()
+            stream.sink().buffer().use { sink ->
+                adapter.toJson(sink, payload)
+                sink.flush()
             }
             payload
         }
@@ -88,25 +94,15 @@ class RankerBackupManager(
         withContext(Dispatchers.IO) {
             val stream = contentResolver.openInputStream(uri)
                 ?: throw IllegalStateException("Could not open selected backup file.")
-            val rawBytes = stream.use { input ->
-                val buffer = ByteArrayOutputStream()
-                val chunk = ByteArray(8192)
-                var total = 0
-                while (true) {
-                    val read = input.read(chunk)
-                    if (read <= 0) break
-                    total += read
-                    if (total > MAX_BACKUP_BYTES) {
-                        throw IllegalArgumentException("Backup file exceeds the 25 MB safety limit.")
-                    }
-                    buffer.write(chunk, 0, read)
+            val payload = try {
+                BoundedInputStream(stream, MAX_BACKUP_BYTES).source().buffer().use { source ->
+                    adapter.fromJson(source)
                 }
-                buffer.toByteArray()
-            }
-
-            val json = rawBytes.toString(Charsets.UTF_8)
-            val payload = runCatching { adapter.fromJson(json) }.getOrNull()
-                ?: throw IllegalArgumentException("Invalid JSON format. Choose a Spotify Ranker backup file.")
+            } catch (e: BackupTooLargeException) {
+                throw IllegalArgumentException(e.message)
+            } catch (_: Exception) {
+                null
+            } ?: throw IllegalArgumentException("Invalid JSON format. Choose a Spotify Ranker backup file.")
 
             if (payload.schemaVersion != RankerBackupPayload.CURRENT_SCHEMA_VERSION) {
                 throw IllegalArgumentException(
@@ -157,7 +153,40 @@ class RankerBackupManager(
         settingsStore.updatePhase3Config(payload.phase3Config)
     }
 
+    private class BackupTooLargeException(message: String) : RuntimeException(message)
+
+    private class BoundedInputStream(
+        input: InputStream,
+        private val maxBytes: Long,
+    ) : FilterInputStream(input) {
+        private var bytesRead: Long = 0L
+
+        override fun read(): Int {
+            val b = super.read()
+            if (b != -1) {
+                bytesRead++
+                checkLimit()
+            }
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val count = super.read(b, off, len)
+            if (count > 0) {
+                bytesRead += count
+                checkLimit()
+            }
+            return count
+        }
+
+        private fun checkLimit() {
+            if (bytesRead > maxBytes) {
+                throw BackupTooLargeException("Backup file exceeds the 50 MB safety limit.")
+            }
+        }
+    }
+
     companion object {
-        private const val MAX_BACKUP_BYTES = 25 * 1024 * 1024 // 25 MB
+        private const val MAX_BACKUP_BYTES = 50L * 1024L * 1024L // 50 MB
     }
 }

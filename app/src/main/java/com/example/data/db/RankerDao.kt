@@ -7,6 +7,19 @@ import androidx.room.Query
 import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
+data class TierCountRow(
+    val currentTier: Int,
+    val trackCount: Int,
+)
+
+data class SnapshotSummaryRow(
+    val playlistId: String,
+    val snapshotId: String,
+    val playlistName: String?,
+    val trackCount: Int,
+    val cachedAt: Long,
+)
+
 @Dao
 interface RankerDao {
     @Query(
@@ -22,6 +35,9 @@ interface RankerDao {
 
     @Query("SELECT COUNT(*) FROM track_elo")
     fun observeTrackCount(): Flow<Int>
+
+    @Query("SELECT currentTier, COUNT(*) AS trackCount FROM track_elo GROUP BY currentTier")
+    fun observeTierCounts(): Flow<List<TierCountRow>>
 
     @Query("SELECT * FROM track_elo")
     suspend fun getAllTracksOnce(): List<TrackEloEntity>
@@ -44,6 +60,9 @@ interface RankerDao {
 
     @Query("SELECT * FROM playlist_snapshot ORDER BY cachedAt DESC")
     suspend fun getAllSnapshotsOnce(): List<PlaylistSnapshotEntity>
+
+    @Query("SELECT playlistId, snapshotId, playlistName, trackCount, cachedAt FROM playlist_snapshot ORDER BY cachedAt DESC")
+    fun observeSnapshotSummaries(): Flow<List<SnapshotSummaryRow>>
 
     @Query("SELECT * FROM playlist_snapshot ORDER BY cachedAt DESC")
     fun observeAllSnapshots(): Flow<List<PlaylistSnapshotEntity>>

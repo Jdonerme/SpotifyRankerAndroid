@@ -51,6 +51,7 @@ class AppContainer(context: Context) {
 
     val snapshotCache: PlaylistSnapshotCache = PlaylistSnapshotCache(
         rankerDao = rankerDao,
+        payloadDir = File(appContext.filesDir, "snapshot_payloads"),
         moshi = moshi,
     )
 
