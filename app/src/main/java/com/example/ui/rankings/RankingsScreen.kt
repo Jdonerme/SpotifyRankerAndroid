@@ -1,0 +1,718 @@
+package com.example.ui.rankings
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Leaderboard
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.domain.SeedProgress
+import com.example.domain.SeedStepStatus
+import com.example.domain.SeedSummary
+import com.example.ui.components.AlbumArtworkThumbnail
+import com.example.ui.components.StudioCard
+import com.example.ui.components.formatElo
+import com.example.ui.components.formatSignedDelta
+import com.example.ui.theme.LocalStudioColors
+import com.example.ui.theme.MonoTabularStyle
+import kotlin.math.roundToInt
+
+@Composable
+fun RankingsScreen(
+    viewModel: RankingsViewModel,
+    onNavigateToAudit: () -> Unit,
+    onNavigateToSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val studio = LocalStudioColors.current
+    var showReseedDialog by remember { mutableStateOf(false) }
+    var preserveHistoryChecked by remember { mutableStateOf(true) }
+
+    val canSeed = state.authState.isConnected ||
+        (state.settings.cacheModeEnabled && state.cacheSummary.playlistCount > 0)
+
+    if (showReseedDialog) {
+        AlertDialog(
+            onDismissRequest = { showReseedDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    text = if (state.allTrackCount == 0) "Seed Elo Database?" else "Re-Seed Elo Database?",
+                    style = MaterialTheme.typography.titleLarge,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Fetches Tiers 1–4 and all 5 modifier playlists to compute fresh baseline Elo ratings and resets match counts to 0.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (state.allTrackCount > 0) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Checkbox(
+                                checked = preserveHistoryChecked,
+                                onCheckedChange = { preserveHistoryChecked = it },
+                                modifier = Modifier.testTag("reseed_preserve_history_checkbox"),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Preserve listening history (PlayEvent & sessions)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showReseedDialog = false
+                        viewModel.seedEloDatabase(wipeHistory = !preserveHistoryChecked)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = studio.emerald,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    modifier = Modifier.testTag("confirm_seed_elo_button"),
+                ) {
+                    Text("Seed Database")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReseedDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 720.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // Header
+            item(key = "header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Elo Rankings",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (state.allTrackCount > 0) {
+                                "${state.allTrackCount} ranked tracks · Taste decoupled from momentum"
+                            } else {
+                                "Phase 1 baseline seeding & leaderboard"
+                            },
+                            style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (state.allTrackCount > 0 && canSeed) {
+                        OutlinedButton(
+                            onClick = {
+                                preserveHistoryChecked = true
+                                showReseedDialog = true
+                            },
+                            enabled = !state.isSeeding,
+                            border = BorderStroke(1.dp, studio.borderStrong),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.testTag("rankings_reseed_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Re-Seed", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+
+            // Live Seeding Progress Stepper
+            if (state.isSeeding && state.seedProgress != null) {
+                item(key = "seeding_stepper") {
+                    SeedingStepperCard(progress = state.seedProgress!!)
+                }
+            }
+
+            // Seed Error Banner
+            if (!state.seedError.isNullOrBlank()) {
+                item(key = "seed_error") {
+                    StudioCard(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.45f),
+                        contentPadding = 12.dp,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ErrorOutline,
+                                contentDescription = "Seeding error",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = state.seedError.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(onClick = { viewModel.dismissSeedError() }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Dismiss error",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Post-Seed Summary Card + Non-Blocking Duplicate Warning
+            if (state.lastSeedSummary != null) {
+                item(key = "seed_summary") {
+                    SeedSummaryCard(
+                        summary = state.lastSeedSummary!!,
+                        onDismiss = { viewModel.dismissSeedSummary() },
+                        onOpenAudit = onNavigateToAudit,
+                    )
+                }
+            }
+
+            // Empty State when DB has no seeded tracks yet
+            if (state.allTrackCount == 0 && !state.isSeeding) {
+                item(key = "empty_state") {
+                    RankingsEmptyStateCard(
+                        canSeed = canSeed,
+                        onSeed = {
+                            preserveHistoryChecked = true
+                            viewModel.seedEloDatabase(wipeHistory = false)
+                        },
+                        onConfigureSettings = onNavigateToSettings,
+                    )
+                }
+            }
+
+            // Leaderboard Controls & Rows
+            if (state.allTrackCount > 0) {
+                item(key = "controls") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = state.searchQuery,
+                            onValueChange = { viewModel.updateSearchQuery(it) },
+                            placeholder = {
+                                Text(
+                                    "Search tracks by title or artist…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Search,
+                                    contentDescription = "Search rankings",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                            trailingIcon = {
+                                if (state.searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { viewModel.updateSearchQuery("") }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Clear search",
+                                        )
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = MaterialTheme.shapes.medium,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                unfocusedBorderColor = studio.borderStrong,
+                                focusedBorderColor = studio.emerald,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                                focusedContainerColor = MaterialTheme.colorScheme.surface,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("rankings_search_input"),
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            for (filter in TierFilter.entries) {
+                                val count = if (filter.tierNumber == null) {
+                                    state.allTrackCount
+                                } else {
+                                    state.tierCounts[filter.tierNumber] ?: 0
+                                }
+                                FilterChip(
+                                    selected = state.selectedTier == filter,
+                                    onClick = { viewModel.selectTier(filter) },
+                                    label = {
+                                        Text(
+                                            text = "${filter.label} · $count",
+                                            style = MaterialTheme.typography.labelMedium,
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = studio.emeraldContainer,
+                                        selectedLabelColor = studio.emerald,
+                                    ),
+                                    modifier = Modifier.testTag("rankings_tier_${filter.name.lowercase()}"),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (state.displayedTracks.isEmpty()) {
+                    item(key = "no_matches") {
+                        StudioCard(contentPadding = 18.dp) {
+                            Text(
+                                text = "No tracks match the current search or tier filter.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                } else {
+                    items(
+                        items = state.displayedTracks,
+                        key = { it.entity.trackId },
+                    ) { row ->
+                        RankingTrackItemRow(row = row)
+                    }
+                }
+            }
+
+            item(key = "bottom_spacer") {
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun RankingTrackItemRow(row: RankedTrackRow) {
+    val studio = LocalStudioColors.current
+    val entity = row.entity
+    val deltaRounded = entity.modifierDelta.roundToInt()
+
+    StudioCard(contentPadding = 10.dp) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "#${row.globalRank}",
+                style = MonoTabularStyle.copy(
+                    fontSize = MaterialTheme.typography.labelMedium.fontSize,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = if (row.globalRank <= 10) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.End,
+                modifier = Modifier.width(38.dp),
+            )
+
+            AlbumArtworkThumbnail(
+                imageUrl = entity.albumArtUrl,
+                contentDescription = "${entity.title} artwork",
+                size = 40.dp,
+            )
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = entity.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = entity.artist,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Tier ${entity.currentTier} · ${entity.matchCount} matches · ${entity.playCount} plays",
+                    style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                    color = studio.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = formatElo(entity.elo),
+                    style = MonoTabularStyle.copy(
+                        fontSize = MaterialTheme.typography.titleMedium.fontSize,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                if (deltaRounded != 0) {
+                    Text(
+                        text = formatSignedDelta(entity.modifierDelta),
+                        style = MonoTabularStyle.copy(
+                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = if (deltaRounded > 0) studio.emerald else studio.amber,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RankingsEmptyStateCard(
+    canSeed: Boolean,
+    onSeed: () -> Unit,
+    onConfigureSettings: () -> Unit,
+) {
+    val studio = LocalStudioColors.current
+    StudioCard(contentPadding = 20.dp) {
+        Icon(
+            imageVector = Icons.Outlined.Leaderboard,
+            contentDescription = null,
+            tint = studio.emerald,
+            modifier = Modifier.size(36.dp),
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = "Initialize Your Elo Leaderboard",
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = "Seed initial taste ratings from your 4-tier hierarchy and additive modifier playlists:",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = "Tier 1: linear 1800 (#1) → 1600 (last)\n" +
+                "Tier 2: 1400 · Tier 3: 1200 · Tier 4: 1000\n" +
+                "Promote? +75 · rank todo +50 (non-T1) · Historic Favorites +40 (non-T1)\n" +
+                "Songs to Listen to More +40 · Demote? -75",
+            style = MonoTabularStyle.copy(
+                fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                lineHeight = MaterialTheme.typography.bodyMedium.lineHeight,
+            ),
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(modifier = Modifier.height(18.dp))
+        if (canSeed) {
+            Button(
+                onClick = onSeed,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = studio.emerald,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("rankings_seed_cta_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Bolt,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Seed Elo Database", style = MaterialTheme.typography.labelLarge)
+            }
+        } else {
+            OutlinedButton(
+                onClick = onConfigureSettings,
+                border = BorderStroke(1.dp, studio.emerald),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.emerald),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("rankings_configure_spotify_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Configure Spotify in Settings", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SeedingStepperCard(progress: SeedProgress) {
+    val studio = LocalStudioColors.current
+    StudioCard(contentPadding = 16.dp) {
+        Text(
+            text = "Seeding Elo Database…",
+            style = MaterialTheme.typography.titleMedium,
+            color = studio.emerald,
+        )
+        if (!progress.rateLimitNote.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = progress.rateLimitNote,
+                style = MaterialTheme.typography.bodySmall,
+                color = studio.amber,
+            )
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        progress.steps.forEachIndexed { idx, step ->
+            if (idx == 4) {
+                HorizontalDivider(
+                    color = studio.border,
+                    modifier = Modifier.padding(vertical = 6.dp),
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                when (step.status) {
+                    SeedStepStatus.LOADING -> CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = studio.emerald,
+                    )
+                    SeedStepStatus.DONE_LIVE, SeedStepStatus.DONE_CACHED -> Icon(
+                        imageVector = Icons.Outlined.CheckCircle,
+                        contentDescription = "Complete",
+                        tint = if (step.status == SeedStepStatus.DONE_CACHED) studio.sky else studio.emerald,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    SeedStepStatus.WARNING -> Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = "Warning",
+                        tint = studio.amber,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    SeedStepStatus.FAILED -> Icon(
+                        imageVector = Icons.Outlined.ErrorOutline,
+                        contentDescription = "Failed",
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    SeedStepStatus.PENDING, SeedStepStatus.SKIPPED -> Icon(
+                        imageVector = Icons.Outlined.RadioButtonUnchecked,
+                        contentDescription = "Pending",
+                        tint = studio.muted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Text(
+                    text = step.label,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!step.detail.isNullOrBlank()) {
+                    Text(
+                        text = step.detail,
+                        style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SeedSummaryCard(
+    summary: SeedSummary,
+    onDismiss: () -> Unit,
+    onOpenAudit: () -> Unit,
+) {
+    val studio = LocalStudioColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        StudioCard(
+            containerColor = studio.emeraldContainer,
+            borderColor = studio.emerald.copy(alpha = 0.4f),
+            contentPadding = 14.dp,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "Seeded ${summary.totalSeededTracks} Tracks",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = studio.emerald,
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Dismiss summary",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Text(
+                text = "T1: ${summary.tier1Count} · T2: ${summary.tier2Count} · T3: ${summary.tier3Count}" +
+                    if (summary.tier4Count > 0) " · T4: ${summary.tier4Count}" else "",
+                style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Modifiers: ${summary.totalBoostsApplied} boosts, ${summary.totalPenaltiesApplied} penalties " +
+                    "(${summary.modifierMatches} matched, ${summary.modifierSkippedUnTiered} un-tiered skipped)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (summary.modifierWarnings.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                summary.modifierWarnings.forEach { warn ->
+                    Text(
+                        text = "• $warn",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = studio.amber,
+                    )
+                }
+            }
+        }
+
+        // Non-blocking warning banner linking to Audit tab when cross-tier duplicates exist
+        if (summary.crossTierDuplicateCount > 0) {
+            StudioCard(
+                containerColor = studio.amberContainer,
+                borderColor = studio.amber.copy(alpha = 0.4f),
+                contentPadding = 14.dp,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = "Cross-tier duplicates found",
+                        tint = studio.amber,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${summary.crossTierDuplicateCount} Cross-Tier Duplicates Assigned to Highest Tier",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = summary.crossTierDuplicateSample.joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        TextButton(
+                            onClick = onOpenAudit,
+                            colors = ButtonDefaults.textButtonColors(contentColor = studio.amber),
+                            modifier = Modifier.testTag("seed_duplicate_open_audit_button"),
+                        ) {
+                            Text("Review in Audit")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

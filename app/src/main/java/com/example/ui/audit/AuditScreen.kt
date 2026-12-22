@@ -1,0 +1,924 @@
+package com.example.ui.audit
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.FactCheck
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.domain.AuditResult
+import com.example.domain.PlaylistFetchStatus
+import com.example.domain.PlaylistManifestEntry
+import com.example.ui.components.ScopeUpgradeBanner
+import com.example.ui.components.StudioCard
+import com.example.ui.components.formatTimestamp
+import com.example.ui.theme.LocalStudioColors
+import com.example.ui.theme.MonoTabularStyle
+import java.util.Locale
+
+@Composable
+fun AuditScreen(
+    viewModel: AuditViewModel,
+    onNavigateToSettings: () -> Unit,
+    onReconnectSpotify: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val studio = LocalStudioColors.current
+    val clipboardManager = LocalClipboardManager.current
+    var manifestExpanded by rememberSaveable { mutableStateOf(false) }
+    var copiedNotice by remember { mutableStateOf(false) }
+
+    val result = state.result
+    val query = state.searchQuery.trim().lowercase(Locale.US)
+
+    val filteredMissing = remember(result, query) {
+        result?.missingFromCumulative.orEmpty().filter { item ->
+            query.isEmpty() ||
+                item.track.name.lowercase(Locale.US).contains(query) ||
+                item.track.artists.lowercase(Locale.US).contains(query) ||
+                item.track.albumName.lowercase(Locale.US).contains(query) ||
+                item.targetLabel.lowercase(Locale.US).contains(query) ||
+                item.sourceTiers.any { it.lowercase(Locale.US).contains(query) }
+        }
+    }
+    val filteredExtra = remember(result, query) {
+        result?.extraInCumulative.orEmpty().filter { item ->
+            query.isEmpty() ||
+                item.track.name.lowercase(Locale.US).contains(query) ||
+                item.track.artists.lowercase(Locale.US).contains(query) ||
+                item.track.albumName.lowercase(Locale.US).contains(query) ||
+                item.cumulativeLabel.lowercase(Locale.US).contains(query)
+        }
+    }
+    val filteredDuplicates = remember(result, query) {
+        result?.duplicateAcrossTiers.orEmpty().filter { item ->
+            query.isEmpty() ||
+                item.track.name.lowercase(Locale.US).contains(query) ||
+                item.track.artists.lowercase(Locale.US).contains(query) ||
+                item.track.albumName.lowercase(Locale.US).contains(query) ||
+                item.tiers.any { it.label.lowercase(Locale.US).contains(query) }
+        }
+    }
+    val filteredVersions = remember(result, query) {
+        result?.versionDuplicates.orEmpty().filter { group ->
+            query.isEmpty() ||
+                group.primaryTitle.lowercase(Locale.US).contains(query) ||
+                group.primaryArtist.lowercase(Locale.US).contains(query) ||
+                group.reasonLabel.lowercase(Locale.US).contains(query) ||
+                group.occurrences.any {
+                    it.tier.label.lowercase(Locale.US).contains(query) ||
+                        it.track.albumName.lowercase(Locale.US).contains(query)
+                }
+        }
+    }
+
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 720.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Header
+            item(key = "header") {
+                Column {
+                    Text(
+                        text = "Playlist Auditor",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "4-tier hierarchy · relink-aware · background WorkManager",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            // Scope upgrade banner (if signed in without all required scopes or 403 encountered)
+            if (state.authState.needsScopeUpgrade || state.needsWriteReconnect) {
+                item(key = "scope_banner") {
+                    ScopeUpgradeBanner(
+                        missingScopes = state.authState.missingScopes.ifEmpty {
+                            listOf("playlist-modify-public", "playlist-modify-private", "user-library-modify")
+                        },
+                        onReconnect = onReconnectSpotify,
+                    )
+                }
+            }
+
+            // Control Card
+            item(key = "control_card") {
+                AuditControlCard(
+                    state = state,
+                    onRunAudit = { viewModel.runAudit() },
+                    onNavigateToSettings = onNavigateToSettings,
+                )
+            }
+
+            // Feedback banner (one-click fix result)
+            if (!state.feedbackMessage.isNullOrBlank()) {
+                item(key = "feedback_bar") {
+                    val isErr = state.isFeedbackError
+                    StudioCard(
+                        containerColor = if (isErr) MaterialTheme.colorScheme.errorContainer else studio.emeraldContainer,
+                        borderColor = (if (isErr) MaterialTheme.colorScheme.error else studio.emerald).copy(alpha = 0.4f),
+                        contentPadding = 12.dp,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = state.feedbackMessage.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isErr) MaterialTheme.colorScheme.onErrorContainer else studio.emerald,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(onClick = { viewModel.dismissFeedback() }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Dismiss message",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Playlist Hierarchy Manifest
+            if (result != null) {
+                item(key = "manifest_card") {
+                    ManifestAccordionCard(
+                        manifest = result.manifest,
+                        expanded = manifestExpanded,
+                        onToggle = { manifestExpanded = !manifestExpanded },
+                    )
+                }
+
+                // Partial Audit Callout
+                if (result.isPartial) {
+                    item(key = "partial_callout") {
+                        StudioCard(
+                            containerColor = studio.amberContainer,
+                            borderColor = studio.amber.copy(alpha = 0.4f),
+                            contentPadding = 14.dp,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WarningAmber,
+                                    contentDescription = "Partial audit warning",
+                                    tint = studio.amber,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Column {
+                                    Text(
+                                        text = "Partial Audit Results (Zero False Positives)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = studio.amber,
+                                    )
+                                    if (result.completedChecks.isNotEmpty()) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = "Evaluated: ${result.completedChecks.joinToString(" · ")}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                    if (result.incompletePlaylists.isNotEmpty()) {
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = "Incomplete: ${result.incompletePlaylists.joinToString(" · ")}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Findings Summary Header + 4-Column Unboxed Metrics + Copy Report
+                item(key = "findings_header") {
+                    FindingsSummaryCard(
+                        result = result,
+                        copiedNotice = copiedNotice,
+                        onCopyMarkdown = {
+                            viewModel.buildMarkdownReport()?.let { md ->
+                                clipboardManager.setText(AnnotatedString(md))
+                                copiedNotice = true
+                            }
+                        },
+                    )
+                }
+
+                // Filter Tabs + Search Input
+                item(key = "filters") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            val counts = mapOf(
+                                AuditFilterTab.ALL to result.exactDiscrepancyCount,
+                                AuditFilterTab.MISSING to result.missingFromCumulative.size,
+                                AuditFilterTab.EXTRA to result.extraInCumulative.size,
+                                AuditFilterTab.DUPLICATES to result.duplicateAcrossTiers.size,
+                                AuditFilterTab.VERSION_DUPLICATES to result.versionDuplicates.size,
+                            )
+                            for (tab in AuditFilterTab.entries) {
+                                val selected = state.selectedTab == tab
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { viewModel.selectTab(tab) },
+                                    label = {
+                                        Text(
+                                            text = "${tab.label} · ${counts[tab] ?: 0}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = studio.emeraldContainer,
+                                        selectedLabelColor = studio.emerald,
+                                    ),
+                                    modifier = Modifier.testTag("audit_filter_${tab.name.lowercase()}"),
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = state.searchQuery,
+                            onValueChange = { viewModel.updateSearchQuery(it) },
+                            placeholder = {
+                                Text(
+                                    "Filter by track, artist, playlist, or album…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Search,
+                                    contentDescription = "Search discrepancies",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                            trailingIcon = {
+                                if (state.searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { viewModel.updateSearchQuery("") }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Clear search",
+                                        )
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = MaterialTheme.shapes.medium,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                unfocusedBorderColor = studio.borderStrong,
+                                focusedBorderColor = studio.emerald,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                                focusedContainerColor = MaterialTheme.colorScheme.surface,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("audit_search_input"),
+                        )
+                    }
+                }
+
+                // Clean Empty States when exact count is 0 (and not viewing Version Matches with data)
+                val showExactEmpty = state.selectedTab != AuditFilterTab.VERSION_DUPLICATES &&
+                    result.exactDiscrepancyCount == 0 &&
+                    query.isEmpty()
+
+                if (showExactEmpty) {
+                    item(key = "clean_state") {
+                        StudioCard(contentPadding = 20.dp) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Icon(
+                                    imageVector = if (result.isPartial) Icons.Rounded.WarningAmber else Icons.Outlined.CheckCircle,
+                                    contentDescription = null,
+                                    tint = if (result.isPartial) studio.amber else studio.emerald,
+                                    modifier = Modifier.size(36.dp),
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = if (result.isPartial) {
+                                        "Partial Audit — No Discrepancies Found So Far"
+                                    } else {
+                                        "All Playlists Synced"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = if (result.isPartial) {
+                                        "Completed checks are clean, but some playlists were not fully fetched."
+                                    } else if (result.versionDuplicates.isNotEmpty()) {
+                                        "Zero exact discrepancies. Review ${result.versionDuplicates.size} same-recording version matches in the Version Matches tab."
+                                    } else {
+                                        "Every configured Tier, Cumulative playlist, and Liked Songs superset is consistent."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    // Missing Section
+                    if (
+                        (state.selectedTab == AuditFilterTab.ALL || state.selectedTab == AuditFilterTab.MISSING) &&
+                        filteredMissing.isNotEmpty()
+                    ) {
+                        item(key = "sec_missing") {
+                            SectionLabel("Missing from Cumulative / Liked Songs", filteredMissing.size, studio.amber)
+                        }
+                        items(filteredMissing, key = { it.id }) { item ->
+                            MissingDiscrepancyCard(
+                                item = item,
+                                busyActionKey = state.busyActionKey,
+                                onAdd = { viewModel.fixAddMissing(item) },
+                            )
+                        }
+                    }
+
+                    // Extra Section
+                    if (
+                        (state.selectedTab == AuditFilterTab.ALL || state.selectedTab == AuditFilterTab.EXTRA) &&
+                        filteredExtra.isNotEmpty()
+                    ) {
+                        item(key = "sec_extra") {
+                            SectionLabel("Extra in Cumulative Playlists", filteredExtra.size, studio.rose)
+                        }
+                        items(filteredExtra, key = { it.id }) { item ->
+                            ExtraDiscrepancyCard(
+                                item = item,
+                                isPickerExpanded = state.expandedExtraId == item.id,
+                                busyActionKey = state.busyActionKey,
+                                onTogglePicker = { viewModel.toggleExtraTierPicker(item.id) },
+                                onAddToTier = { tier -> viewModel.fixAddExtraToTier(item, tier) },
+                                onRemove = { viewModel.fixRemoveExtra(item) },
+                            )
+                        }
+                    }
+
+                    // Duplicates Section
+                    if (
+                        (state.selectedTab == AuditFilterTab.ALL || state.selectedTab == AuditFilterTab.DUPLICATES) &&
+                        filteredDuplicates.isNotEmpty()
+                    ) {
+                        item(key = "sec_dup") {
+                            SectionLabel("Exact Duplicates Across Tiers", filteredDuplicates.size, studio.sky)
+                        }
+                        items(filteredDuplicates, key = { it.id }) { item ->
+                            DuplicateDiscrepancyCard(
+                                item = item,
+                                busyActionKey = state.busyActionKey,
+                                onRemoveFromTier = { tier -> viewModel.fixRemoveDuplicateFromTier(item, tier) },
+                            )
+                        }
+                    }
+
+                    // Same-Recording Version Duplicates Tab (Dedicated tab per spec!)
+                    if (state.selectedTab == AuditFilterTab.VERSION_DUPLICATES) {
+                        if (filteredVersions.isEmpty()) {
+                            item(key = "ver_empty") {
+                                StudioCard(contentPadding = 18.dp) {
+                                    Text(
+                                        text = if (query.isEmpty()) {
+                                            "No same-recording version duplicates found across Tier playlists."
+                                        } else {
+                                            "No version matches filter \"$query\"."
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        } else {
+                            item(key = "sec_ver") {
+                                SectionLabel("Same-Recording Version Matches", filteredVersions.size, studio.violet)
+                            }
+                            items(filteredVersions, key = { it.id }) { group ->
+                                VersionDuplicateGroupCard(
+                                    group = group,
+                                    busyActionKey = state.busyActionKey,
+                                    onRemoveOccurrence = { occ -> viewModel.fixRemoveVersionOccurrence(group, occ) },
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (!state.isRunning) {
+                // Ready to Audit Empty State
+                item(key = "ready_empty") {
+                    StudioCard(contentPadding = 22.dp) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FactCheck,
+                                contentDescription = null,
+                                tint = studio.emerald,
+                                modifier = Modifier.size(40.dp),
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "Ready to Audit",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Run an audit to compare Tiers 1–4 against Cumulative 1–2, Cumulative 1–3, and Liked Songs. Audits run via WorkManager so they complete reliably even if your screen locks.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "bottom_spacer") {
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun AuditControlCard(
+    state: AuditUiState,
+    onRunAudit: () -> Unit,
+    onNavigateToSettings: () -> Unit,
+) {
+    val studio = LocalStudioColors.current
+    val canRunFromCache = state.settings.cacheModeEnabled && state.cacheSummary.playlistCount > 0
+    val canRun = state.authState.isConnected || canRunFromCache
+
+    StudioCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (state.authState.isConnected) {
+                        "Connected${state.authState.userDisplayName?.let { " · $it" }.orEmpty()}"
+                    } else {
+                        "Spotify Not Connected"
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (state.authState.isConnected) studio.emerald else MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = if (state.settings.cacheModeEnabled) {
+                        "Developer Cache Mode ON · ${state.cacheSummary.playlistCount} cached"
+                    } else {
+                        "Live 2026 Spotify API · 150ms paced"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (state.settings.cacheModeEnabled) studio.sky else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (state.settings.cacheModeEnabled) {
+                Icon(
+                    imageVector = Icons.Outlined.Storage,
+                    contentDescription = "Cache mode active",
+                    tint = studio.sky,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        if (canRun) {
+            Button(
+                onClick = onRunAudit,
+                enabled = !state.isRunning,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = studio.emerald,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("run_audit_button"),
+            ) {
+                if (state.isRunning) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text("Auditing Playlists…", style = MaterialTheme.typography.labelLarge)
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Run Audit", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        } else {
+            OutlinedButton(
+                onClick = onNavigateToSettings,
+                border = BorderStroke(1.dp, studio.emerald),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.emerald),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("configure_spotify_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Configure Spotify in Settings", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+
+        if (state.isRunning) {
+            Spacer(modifier = Modifier.height(14.dp))
+            val fraction = (state.progress.completedPlaylists.toFloat() / state.progress.totalPlaylists.toFloat())
+                .coerceIn(0f, 1f)
+            LinearProgressIndicator(
+                progress = { fraction },
+                color = studio.emerald,
+                trackColor = studio.surfaceElevated,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp),
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = buildString {
+                        append(state.progress.currentLabel.ifBlank { "Starting…" })
+                        if (state.progress.currentPage > 0) {
+                            append(" · Page ${state.progress.currentPage} · ${state.progress.currentTracks} tracks")
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "${state.progress.completedPlaylists} of ${state.progress.totalPlaylists}",
+                    style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                    color = studio.emerald,
+                )
+            }
+            if (!state.progress.rateLimitNote.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = state.progress.rateLimitNote.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = studio.amber,
+                )
+            }
+        }
+
+        if (!state.lastError.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.errorContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ErrorOutline,
+                        contentDescription = "Audit error",
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = state.lastError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ManifestAccordionCard(
+    manifest: List<PlaylistManifestEntry>,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val studio = LocalStudioColors.current
+    val totalTracks = manifest.sumOf { it.trackCount }
+
+    StudioCard(contentPadding = 0.dp) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .testTag("manifest_toggle_row"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Playlist Hierarchy Manifest",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "${manifest.size} roles · $totalTracks total track entries",
+                    style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = if (expanded) "Collapse manifest" else "Expand manifest",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        if (expanded) {
+            HorizontalDivider(color = studio.border)
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                manifest.forEachIndexed { idx, entry ->
+                    if (idx > 0) {
+                        HorizontalDivider(
+                            color = studio.border,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = entry.displayLabel,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = buildString {
+                                    append(entry.ruleSummary)
+                                    if (!entry.statusNote.isNullOrBlank()) {
+                                        append(" · ${entry.statusNote}")
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = when (entry.status) {
+                                    PlaylistFetchStatus.COMPLETED_CACHED -> studio.sky
+                                    PlaylistFetchStatus.PARTIAL -> studio.amber
+                                    PlaylistFetchStatus.NOT_FETCHED -> studio.rose
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = if (entry.status == PlaylistFetchStatus.SKIPPED_UNCONFIGURED) {
+                                "—"
+                            } else {
+                                "${entry.trackCount}"
+                            },
+                            style = MonoTabularStyle.copy(
+                                fontSize = MaterialTheme.typography.titleSmall.fontSize,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FindingsSummaryCard(
+    result: AuditResult,
+    copiedNotice: Boolean,
+    onCopyMarkdown: () -> Unit,
+) {
+    val studio = LocalStudioColors.current
+    val cacheNote = when {
+        result.cachedPlaylistCount > 0 && result.livePlaylistCount == 0 ->
+            "From cache (0 API calls)"
+        result.cachedPlaylistCount > 0 ->
+            "${result.cachedPlaylistCount} cached, ${result.livePlaylistCount} live"
+        else ->
+            "${result.livePlaylistCount} live playlists"
+    }
+
+    StudioCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${result.exactDiscrepancyCount} Exact Discrepancies",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "${formatTimestamp(result.auditedAtMs)} · $cacheNote",
+                    style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            OutlinedButton(
+                onClick = onCopyMarkdown,
+                border = BorderStroke(1.dp, studio.borderStrong),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.testTag("copy_markdown_report_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ContentCopy,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (copiedNotice) "Copied" else "Copy Report",
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+        HorizontalDivider(color = studio.border)
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // 4-column unboxed tabular summary metrics
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            MetricColumn("Missing", result.missingFromCumulative.size, studio.amber, Modifier.weight(1f))
+            MetricColumn("Extra", result.extraInCumulative.size, studio.rose, Modifier.weight(1f))
+            MetricColumn("Duplicates", result.duplicateAcrossTiers.size, studio.sky, Modifier.weight(1f))
+            MetricColumn("Versions", result.versionDuplicates.size, studio.violet, Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun MetricColumn(
+    label: String,
+    value: Int,
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.Start,
+    ) {
+        Text(
+            text = value.toString(),
+            style = MonoTabularStyle.copy(
+                fontSize = MaterialTheme.typography.titleLarge.fontSize,
+                fontWeight = FontWeight.Bold,
+            ),
+            color = if (value > 0) accent else MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun SectionLabel(title: String, count: Int, accent: Color) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = accent,
+        )
+        Text(
+            text = "$count",
+            style = MonoTabularStyle.copy(
+                fontSize = MaterialTheme.typography.labelMedium.fontSize,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = accent,
+        )
+    }
+}

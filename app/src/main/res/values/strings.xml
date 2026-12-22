@@ -1,0 +1,57 @@
+<resources>
+    <string name="app_name">Spotify Ranker</string>
+
+    <!-- Navigation -->
+    <string name="nav_audit">Audit</string>
+    <string name="nav_sessions">Sessions</string>
+    <string name="nav_rankings">Rankings</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Common -->
+    <string name="action_reconnect_spotify">Reconnect Spotify</string>
+    <string name="action_connect_spotify">Connect Spotify</string>
+    <string name="action_disconnect">Disconnect</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_confirm">Confirm</string>
+    <string name="action_save">Save</string>
+    <string name="action_copy">Copy</string>
+    <string name="action_open_spotify">Open in Spotify</string>
+    <string name="action_configure_settings">Configure Spotify in Settings</string>
+
+    <!-- Audit Screen -->
+    <string name="audit_title">Playlist Auditor</string>
+    <string name="audit_subtitle">4-tier hierarchy &amp; version integrity</string>
+    <string name="audit_run_cta">Run Audit</string>
+    <string name="audit_running">Auditing playlists…</string>
+    <string name="audit_copy_markdown">Copy Report</string>
+    <string name="audit_manifest_title">Playlist Hierarchy Manifest</string>
+    <string name="audit_search_placeholder">Filter by track, artist, playlist, or album…</string>
+    <string name="audit_ready_title">Ready to Audit</string>
+    <string name="audit_ready_body">Scan your Tier 1–4 playlists against Cumulative 1–2, Cumulative 1–3, and Liked Songs to detect missing tracks, extras, exact duplicates, and same-recording versions.</string>
+    <string name="audit_synced_title">All Playlists Synced</string>
+    <string name="audit_synced_body">Zero exact discrepancies detected across your configured playlist hierarchy.</string>
+    <string name="audit_partial_clean_title">Partial Audit — No Discrepancies Found So Far</string>
+    <string name="audit_partial_clean_body">Some playlists were not fully fetched, so unchecked rules were skipped to avoid false positives.</string>
+
+    <!-- Sessions Screen -->
+    <string name="sessions_title">Listening Sessions</string>
+    <string name="sessions_badge">Coming in Phase 2</string>
+    <string name="sessions_headline">Passive History &amp; Beli-Style Matchups</string>
+    <string name="sessions_body">Your Room database and Spotify OAuth scopes are already prepared for Phase 2. Next up: automatic 45-minute listening session grouping from /recently-played and blended pairwise comparisons with dynamic chess K-factors.</string>
+
+    <!-- Rankings Screen -->
+    <string name="rankings_title">Elo Rankings</string>
+    <string name="rankings_seed_cta">Seed Elo Database</string>
+    <string name="rankings_reseed_cta">Re-Seed</string>
+    <string name="rankings_search_placeholder">Search by title or artist…</string>
+    <string name="rankings_empty_title">Initialize Your Elo Leaderboard</string>
+    <string name="rankings_empty_body">Seed initial ratings from Tiers 1–4 (Tier 1 scaled linearly 1800 → 1600, Tier 2 at 1400, Tier 3 at 1200, Tier 4 at 1000) with additive modifier boosts and penalties.</string>
+
+    <!-- Settings Screen -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_spotify_section">Spotify OAuth (PKCE)</string>
+    <string name="settings_playlists_section">Tier &amp; Cumulative Playlists</string>
+    <string name="settings_modifiers_section">Elo Modifier Playlists</string>
+    <string name="settings_database_section">Elo Database &amp; JSON Backup</string>
+    <string name="settings_cache_section">Developer Cache Mode</string>
+</resources>

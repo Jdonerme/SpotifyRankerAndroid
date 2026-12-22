@@ -1,0 +1,688 @@
+package com.example.data.api
+
+import com.squareup.moshi.Moshi
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.ceil
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+
+open class SpotifyApiException(
+    message: String,
+    val status: Int? = null,
+    val partialTracks: List<NormalizedTrack>? = null,
+    val pagesFetched: Int? = null,
+) : Exception(message)
+
+class SpotifyRateLimitException(
+    message: String,
+    val isQuotaExceeded: Boolean,
+    val retryAfterSeconds: Long? = null,
+    partialTracks: List<NormalizedTrack>? = null,
+    pagesFetched: Int? = null,
+) : SpotifyApiException(
+    message = message,
+    status = 429,
+    partialTracks = partialTracks,
+    pagesFetched = pagesFetched,
+)
+
+data class PaginatedFetchResult(
+    val tracks: List<NormalizedTrack>,
+    val pagesFetched: Int,
+)
+
+fun interface RateLimitWaitListener {
+    suspend fun onRateLimitWait(waitSeconds: Long, retryAttempt: Int, maxRetries: Int)
+}
+
+/**
+ * Native Kotlin implementation of the paced 2026 Spotify Web API client:
+ * - Sequential limit=50 pagination with 150ms pacing
+ * - 2026 `/items` & `item` schema with `/tracks` & `track` fallback
+ * - Transient 429 auto-retry (up to 3x) honoring Retry-After
+ * - Fail-fast QUOTA_EXCEEDED with human-readable wait duration + exact local reset clock time
+ * - Strict URL origin validation so bearer tokens are only ever sent to https://api.spotify.com/v1/
+ */
+class SpotifyApiClient(
+    private val okHttpClient: OkHttpClient,
+    private val moshi: Moshi,
+) {
+    private val paginatedAdapter = moshi.adapter(SpotifyPaginatedResponseDto::class.java)
+    private val errorBodyAdapter = moshi.adapter(SpotifyErrorBodyDto::class.java)
+    private val playlistMetaAdapter = moshi.adapter(SpotifyPlaylistMetaDto::class.java)
+    private val userProfileAdapter = moshi.adapter(SpotifyUserProfileDto::class.java)
+    private val urisBodyAdapter = moshi.adapter(SpotifyUrisBodyDto::class.java)
+    private val idsBodyAdapter = moshi.adapter(SpotifyIdsBodyDto::class.java)
+    private val deleteItemsAdapter = moshi.adapter(SpotifyDeleteItemsBodyDto::class.java)
+    private val deleteTracksAdapter = moshi.adapter(SpotifyDeleteTracksBodyDto::class.java)
+
+    suspend fun fetchCurrentUserDisplayName(accessToken: String): String? {
+        return runCatching {
+            val dto = fetchJson(
+                url = "$SPOTIFY_API_BASE/me",
+                accessToken = accessToken,
+                parse = { userProfileAdapter.fromJson(it) },
+            )
+            dto.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: dto.id
+        }.getOrNull()
+    }
+
+    /**
+     * Fetches the display name of a Spotify playlist, returning null if unavailable.
+     * Re-throws rate-limit / quota / auth errors so auditing halts cleanly.
+     */
+    suspend fun fetchPlaylistName(
+        accessToken: String,
+        playlistId: String,
+        onRateLimitWait: RateLimitWaitListener? = null,
+    ): String? {
+        return try {
+            val encodedId = encodePathSegment(playlistId)
+            val meta = fetchJson(
+                url = "$SPOTIFY_API_BASE/playlists/$encodedId?fields=name",
+                accessToken = accessToken,
+                onRateLimitWait = onRateLimitWait,
+                parse = { playlistMetaAdapter.fromJson(it) },
+            )
+            meta.name?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (err: SpotifyRateLimitException) {
+            throw err
+        } catch (err: SpotifyApiException) {
+            if (err.status == 401 || err.status == 403) throw err
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Fetches every track in a Spotify playlist using the 2026 `/items` endpoint
+     * (`limit=50`, sequential pagination, `150ms` pacing between pages, `/tracks` page-1 fallback).
+     */
+    suspend fun fetchAllPlaylistTracks(
+        accessToken: String,
+        playlistId: String,
+        onPageProgress: (suspend (page: Int, loadedTracks: Int) -> Unit)? = null,
+        onRateLimitWait: RateLimitWaitListener? = null,
+    ): PaginatedFetchResult {
+        val encodedId = encodePathSegment(playlistId)
+        var nextUrl: String? = "$SPOTIFY_API_BASE/playlists/$encodedId/items?limit=$SPOTIFY_PAGE_LIMIT"
+        val tracks = mutableListOf<NormalizedTrack>()
+        var pagesFetched = 0
+
+        try {
+            while (nextUrl != null) {
+                if (pagesFetched > 0) {
+                    delay(PAGE_PACE_DELAY_MS)
+                }
+
+                val currentUrl = nextUrl
+                val pageData = try {
+                    fetchJson(
+                        url = currentUrl,
+                        accessToken = accessToken,
+                        onRateLimitWait = onRateLimitWait,
+                        parse = { paginatedAdapter.fromJson(it) },
+                    )
+                } catch (err: SpotifyApiException) {
+                    if (pagesFetched == 0 && err.status == 404 && currentUrl.contains("/items?")) {
+                        val fallbackUrl =
+                            "$SPOTIFY_API_BASE/playlists/$encodedId/tracks?limit=$SPOTIFY_PAGE_LIMIT"
+                        fetchJson(
+                            url = fallbackUrl,
+                            accessToken = accessToken,
+                            onRateLimitWait = onRateLimitWait,
+                            parse = { paginatedAdapter.fromJson(it) },
+                        )
+                    } else {
+                        throw err
+                    }
+                }
+
+                pagesFetched += 1
+                pageData.items.orEmpty().forEach { entry ->
+                    normalizeTrackDto(entry.item ?: entry.track, entry.isLocal)?.let { tracks.add(it) }
+                }
+
+                onPageProgress?.invoke(pagesFetched, tracks.size)
+                nextUrl = pageData.next?.takeIf { it.isNotBlank() }
+            }
+
+            return PaginatedFetchResult(tracks = tracks, pagesFetched = pagesFetched)
+        } catch (err: SpotifyRateLimitException) {
+            throw SpotifyRateLimitException(
+                message = err.message ?: "Spotify rate limit reached.",
+                isQuotaExceeded = err.isQuotaExceeded,
+                retryAfterSeconds = err.retryAfterSeconds,
+                partialTracks = tracks.toList(),
+                pagesFetched = pagesFetched,
+            )
+        } catch (err: SpotifyApiException) {
+            throw SpotifyApiException(
+                message = err.message ?: "Spotify API error.",
+                status = err.status,
+                partialTracks = tracks.toList(),
+                pagesFetched = pagesFetched,
+            )
+        } catch (err: Exception) {
+            throw SpotifyApiException(
+                message = err.message ?: "Network error while fetching playlist.",
+                partialTracks = tracks.toList(),
+                pagesFetched = pagesFetched,
+            )
+        }
+    }
+
+    /**
+     * Fetches all saved tracks in the user's Liked Songs library (`/me/tracks`),
+     * using `limit=50` and `150ms` pacing between pages.
+     */
+    suspend fun fetchAllLikedSongs(
+        accessToken: String,
+        onPageProgress: (suspend (page: Int, loadedTracks: Int) -> Unit)? = null,
+        onRateLimitWait: RateLimitWaitListener? = null,
+    ): PaginatedFetchResult {
+        var nextUrl: String? = "$SPOTIFY_API_BASE/me/tracks?limit=$SPOTIFY_PAGE_LIMIT"
+        val tracks = mutableListOf<NormalizedTrack>()
+        var pagesFetched = 0
+
+        try {
+            while (nextUrl != null) {
+                if (pagesFetched > 0) {
+                    delay(PAGE_PACE_DELAY_MS)
+                }
+
+                val pageData = fetchJson(
+                    url = nextUrl,
+                    accessToken = accessToken,
+                    onRateLimitWait = onRateLimitWait,
+                    parse = { paginatedAdapter.fromJson(it) },
+                )
+
+                pagesFetched += 1
+                pageData.items.orEmpty().forEach { entry ->
+                    normalizeTrackDto(entry.item ?: entry.track, entry.isLocal)?.let { tracks.add(it) }
+                }
+
+                onPageProgress?.invoke(pagesFetched, tracks.size)
+                nextUrl = pageData.next?.takeIf { it.isNotBlank() }
+            }
+
+            return PaginatedFetchResult(tracks = tracks, pagesFetched = pagesFetched)
+        } catch (err: SpotifyRateLimitException) {
+            throw SpotifyRateLimitException(
+                message = err.message ?: "Spotify rate limit reached.",
+                isQuotaExceeded = err.isQuotaExceeded,
+                retryAfterSeconds = err.retryAfterSeconds,
+                partialTracks = tracks.toList(),
+                pagesFetched = pagesFetched,
+            )
+        } catch (err: SpotifyApiException) {
+            throw SpotifyApiException(
+                message = err.message ?: "Spotify API error.",
+                status = err.status,
+                partialTracks = tracks.toList(),
+                pagesFetched = pagesFetched,
+            )
+        } catch (err: Exception) {
+            throw SpotifyApiException(
+                message = err.message ?: "Network error while fetching Liked Songs.",
+                partialTracks = tracks.toList(),
+                pagesFetched = pagesFetched,
+            )
+        }
+    }
+
+    suspend fun addTrackToPlaylist(
+        accessToken: String,
+        playlistId: String,
+        track: NormalizedTrack,
+    ) {
+        if (track.isLocal || track.uri.startsWith("spotify:local:")) {
+            throw SpotifyApiException(
+                "Spotify does not allow adding local files via the Web API. Add this track manually in Spotify.",
+            )
+        }
+
+        val encodedId = encodePathSegment(playlistId)
+        val bodyJson = urisBodyAdapter.toJson(SpotifyUrisBodyDto(listOf(track.uri)))
+        try {
+            writeRequest(
+                url = "$SPOTIFY_API_BASE/playlists/$encodedId/items",
+                method = "POST",
+                accessToken = accessToken,
+                jsonBody = bodyJson,
+            )
+        } catch (err: SpotifyApiException) {
+            if (err.status == 404 || err.status == 405) {
+                writeRequest(
+                    url = "$SPOTIFY_API_BASE/playlists/$encodedId/tracks",
+                    method = "POST",
+                    accessToken = accessToken,
+                    jsonBody = bodyJson,
+                )
+            } else {
+                throw err
+            }
+        }
+    }
+
+    suspend fun addTrackToLikedSongs(
+        accessToken: String,
+        track: NormalizedTrack,
+    ) {
+        if (track.isLocal || track.uri.startsWith("spotify:local:")) {
+            throw SpotifyApiException(
+                "Local files cannot be saved to Liked Songs via the Spotify Web API.",
+            )
+        }
+
+        val encodedUri = URLEncoder.encode(track.uri, Charsets.UTF_8.name())
+        try {
+            writeRequest(
+                url = "$SPOTIFY_API_BASE/me/library?uris=$encodedUri",
+                method = "PUT",
+                accessToken = accessToken,
+                jsonBody = "",
+            )
+        } catch (err: SpotifyApiException) {
+            if (err.status == 400 || err.status == 404 || err.status == 405) {
+                val idsJson = idsBodyAdapter.toJson(SpotifyIdsBodyDto(listOf(track.id)))
+                writeRequest(
+                    url = "$SPOTIFY_API_BASE/me/tracks",
+                    method = "PUT",
+                    accessToken = accessToken,
+                    jsonBody = idsJson,
+                )
+            } else {
+                throw err
+            }
+        }
+    }
+
+    suspend fun removeTrackFromPlaylist(
+        accessToken: String,
+        playlistId: String,
+        track: NormalizedTrack,
+    ) {
+        val encodedId = encodePathSegment(playlistId)
+        val itemsJson = deleteItemsAdapter.toJson(
+            SpotifyDeleteItemsBodyDto(listOf(SpotifyUriItemDto(track.uri))),
+        )
+        try {
+            writeRequest(
+                url = "$SPOTIFY_API_BASE/playlists/$encodedId/items",
+                method = "DELETE",
+                accessToken = accessToken,
+                jsonBody = itemsJson,
+            )
+        } catch (err: SpotifyApiException) {
+            if (err.status == 400 || err.status == 404 || err.status == 405) {
+                val tracksJson = deleteTracksAdapter.toJson(
+                    SpotifyDeleteTracksBodyDto(listOf(SpotifyUriItemDto(track.uri))),
+                )
+                writeRequest(
+                    url = "$SPOTIFY_API_BASE/playlists/$encodedId/tracks",
+                    method = "DELETE",
+                    accessToken = accessToken,
+                    jsonBody = tracksJson,
+                )
+            } else {
+                throw err
+            }
+        }
+    }
+
+    private suspend fun <T> fetchJson(
+        url: String,
+        accessToken: String,
+        onRateLimitWait: RateLimitWaitListener? = null,
+        parse: (String) -> T?,
+    ): T {
+        validateSpotifyApiUrl(url)
+        var attempt = 0
+        while (true) {
+            val request = Request.Builder()
+                .url(url)
+                .get()
+                .header("Authorization", "Bearer $accessToken")
+                .header("Accept", "application/json")
+                .build()
+
+            val result = withContext(Dispatchers.IO) {
+                okHttpClient.newCall(request).execute().use { response ->
+                    val bodyStr = response.body?.string().orEmpty()
+                    ResponseCapture(
+                        code = response.code,
+                        message = response.message,
+                        body = bodyStr,
+                        retryAfterHeader = response.header("Retry-After")
+                            ?: response.header("X-Spotify-Retry-After"),
+                    )
+                }
+            }
+
+            if (result.code == 429) {
+                val parsed429 = parse429Response(result.retryAfterHeader, result.body)
+                if (parsed429.isQuotaExceeded) {
+                    throw buildRateLimitException(
+                        isQuotaExceeded = true,
+                        retryAfterSeconds = parsed429.retryAfterSeconds,
+                        apiMessage = parsed429.apiMessage,
+                    )
+                }
+                if (attempt < MAX_RATE_LIMIT_RETRIES) {
+                    val waitSec = parsed429.retryAfterSeconds?.takeIf { it > 0 }
+                        ?: DEFAULT_RETRY_AFTER_SEC
+                    onRateLimitWait?.onRateLimitWait(waitSec, attempt + 1, MAX_RATE_LIMIT_RETRIES)
+                    delay(waitSec * 1000L)
+                    attempt += 1
+                    continue
+                }
+                throw buildRateLimitException(
+                    isQuotaExceeded = false,
+                    retryAfterSeconds = parsed429.retryAfterSeconds,
+                    apiMessage = parsed429.apiMessage,
+                )
+            }
+
+            throwIfErrorStatus(result, isWrite = false)
+
+            return parse(result.body)
+                ?: throw SpotifyApiException("Unexpected empty Spotify response.", status = result.code)
+        }
+    }
+
+    private suspend fun writeRequest(
+        url: String,
+        method: String,
+        accessToken: String,
+        jsonBody: String?,
+    ) {
+        validateSpotifyApiUrl(url)
+        var attempt = 0
+        while (true) {
+            val requestBody = when {
+                jsonBody != null && jsonBody.isNotEmpty() -> jsonBody.toRequestBody(JSON_MEDIA_TYPE)
+                method == "PUT" || method == "POST" -> "".toRequestBody(null)
+                else -> null
+            }
+
+            val builder = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $accessToken")
+                .header("Accept", "application/json")
+
+            when (method) {
+                "POST" -> builder.post(requestBody ?: "".toRequestBody(null))
+                "PUT" -> builder.put(requestBody ?: "".toRequestBody(null))
+                "DELETE" -> if (requestBody != null) builder.delete(requestBody) else builder.delete()
+                else -> throw IllegalArgumentException("Unsupported HTTP method: $method")
+            }
+
+            val result = withContext(Dispatchers.IO) {
+                okHttpClient.newCall(builder.build()).execute().use { response ->
+                    ResponseCapture(
+                        code = response.code,
+                        message = response.message,
+                        body = response.body?.string().orEmpty(),
+                        retryAfterHeader = response.header("Retry-After")
+                            ?: response.header("X-Spotify-Retry-After"),
+                    )
+                }
+            }
+
+            if (result.code == 429) {
+                val parsed429 = parse429Response(result.retryAfterHeader, result.body)
+                if (parsed429.isQuotaExceeded) {
+                    throw buildRateLimitException(
+                        isQuotaExceeded = true,
+                        retryAfterSeconds = parsed429.retryAfterSeconds,
+                        apiMessage = parsed429.apiMessage,
+                    )
+                }
+                if (attempt < MAX_RATE_LIMIT_RETRIES) {
+                    val waitSec = parsed429.retryAfterSeconds?.takeIf { it > 0 }
+                        ?: DEFAULT_RETRY_AFTER_SEC
+                    delay(waitSec * 1000L)
+                    attempt += 1
+                    continue
+                }
+                throw buildRateLimitException(
+                    isQuotaExceeded = false,
+                    retryAfterSeconds = parsed429.retryAfterSeconds,
+                    apiMessage = parsed429.apiMessage,
+                )
+            }
+
+            throwIfErrorStatus(result, isWrite = true)
+            return
+        }
+    }
+
+    private fun throwIfErrorStatus(result: ResponseCapture, isWrite: Boolean) {
+        if (result.code in 200..299) return
+        when (result.code) {
+            401 -> throw SpotifyApiException(
+                "Spotify authorization expired (401). Please reconnect your account in Settings.",
+                status = 401,
+            )
+            403 -> throw SpotifyApiException(
+                if (isWrite) {
+                    "Missing edit permission (403). Tap \"Reconnect Spotify\" to grant playlist & library modify permissions."
+                } else {
+                    "Spotify denied access (403). Ensure your account is added in the Spotify Dashboard and scopes are granted."
+                },
+                status = 403,
+            )
+            else -> {
+                val apiMsg = runCatching { errorBodyAdapter.fromJson(result.body) }.getOrNull()
+                    ?.let { it.error?.message ?: it.message }
+                val detail = if (!apiMsg.isNullOrBlank()) {
+                    "${result.code}: $apiMsg"
+                } else {
+                    "${result.code} ${result.message}".trim()
+                }
+                throw SpotifyApiException("Spotify API error ($detail)", status = result.code)
+            }
+        }
+    }
+
+    private fun parse429Response(retryAfterHeader: String?, body: String): Parsed429 {
+        val retryAfterSec = parseRetryAfterHeader(retryAfterHeader)
+        var isQuotaExceeded = false
+        var apiMessage: String? = null
+
+        val errBody = runCatching { errorBodyAdapter.fromJson(body) }.getOrNull()
+        if (errBody != null) {
+            val reason = errBody.error?.reason ?: errBody.reason
+            apiMessage = errBody.error?.message ?: errBody.message
+            if (
+                reason.equals("QUOTA_EXCEEDED", ignoreCase = true) ||
+                (apiMessage?.uppercase(Locale.US)?.contains("QUOTA_EXCEEDED") == true)
+            ) {
+                isQuotaExceeded = true
+            }
+        }
+        return Parsed429(isQuotaExceeded, retryAfterSec, apiMessage)
+    }
+
+    private fun validateSpotifyApiUrl(rawUrl: String) {
+        val parsed = rawUrl.toHttpUrlOrNull()
+            ?: throw SpotifyApiException("Invalid Spotify API URL.")
+        if (parsed.scheme != "https" || parsed.host != "api.spotify.com" || !parsed.encodedPath.startsWith("/v1/")) {
+            throw SpotifyApiException("Blocked unexpected Spotify API URL.")
+        }
+    }
+
+    private fun encodePathSegment(segment: String): String =
+        URLEncoder.encode(segment.trim(), Charsets.UTF_8.name()).replace("+", "%20")
+
+    private data class ResponseCapture(
+        val code: Int,
+        val message: String,
+        val body: String,
+        val retryAfterHeader: String?,
+    )
+
+    private data class Parsed429(
+        val isQuotaExceeded: Boolean,
+        val retryAfterSeconds: Long?,
+        val apiMessage: String?,
+    )
+
+    companion object {
+        const val SPOTIFY_API_BASE = "https://api.spotify.com/v1"
+        const val SPOTIFY_PAGE_LIMIT = 50
+        const val PAGE_PACE_DELAY_MS = 150L
+        private const val MAX_RATE_LIMIT_RETRIES = 3
+        private const val DEFAULT_RETRY_AFTER_SEC = 2L
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        fun normalizeTrackDto(
+            raw: SpotifyTrackDto?,
+            entryIsLocal: Boolean? = null,
+        ): NormalizedTrack? {
+            if (raw == null) return null
+            if (raw.type != null && raw.type != "track") return null
+
+            val canonicalId = raw.id?.takeIf { it.isNotBlank() } ?: raw.uri?.takeIf { it.isNotBlank() }
+                ?: return null
+
+            val artistNames = raw.artists
+                ?.mapNotNull { it.name?.trim()?.takeIf { n -> n.isNotEmpty() } }
+                ?.joinToString(", ")
+                ?.takeIf { it.isNotEmpty() }
+                ?: "Unknown Artist"
+
+            val uri = raw.uri?.takeIf { it.isNotBlank() } ?: "spotify:track:$canonicalId"
+            val isLocal = entryIsLocal == true || raw.isLocal == true || uri.startsWith("spotify:local:")
+
+            val images = raw.album?.images.orEmpty()
+            val albumImgUrl = images.lastOrNull { !it.url.isNullOrBlank() }?.url
+                ?: images.firstOrNull { !it.url.isNullOrBlank() }?.url
+
+            return NormalizedTrack(
+                id = canonicalId,
+                linkedFromId = raw.linkedFrom?.id?.takeIf { it.isNotBlank() },
+                isrc = raw.externalIds?.isrc?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() },
+                durationMs = raw.durationMs?.takeIf { it > 0L },
+                isLocal = isLocal,
+                name = raw.name?.trim()?.takeIf { it.isNotEmpty() } ?: "Untitled Track",
+                artists = artistNames,
+                albumName = raw.album?.name?.trim().orEmpty(),
+                albumImageUrl = albumImgUrl,
+                spotifyUrl = raw.externalUrls?.spotify?.takeIf { it.isNotBlank() },
+                uri = uri,
+            )
+        }
+
+        fun parseRetryAfterHeader(rawHeader: String?): Long? {
+            val trimmed = rawHeader?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            trimmed.toLongOrNull()?.let { asLong ->
+                if (asLong > 0L) return asLong
+            }
+            val dateFormats = listOf(
+                "EEE, dd MMM yyyy HH:mm:ss zzz",
+                "EEEE, dd-MMM-yy HH:mm:ss zzz",
+                "EEE MMM d HH:mm:ss yyyy",
+            )
+            for (pattern in dateFormats) {
+                val parsed = runCatching {
+                    SimpleDateFormat(pattern, Locale.US).apply {
+                        timeZone = TimeZone.getTimeZone("GMT")
+                    }.parse(trimmed)
+                }.getOrNull()
+                if (parsed != null) {
+                    val diffSec = ceil((parsed.time - System.currentTimeMillis()) / 1000.0).toLong()
+                    if (diffSec > 0L) return diffSec
+                }
+            }
+            return null
+        }
+
+        fun formatRetryAfterDuration(totalSeconds: Long): String {
+            val clamped = totalSeconds.coerceAtLeast(1L)
+            val hours = clamped / 3600L
+            val minutes = (clamped % 3600L) / 60L
+            val seconds = clamped % 60L
+
+            if (hours > 0L) {
+                val hLabel = "$hours ${if (hours == 1L) "hour" else "hours"}"
+                return if (minutes > 0L) {
+                    "$hLabel $minutes ${if (minutes == 1L) "minute" else "minutes"}"
+                } else {
+                    hLabel
+                }
+            }
+
+            if (minutes > 0L) {
+                val mLabel = "$minutes ${if (minutes == 1L) "minute" else "minutes"}"
+                return if (seconds > 0L && minutes < 10L) {
+                    "$mLabel $seconds ${if (seconds == 1L) "second" else "seconds"}"
+                } else {
+                    mLabel
+                }
+            }
+
+            return "$seconds ${if (seconds == 1L) "second" else "seconds"}"
+        }
+
+        fun formatResetClockTime(retryAfterSeconds: Long, nowMs: Long = System.currentTimeMillis()): String {
+            val clamped = retryAfterSeconds.coerceAtLeast(1L)
+            val nowCal = Calendar.getInstance().apply { timeInMillis = nowMs }
+            val resetMs = nowMs + clamped * 1000L
+            val resetCal = Calendar.getInstance().apply { timeInMillis = resetMs }
+
+            val sameDay = nowCal.get(Calendar.YEAR) == resetCal.get(Calendar.YEAR) &&
+                nowCal.get(Calendar.DAY_OF_YEAR) == resetCal.get(Calendar.DAY_OF_YEAR)
+
+            val pattern = if (sameDay) "h:mm a" else "EEE, h:mm a"
+            return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(resetMs))
+        }
+
+        fun buildRateLimitException(
+            isQuotaExceeded: Boolean,
+            retryAfterSeconds: Long? = null,
+            apiMessage: String? = null,
+        ): SpotifyRateLimitException {
+            if (isQuotaExceeded) {
+                val waitClause = if (retryAfterSeconds != null && retryAfterSeconds > 0L) {
+                    "Try again in ${formatRetryAfterDuration(retryAfterSeconds)} — resets around " +
+                        "${formatResetClockTime(retryAfterSeconds)} (Retry-After: ${retryAfterSeconds}s)."
+                } else {
+                    "${if (!apiMessage.isNullOrBlank()) "$apiMessage. " else ""}Please try again later once Spotify resets your quota window."
+                }
+                return SpotifyRateLimitException(
+                    message = "Spotify API quota exceeded (429 QUOTA_EXCEEDED). $waitClause",
+                    isQuotaExceeded = true,
+                    retryAfterSeconds = retryAfterSeconds,
+                )
+            }
+
+            val waitClause = if (retryAfterSeconds != null && retryAfterSeconds > 0L) {
+                "Wait ${formatRetryAfterDuration(retryAfterSeconds)} — resets around ${formatResetClockTime(retryAfterSeconds)}."
+            } else {
+                "Wait a moment before retrying."
+            }
+            val detail = if (!apiMessage.isNullOrBlank()) " $apiMessage." else ""
+            return SpotifyRateLimitException(
+                message = "Spotify rate limit reached (429 Too Many Requests).$detail $waitClause",
+                isQuotaExceeded = false,
+                retryAfterSeconds = retryAfterSeconds,
+            )
+        }
+    }
+}

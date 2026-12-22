@@ -1,0 +1,144 @@
+package com.example
+
+import com.example.data.api.NormalizedTrack
+import com.example.data.api.SpotifyApiClient
+import com.example.data.store.sanitizePlaylistId
+import com.example.domain.PlaylistAuditor
+import com.example.domain.PlaylistRole
+import com.example.domain.TierOption
+import com.example.domain.VersionDuplicateDetector
+import com.example.domain.VersionMatchReason
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SpotifyRankerDomainTest {
+
+    @Test
+    fun `sanitizePlaylistId strips share URLs, query strings, and Spotify URIs`() {
+        assertEquals(
+            "3OuY5SBIb6QQUTUPE38rVw",
+            sanitizePlaylistId("https://open.spotify.com/playlist/3OuY5SBIb6QQUTUPE38rVw?si=abc123&pt=xyz"),
+        )
+        assertEquals(
+            "5eCVSJIrnIaH2IoaEHDf1w",
+            sanitizePlaylistId("spotify:playlist:5eCVSJIrnIaH2IoaEHDf1w"),
+        )
+        assertEquals(
+            "3snlbMRwf8QgHFyAhypHFb",
+            sanitizePlaylistId("  3snlbMRwf8QgHFyAhypHFb  "),
+        )
+        assertEquals("", sanitizePlaylistId("   "))
+    }
+
+    @Test
+    fun `version duplicate detector matches exact ISRC and local-vs-spotify while separating live or remix`() {
+        val tier1 = TierOption("tier1", "Tier 1", "id1")
+        val tier2 = TierOption("tier2", "Tier 2", "id2")
+
+        // Pass 1: Same ISRC, different track IDs (Album vs Single)
+        val albumVersion = NormalizedTrack(
+            id = "track_album",
+            isrc = "USABC1234567",
+            durationMs = 210_000,
+            name = "Midnight Drive",
+            artists = "The Echoes",
+            albumName = "Full Album",
+            uri = "spotify:track:track_album",
+        )
+        val singleVersion = NormalizedTrack(
+            id = "track_single",
+            isrc = "USABC1234567",
+            durationMs = 210_500,
+            name = "Midnight Drive - Single Version",
+            artists = "The Echoes",
+            albumName = "Midnight Drive (Single)",
+            uri = "spotify:track:track_single",
+        )
+
+        // Pass 2: Local file vs Spotify Remaster (same duration within 4s)
+        val localFile = NormalizedTrack(
+            id = "spotify:local:Echoes::Sunburst:200",
+            isLocal = true,
+            isrc = null,
+            durationMs = 200_000,
+            name = "Sunburst",
+            artists = "Echoes",
+            albumName = "",
+            uri = "spotify:local:Echoes::Sunburst:200",
+        )
+        val spotifyRemaster = NormalizedTrack(
+            id = "track_remaster",
+            isLocal = false,
+            isrc = "GBXYZ0001111",
+            durationMs = 201_500,
+            name = "Sunburst (2021 Remaster)",
+            artists = "The Echoes, Guest Artist",
+            albumName = "Sunburst Deluxe Edition",
+            uri = "spotify:track:track_remaster",
+        )
+
+        // Distinct recording: Live version must NOT match studio local file
+        val liveVersion = NormalizedTrack(
+            id = "track_live",
+            isLocal = false,
+            isrc = null,
+            durationMs = 201_000,
+            name = "Sunburst - Live",
+            artists = "The Echoes",
+            albumName = "Live at Red Rocks",
+            uri = "spotify:track:track_live",
+        )
+
+        val groups = VersionDuplicateDetector.detect(
+            listOf(
+                VersionDuplicateDetector.TierTrackEntry(tier1, albumVersion),
+                VersionDuplicateDetector.TierTrackEntry(tier2, singleVersion),
+                VersionDuplicateDetector.TierTrackEntry(tier1, localFile),
+                VersionDuplicateDetector.TierTrackEntry(tier2, spotifyRemaster),
+                VersionDuplicateDetector.TierTrackEntry(tier2, liveVersion),
+            ),
+        )
+
+        assertEquals(2, groups.size)
+        val isrcGroup = groups.first { it.reason == VersionMatchReason.ISRC }
+        assertTrue(isrcGroup.reasonLabel.contains("USABC1234567"))
+        assertEquals(2, isrcGroup.occurrences.size)
+
+        val localGroup = groups.first { it.reason == VersionMatchReason.LOCAL_MATCH }
+        assertEquals(2, localGroup.occurrences.size)
+        assertFalse(localGroup.occurrences.any { it.track.id == "track_live" })
+    }
+
+    @Test
+    fun `rate limit duration formatting and QUOTA_EXCEEDED error message`() {
+        assertEquals("2 hours 5 minutes", SpotifyApiClient.formatRetryAfterDuration(7500))
+        assertEquals("45 seconds", SpotifyApiClient.formatRetryAfterDuration(45))
+
+        val quotaErr = SpotifyApiClient.buildRateLimitException(
+            isQuotaExceeded = true,
+            retryAfterSeconds = 3660,
+        )
+        assertTrue(quotaErr.isQuotaExceeded)
+        assertTrue(quotaErr.message!!.contains("QUOTA_EXCEEDED"))
+        assertTrue(quotaErr.message!!.contains("1 hour 1 minute"))
+        assertTrue(quotaErr.message!!.contains("Retry-After: 3660s"))
+    }
+
+    @Test
+    fun `formatRoleLabel omits redundant playlist name matching role`() {
+        assertEquals(
+            "Tier 1 (All-Time Favorites)",
+            PlaylistAuditor.formatRoleLabel(PlaylistRole.TIER_1, "All-Time Favorites"),
+        )
+        assertEquals(
+            "Tier 1",
+            PlaylistAuditor.formatRoleLabel(PlaylistRole.TIER_1, "tier 1"),
+        )
+        assertEquals(
+            "Tier 2",
+            PlaylistAuditor.formatRoleLabel(PlaylistRole.TIER_2, "  "),
+        )
+    }
+}

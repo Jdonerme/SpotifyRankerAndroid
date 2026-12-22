@@ -1,0 +1,75 @@
+package com.example
+
+import android.content.Context
+import com.example.data.api.SpotifyApiClient
+import com.example.data.auth.SpotifyAuthManager
+import com.example.data.db.SpotifyRankerDatabase
+import com.example.data.store.AppSettingsStore
+import com.example.data.store.AuditResultStore
+import com.example.data.store.PlaylistCacheStore
+import com.example.domain.EloSeedingEngine
+import com.example.domain.PlaylistAuditor
+import com.example.domain.RankerBackupManager
+import com.squareup.moshi.Moshi
+import java.io.File
+import java.util.concurrent.TimeUnit
+import okhttp3.OkHttpClient
+
+/**
+ * Lightweight manual dependency container keeping constructor injection clean across
+ * Activities, ViewModels, and WorkManager CoroutineWorkers.
+ */
+class AppContainer(context: Context) {
+    private val appContext = context.applicationContext
+
+    val moshi: Moshi = Moshi.Builder().build()
+
+    val okHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    val database: SpotifyRankerDatabase = SpotifyRankerDatabase.create(appContext)
+    val rankerDao = database.rankerDao()
+
+    val settingsStore: AppSettingsStore = AppSettingsStore(appContext)
+
+    val authManager: SpotifyAuthManager = SpotifyAuthManager(
+        context = appContext,
+        okHttpClient = okHttpClient,
+        moshi = moshi,
+    )
+
+    val cacheStore: PlaylistCacheStore = PlaylistCacheStore(
+        cacheDir = File(appContext.filesDir, "playlist_cache"),
+        moshi = moshi,
+    )
+
+    val auditResultStore: AuditResultStore = AuditResultStore(
+        snapshotFile = File(appContext.filesDir, "audit_snapshot.json"),
+        moshi = moshi,
+    )
+
+    val apiClient: SpotifyApiClient = SpotifyApiClient(
+        okHttpClient = okHttpClient,
+        moshi = moshi,
+    )
+
+    val playlistAuditor: PlaylistAuditor = PlaylistAuditor(
+        apiClient = apiClient,
+        cacheStore = cacheStore,
+    )
+
+    val eloSeedingEngine: EloSeedingEngine = EloSeedingEngine(
+        apiClient = apiClient,
+        cacheStore = cacheStore,
+        rankerDao = rankerDao,
+    )
+
+    val backupManager: RankerBackupManager = RankerBackupManager(
+        rankerDao = rankerDao,
+        settingsStore = settingsStore,
+        moshi = moshi,
+    )
+}

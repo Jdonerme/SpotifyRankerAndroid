@@ -1,0 +1,224 @@
+package com.example.ui.navigation
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FactCheck
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Leaderboard
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.FactCheck
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Leaderboard
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hierarchy
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.AppContainer
+import com.example.ui.audit.AuditScreen
+import com.example.ui.audit.AuditViewModel
+import com.example.ui.rankings.RankingsScreen
+import com.example.ui.rankings.RankingsViewModel
+import com.example.ui.sessions.SessionsScreen
+import com.example.ui.settings.SettingsScreen
+import com.example.ui.settings.SettingsViewModel
+import com.example.ui.theme.LocalStudioColors
+
+enum class AppTab(
+    val route: String,
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String,
+) {
+    AUDIT("audit", "Audit", Icons.Filled.FactCheck, Icons.Outlined.FactCheck, "nav_tab_audit"),
+    SESSIONS("sessions", "Sessions", Icons.Filled.History, Icons.Outlined.History, "nav_tab_sessions"),
+    RANKINGS("rankings", "Rankings", Icons.Filled.Leaderboard, Icons.Outlined.Leaderboard, "nav_tab_rankings"),
+    SETTINGS("settings", "Settings", Icons.Filled.Settings, Icons.Outlined.Settings, "nav_tab_settings"),
+}
+
+@Composable
+fun SpotifyRankerShell(
+    container: AppContainer,
+) {
+    val context = LocalContext.current
+    val studio = LocalStudioColors.current
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentDestination = backStackEntry?.destination
+
+    val auditViewModel: AuditViewModel = viewModel(
+        factory = AuditViewModel.Factory(context.applicationContext, container),
+    )
+    val rankingsViewModel: RankingsViewModel = viewModel(
+        factory = RankingsViewModel.Factory(container),
+    )
+    val settingsViewModel: SettingsViewModel = viewModel(
+        factory = SettingsViewModel.Factory(container),
+    )
+
+    val authState by container.authManager.authState.collectAsStateWithLifecycle()
+    val settings by container.settingsStore.settingsFlow.collectAsStateWithLifecycle(
+        initialValue = com.example.data.store.AppSettings(),
+    )
+    val trackCount by container.rankerDao.observeTrackCount().collectAsStateWithLifecycle(initialValue = 0)
+
+    fun navigateToTab(tab: AppTab) {
+        navController.navigate(tab.route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    val reconnectAction: () -> Unit = {
+        if (settings.clientId.isBlank()) {
+            navigateToTab(AppTab.SETTINGS)
+        } else {
+            settingsViewModel.connectSpotify(context, settings.clientId)
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 840.dp
+
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            bottomBar = {
+                if (!useRail) {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 0.dp,
+                    ) {
+                        for (tab in AppTab.entries) {
+                            val selected = currentDestination?.hierarchy?.any { it.route == tab.route } == true
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { navigateToTab(tab) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = tab.label,
+                                    )
+                                },
+                                label = { Text(tab.label, style = MaterialTheme.typography.labelMedium) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = studio.emerald,
+                                    selectedTextColor = studio.emerald,
+                                    indicatorColor = studio.emeraldContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
+                                modifier = Modifier.testTag(tab.testTag),
+                            )
+                        }
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                if (useRail) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
+                    ) {
+                        for (tab in AppTab.entries) {
+                            val selected = currentDestination?.hierarchy?.any { it.route == tab.route } == true
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { navigateToTab(tab) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = tab.label,
+                                    )
+                                },
+                                label = { Text(tab.label, style = MaterialTheme.typography.labelMedium) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = studio.emerald,
+                                    selectedTextColor = studio.emerald,
+                                    indicatorColor = studio.emeraldContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
+                                modifier = Modifier.testTag(tab.testTag),
+                            )
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = AppTab.AUDIT.route,
+                    ) {
+                        composable(AppTab.AUDIT.route) {
+                            AuditScreen(
+                                viewModel = auditViewModel,
+                                onNavigateToSettings = { navigateToTab(AppTab.SETTINGS) },
+                                onReconnectSpotify = reconnectAction,
+                            )
+                        }
+                        composable(AppTab.SESSIONS.route) {
+                            SessionsScreen(
+                                authState = authState,
+                                seededTrackCount = trackCount,
+                            )
+                        }
+                        composable(AppTab.RANKINGS.route) {
+                            RankingsScreen(
+                                viewModel = rankingsViewModel,
+                                onNavigateToAudit = { navigateToTab(AppTab.AUDIT) },
+                                onNavigateToSettings = { navigateToTab(AppTab.SETTINGS) },
+                            )
+                        }
+                        composable(AppTab.SETTINGS.route) {
+                            SettingsScreen(
+                                viewModel = settingsViewModel,
+                                onSeedDatabaseRequested = { wipeHistory ->
+                                    navigateToTab(AppTab.RANKINGS)
+                                    rankingsViewModel.seedEloDatabase(wipeHistory = wipeHistory)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

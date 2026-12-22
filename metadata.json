@@ -1,0 +1,6 @@
+{
+  "name": "Spotify Ranker",
+  "description": "Native Android Spotify playlist consistency auditor and Elo music ranking suite.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

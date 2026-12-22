@@ -1,0 +1,763 @@
+package com.example.ui.settings
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Upload
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.auth.SpotifyAuthManager
+import com.example.data.store.ModifierPlaylistConfig
+import com.example.data.store.PlaylistConfig
+import com.example.ui.components.ScopeUpgradeBanner
+import com.example.ui.components.StudioCard
+import com.example.ui.components.formatTimestamp
+import com.example.ui.theme.LocalStudioColors
+import com.example.ui.theme.MonoTabularStyle
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun SettingsScreen(
+    viewModel: SettingsViewModel,
+    onSeedDatabaseRequested: (wipeHistory: Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val studio = LocalStudioColors.current
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+
+    // Local editable form state synced when DataStore emits (e.g. after JSON import or reset)
+    var clientIdInput by remember { mutableStateOf(state.settings.clientId) }
+    var tier1Input by remember { mutableStateOf(state.settings.playlistConfig.tier1Id) }
+    var tier2Input by remember { mutableStateOf(state.settings.playlistConfig.tier2Id) }
+    var tier3Input by remember { mutableStateOf(state.settings.playlistConfig.tier3Id) }
+    var tier4Input by remember { mutableStateOf(state.settings.playlistConfig.tier4Id) }
+    var cum12Input by remember { mutableStateOf(state.settings.playlistConfig.cumulative12Id) }
+    var cum13Input by remember { mutableStateOf(state.settings.playlistConfig.cumulative13Id) }
+
+    var modPromoteInput by remember { mutableStateOf(state.settings.modifierConfig.promoteId) }
+    var modRankTodoInput by remember { mutableStateOf(state.settings.modifierConfig.rankTodoId) }
+    var modHistoricInput by remember { mutableStateOf(state.settings.modifierConfig.historicFavoritesId) }
+    var modListenMoreInput by remember { mutableStateOf(state.settings.modifierConfig.listenMoreId) }
+    var modDemoteInput by remember { mutableStateOf(state.settings.modifierConfig.demoteId) }
+
+    LaunchedEffect(state.settings) {
+        clientIdInput = state.settings.clientId
+        tier1Input = state.settings.playlistConfig.tier1Id
+        tier2Input = state.settings.playlistConfig.tier2Id
+        tier3Input = state.settings.playlistConfig.tier3Id
+        tier4Input = state.settings.playlistConfig.tier4Id
+        cum12Input = state.settings.playlistConfig.cumulative12Id
+        cum13Input = state.settings.playlistConfig.cumulative13Id
+        modPromoteInput = state.settings.modifierConfig.promoteId
+        modRankTodoInput = state.settings.modifierConfig.rankTodoId
+        modHistoricInput = state.settings.modifierConfig.historicFavoritesId
+        modListenMoreInput = state.settings.modifierConfig.listenMoreId
+        modDemoteInput = state.settings.modifierConfig.demoteId
+    }
+
+    var showSeedConfirm by remember { mutableStateOf(false) }
+    var preserveHistory by remember { mutableStateOf(true) }
+    var copiedRedirect by remember { mutableStateOf(false) }
+
+    // Android Storage Access Framework launchers for JSON Backup & Restore
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportDatabaseToUri(context.contentResolver, uri)
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.prepareImportFromUri(context.contentResolver, uri)
+        }
+    }
+
+    // Confirmation dialog for Seed / Reset Elo Database
+    if (showSeedConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSeedConfirm = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Seed / Reset Elo Database?", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Recomputes baseline Elo ratings from Tiers 1–4 and the 5 modifier playlists, and resets match counts to 0.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = preserveHistory,
+                            onCheckedChange = { preserveHistory = it },
+                            modifier = Modifier.testTag("settings_seed_preserve_history_checkbox"),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Preserve PlayEvent & RankingSession history",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSeedConfirm = false
+                        onSeedDatabaseRequested(!preserveHistory)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = studio.emerald,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    modifier = Modifier.testTag("settings_confirm_seed_button"),
+                ) {
+                    Text("Seed Now")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSeedConfirm = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    // Confirmation dialog for SAF JSON Import Preview
+    val preview = state.pendingImportPreview
+    if (preview != null) {
+        AlertDialog(
+            onDismissRequest = { viewModel.cancelImportPreview() },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Restore Database Backup?", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Backup validated (schemaVersion ${preview.payload.schemaVersion}). Restoring will atomically replace your current Room database and playlist IDs:",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "Tracks: ${preview.trackCount}\n" +
+                            "Play Events: ${preview.playEventCount}\n" +
+                            "Ranking Sessions: ${preview.sessionCount}\n" +
+                            "Comparison Logs: ${preview.comparisonCount}\n" +
+                            "Exported: ${formatTimestamp(preview.exportedAtMs)}",
+                        style = MonoTabularStyle.copy(
+                            fontSize = MaterialTheme.typography.bodySmall.fontSize,
+                            lineHeight = MaterialTheme.typography.bodyLarge.lineHeight,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.confirmImport() },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = studio.emerald,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    modifier = Modifier.testTag("settings_confirm_import_button"),
+                ) {
+                    Text("Restore Backup")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.cancelImportPreview() }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 720.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item(key = "header") {
+                Column {
+                    Text(
+                        text = "Settings",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Spotify OAuth PKCE · Playlist IDs · JSON Backup · Developer Cache",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            // Status / Auth Error Banner
+            val bannerText = state.statusMessage ?: state.authState.lastAuthError
+            val bannerIsError = state.isStatusError || state.authState.lastAuthError != null
+            if (!bannerText.isNullOrBlank()) {
+                item(key = "status_banner") {
+                    StudioCard(
+                        containerColor = if (bannerIsError) MaterialTheme.colorScheme.errorContainer else studio.emeraldContainer,
+                        borderColor = (if (bannerIsError) MaterialTheme.colorScheme.error else studio.emerald).copy(alpha = 0.4f),
+                        contentPadding = 12.dp,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = bannerText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (bannerIsError) MaterialTheme.colorScheme.onErrorContainer else studio.emerald,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(onClick = { viewModel.dismissStatus() }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Dismiss notification",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (state.authState.needsScopeUpgrade) {
+                item(key = "scope_upgrade") {
+                    ScopeUpgradeBanner(
+                        missingScopes = state.authState.missingScopes,
+                        onReconnect = { viewModel.connectSpotify(context, clientIdInput) },
+                    )
+                }
+            }
+
+            // 1. Spotify OAuth PKCE Card
+            item(key = "spotify_auth") {
+                StudioCard {
+                    Text(
+                        text = "Spotify OAuth (PKCE)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = if (state.authState.isConnected) {
+                            "Connected${state.authState.userDisplayName?.let { " as $it" }.orEmpty()}"
+                        } else {
+                            "Not connected · Add Redirect URI below in your Spotify Developer Dashboard"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (state.authState.isConnected) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    StudioIdTextField(
+                        label = "Spotify Client ID",
+                        value = clientIdInput,
+                        onValueChange = { clientIdInput = it },
+                        placeholder = "Paste Client ID from developer.spotify.com",
+                        testTag = "settings_client_id_input",
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Redirect URI",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = SpotifyAuthManager.REDIRECT_URI,
+                                style = MonoTabularStyle.copy(
+                                    fontSize = MaterialTheme.typography.bodyMedium.fontSize,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(SpotifyAuthManager.REDIRECT_URI))
+                                copiedRedirect = true
+                            },
+                            border = BorderStroke(1.dp, studio.borderStrong),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("copy_redirect_uri_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ContentCopy,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (copiedRedirect) "Copied" else "Copy", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = { viewModel.connectSpotify(context, clientIdInput) },
+                            enabled = !state.authState.isExchangingToken,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = studio.emerald,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("connect_spotify_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Link,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (state.authState.isConnected) "Reconnect Spotify" else "Connect Spotify",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                        if (state.authState.isConnected) {
+                            OutlinedButton(
+                                onClick = { viewModel.disconnectSpotify() },
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("disconnect_spotify_button"),
+                            ) {
+                                Text("Disconnect", style = MaterialTheme.typography.labelLarge)
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = { viewModel.saveClientId(clientIdInput) },
+                                border = BorderStroke(1.dp, studio.borderStrong),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("save_client_id_button"),
+                            ) {
+                                Text("Save ID", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Scopes upfront: ${SpotifyAuthManager.REQUIRED_SCOPES.joinToString(" · ")}",
+                        style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                        color = studio.muted,
+                    )
+                }
+            }
+
+            // 2. Elo Database & JSON Backup (SAF) Card
+            item(key = "elo_backup_card") {
+                StudioCard {
+                    Text(
+                        text = "Elo Database & JSON Backup",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "${state.trackCount} tracks stored in local Room database · schemaVersion 1",
+                        style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Button(
+                        onClick = {
+                            preserveHistory = true
+                            showSeedConfirm = true
+                        },
+                        enabled = !state.isBusy,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = studio.emeraldContainer,
+                            contentColor = studio.emerald,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_seed_reset_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bolt,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Seed / Reset Elo Database", style = MaterialTheme.typography.labelLarge)
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+                                exportLauncher.launch("spotify-ranker-backup-$stamp.json")
+                            },
+                            enabled = !state.isBusy,
+                            border = BorderStroke(1.dp, studio.borderStrong),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("export_json_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Upload,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Export JSON", style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(
+                            onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) },
+                            enabled = !state.isBusy,
+                            border = BorderStroke(1.dp, studio.borderStrong),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("import_json_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Import JSON", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+
+            // 3. Developer Cache Mode Card
+            item(key = "dev_cache_card") {
+                StudioCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Developer Cache Mode",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Cache playlists locally with write-through updates so repeated audits & seeds use zero API calls.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = state.settings.cacheModeEnabled,
+                            onCheckedChange = { viewModel.setCacheModeEnabled(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                checkedTrackColor = studio.emerald,
+                            ),
+                            modifier = Modifier.testTag("developer_cache_switch"),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = studio.border)
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "${state.cacheSummary.playlistCount} playlists cached · ${state.cacheSummary.totalTracks} tracks · Updated ${formatTimestamp(state.cacheSummary.lastUpdatedMs)}",
+                            style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = { viewModel.clearCachedPlaylists() },
+                            enabled = state.cacheSummary.playlistCount > 0,
+                            border = BorderStroke(1.dp, studio.borderStrong),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("clear_cache_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteSweep,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Clear", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+
+            // 4. Tier & Cumulative Playlist IDs Card
+            item(key = "playlist_ids_card") {
+                StudioCard {
+                    Text(
+                        text = "Tier & Cumulative Playlist IDs",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Paste raw IDs, spotify:playlist: URIs, or full share links — query parameters are stripped automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    StudioIdTextField("Tier 1 (Required)", tier1Input, { tier1Input = it }, testTag = "input_tier1")
+                    Spacer(modifier = Modifier.height(8.dp))
+                    StudioIdTextField("Tier 2 (Required)", tier2Input, { tier2Input = it }, testTag = "input_tier2")
+                    Spacer(modifier = Modifier.height(8.dp))
+                    StudioIdTextField("Tier 3 (Required)", tier3Input, { tier3Input = it }, testTag = "input_tier3")
+                    Spacer(modifier = Modifier.height(8.dp))
+                    StudioIdTextField("Tier 4 (Optional — leave blank to skip)", tier4Input, { tier4Input = it }, placeholder = "Optional", testTag = "input_tier4")
+                    Spacer(modifier = Modifier.height(8.dp))
+                    StudioIdTextField("Cumulative 1–2 (Tier 1 ∪ Tier 2)", cum12Input, { cum12Input = it }, testTag = "input_cum12")
+                    Spacer(modifier = Modifier.height(8.dp))
+                    StudioIdTextField("Cumulative 1–3 (Tier 1 ∪ Tier 2 ∪ Tier 3)", cum13Input, { cum13Input = it }, testTag = "input_cum13")
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                viewModel.savePlaylistConfig(
+                                    PlaylistConfig(
+                                        tier1Id = tier1Input,
+                                        tier2Id = tier2Input,
+                                        tier3Id = tier3Input,
+                                        tier4Id = tier4Input,
+                                        cumulative12Id = cum12Input,
+                                        cumulative13Id = cum13Input,
+                                    ),
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = studio.emerald,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("save_playlists_button"),
+                        ) {
+                            Text("Save Playlists", style = MaterialTheme.typography.labelLarge)
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.resetPlaylistDefaults() },
+                            border = BorderStroke(1.dp, studio.borderStrong),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("reset_playlists_button"),
+                        ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Defaults", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+
+            // 5. Modifier Playlist IDs Card
+            item(key = "modifier_ids_card") {
+                StudioCard {
+                    Text(
+                        text = "Elo Modifier Playlist IDs",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "All matching modifiers stack additively during Elo seeding while protecting Tier 1 from non-Tier-1 modifiers.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    StudioIdTextField("Promote? (+75 Elo)", modPromoteInput, { modPromoteInput = it }, testTag = "input_mod_promote")
+                    Spacer(modifier = Modifier.height(8.dp))
+                    StudioIdTextField("rank todo (+50 Elo · NOT in Tier 1)", modRankTodoInput, { modRankTodoInput = it }, testTag = "input_mod_rank_todo")
+                    Spacer(modifier = Modifier.height(8.dp))
+                    StudioIdTextField("Historic Favorites (+40 Elo · NOT in Tier 1)", modHistoricInput, { modHistoricInput = it }, testTag = "input_mod_historic")
+                    Spacer(modifier = Modifier.height(8.dp))
+                    StudioIdTextField("Songs to Listen to More (+40 Elo)", modListenMoreInput, { modListenMoreInput = it }, testTag = "input_mod_listen_more")
+                    Spacer(modifier = Modifier.height(8.dp))
+                    StudioIdTextField("Demote? (-75 Elo)", modDemoteInput, { modDemoteInput = it }, testTag = "input_mod_demote")
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                viewModel.saveModifierConfig(
+                                    ModifierPlaylistConfig(
+                                        promoteId = modPromoteInput,
+                                        rankTodoId = modRankTodoInput,
+                                        historicFavoritesId = modHistoricInput,
+                                        listenMoreId = modListenMoreInput,
+                                        demoteId = modDemoteInput,
+                                    ),
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = studio.emerald,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("save_modifiers_button"),
+                        ) {
+                            Text("Save Modifiers", style = MaterialTheme.typography.labelLarge)
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.resetModifierDefaults() },
+                            border = BorderStroke(1.dp, studio.borderStrong),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("reset_modifiers_button"),
+                        ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Defaults", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+
+            item(key = "bottom_spacer") {
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioIdTextField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String = "",
+    testTag: String,
+) {
+    val studio = LocalStudioColors.current
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+        placeholder = if (placeholder.isNotEmpty()) {
+            { Text(placeholder, style = MaterialTheme.typography.bodySmall) }
+        } else {
+            null
+        },
+        textStyle = MonoTabularStyle.copy(
+            fontSize = MaterialTheme.typography.bodySmall.fontSize,
+            color = MaterialTheme.colorScheme.onSurface,
+        ),
+        singleLine = true,
+        shape = MaterialTheme.shapes.small,
+        colors = OutlinedTextFieldDefaults.colors(
+            unfocusedBorderColor = studio.borderStrong,
+            focusedBorderColor = studio.emerald,
+            unfocusedContainerColor = MaterialTheme.colorScheme.background,
+            focusedContainerColor = MaterialTheme.colorScheme.background,
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag),
+    )
+}

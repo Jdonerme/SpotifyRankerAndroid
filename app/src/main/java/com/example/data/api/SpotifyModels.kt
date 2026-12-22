@@ -1,0 +1,144 @@
+package com.example.data.api
+
+import com.squareup.moshi.Json
+import com.squareup.moshi.JsonClass
+
+@JsonClass(generateAdapter = true)
+data class NormalizedTrack(
+    val id: String,
+    val linkedFromId: String? = null,
+    val isrc: String? = null,
+    val durationMs: Long? = null,
+    val isLocal: Boolean = false,
+    val name: String,
+    val artists: String,
+    val albumName: String = "",
+    val albumImageUrl: String? = null,
+    val spotifyUrl: String? = null,
+    val uri: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyArtistDto(
+    val name: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyImageDto(
+    val url: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyAlbumDto(
+    val name: String? = null,
+    val images: List<SpotifyImageDto>? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyExternalIdsDto(
+    val isrc: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyLinkedFromDto(
+    val id: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyExternalUrlsDto(
+    val spotify: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyTrackDto(
+    val id: String? = null,
+    val uri: String? = null,
+    val name: String? = null,
+    val type: String? = null,
+    @Json(name = "is_local") val isLocal: Boolean? = null,
+    @Json(name = "duration_ms") val durationMs: Long? = null,
+    @Json(name = "external_ids") val externalIds: SpotifyExternalIdsDto? = null,
+    @Json(name = "linked_from") val linkedFrom: SpotifyLinkedFromDto? = null,
+    val artists: List<SpotifyArtistDto>? = null,
+    val album: SpotifyAlbumDto? = null,
+    @Json(name = "external_urls") val externalUrls: SpotifyExternalUrlsDto? = null,
+)
+
+/**
+ * Spotify 2026 Web API playlist item wrapper:
+ * Uses `item` with legacy `track` fallback for compatibility.
+ */
+@JsonClass(generateAdapter = true)
+data class SpotifyPlaylistItemEntryDto(
+    val item: SpotifyTrackDto? = null,
+    val track: SpotifyTrackDto? = null,
+    @Json(name = "is_local") val isLocal: Boolean? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyPaginatedResponseDto(
+    val items: List<SpotifyPlaylistItemEntryDto>? = null,
+    val next: String? = null,
+    val total: Int? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyErrorDetailDto(
+    val status: Int? = null,
+    val message: String? = null,
+    val reason: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyErrorBodyDto(
+    val reason: String? = null,
+    val message: String? = null,
+    val error: SpotifyErrorDetailDto? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyPlaylistMetaDto(
+    val name: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyUserProfileDto(
+    val id: String? = null,
+    @Json(name = "display_name") val displayName: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyTokenResponseDto(
+    @Json(name = "access_token") val accessToken: String? = null,
+    @Json(name = "token_type") val tokenType: String? = null,
+    val scope: String? = null,
+    @Json(name = "expires_in") val expiresIn: Long? = null,
+    @Json(name = "refresh_token") val refreshToken: String? = null,
+    val error: String? = null,
+    @Json(name = "error_description") val errorDescription: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyUrisBodyDto(
+    val uris: List<String>,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyIdsBodyDto(
+    val ids: List<String>,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyUriItemDto(
+    val uri: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyDeleteItemsBodyDto(
+    val items: List<SpotifyUriItemDto>,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyDeleteTracksBodyDto(
+    val tracks: List<SpotifyUriItemDto>,
+)

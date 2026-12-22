@@ -1,0 +1,666 @@
+package com.example.domain
+
+import com.example.data.api.NormalizedTrack
+import com.example.data.api.SpotifyApiClient
+import com.example.data.api.SpotifyApiException
+import com.example.data.api.SpotifyRateLimitException
+import com.example.data.store.CachedPlaylistEntry
+import com.example.data.store.PlaylistCacheStore
+import com.example.data.store.PlaylistConfig
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.delay
+
+data class AuditRunOutcome(
+    val result: AuditResult?,
+    val errorMessage: String?,
+)
+
+/**
+ * Full 4-Tier vs. Cumulative & Liked Songs Consistency Auditor:
+ * - Optimal sequential fetch order (T1 -> T2 -> C1-2 -> T3 -> C1-3 -> T4 -> Liked Songs)
+ * - Live playlist display name formatting: "Role (Playlist Name)"
+ * - Track relinking (`linked_from`) identity sets
+ * - Partial-audit zero-false-positive evaluation via AuditCompleteness
+ * - Seamless Developer Cache Mode reuse + Markdown report builder
+ */
+class PlaylistAuditor(
+    private val apiClient: SpotifyApiClient,
+    private val cacheStore: PlaylistCacheStore,
+) {
+    private data class FetchedSlot(
+        val role: PlaylistRole,
+        val playlistId: String?,
+        val playlistName: String?,
+        val tracks: List<NormalizedTrack>,
+        val pagesFetched: Int,
+        val status: PlaylistFetchStatus,
+        val statusNote: String? = null,
+    )
+
+    suspend fun runAudit(
+        accessToken: String?,
+        config: PlaylistConfig,
+        cacheModeEnabled: Boolean,
+        onProgress: suspend (AuditProgress) -> Unit,
+    ): AuditRunOutcome {
+        val clean = config.sanitized()
+        val hasTier4 = clean.tier4Id.isNotBlank()
+
+        data class FetchSpec(
+            val role: PlaylistRole,
+            val playlistId: String?,
+            val isLiked: Boolean = false,
+        )
+
+        val specs = buildList {
+            add(FetchSpec(PlaylistRole.TIER_1, clean.tier1Id))
+            add(FetchSpec(PlaylistRole.TIER_2, clean.tier2Id))
+            add(FetchSpec(PlaylistRole.CUMULATIVE_12, clean.cumulative12Id))
+            add(FetchSpec(PlaylistRole.TIER_3, clean.tier3Id))
+            add(FetchSpec(PlaylistRole.CUMULATIVE_13, clean.cumulative13Id))
+            if (hasTier4) {
+                add(FetchSpec(PlaylistRole.TIER_4, clean.tier4Id))
+            }
+            add(FetchSpec(PlaylistRole.LIKED_SONGS, null, isLiked = true))
+        }
+
+        val totalToFetch = specs.size
+        val fetchedSlots = linkedMapOf<PlaylistRole, FetchedSlot>()
+        var completedCount = 0
+        var livePlaylistCount = 0
+        var cachedPlaylistCount = 0
+        var failureMessage: String? = null
+
+        for (spec in specs) {
+            if (!spec.isLiked && spec.playlistId.isNullOrBlank()) {
+                failureMessage = "Missing playlist ID for ${spec.role.displayRole}. Configure it in Settings."
+                break
+            }
+
+            val cacheKey = if (spec.isLiked) {
+                cacheStore.likedKey()
+            } else {
+                cacheStore.playlistKey(spec.playlistId!!)
+            }
+
+            val cachedEntry = if (cacheModeEnabled) cacheStore.get(cacheKey) else null
+            if (cachedEntry != null) {
+                cachedPlaylistCount += 1
+                completedCount += 1
+                fetchedSlots[spec.role] = FetchedSlot(
+                    role = spec.role,
+                    playlistId = spec.playlistId,
+                    playlistName = cachedEntry.playlistName,
+                    tracks = cachedEntry.tracks,
+                    pagesFetched = cachedEntry.pagesFetched,
+                    status = PlaylistFetchStatus.COMPLETED_CACHED,
+                    statusNote = "cached",
+                )
+                onProgress(
+                    AuditProgress(
+                        currentLabel = "${spec.role.displayRole} (cached)",
+                        currentPage = cachedEntry.pagesFetched,
+                        currentTracks = cachedEntry.tracks.size,
+                        completedPlaylists = completedCount,
+                        totalPlaylists = totalToFetch,
+                    ),
+                )
+                continue
+            }
+
+            if (accessToken.isNullOrBlank()) {
+                failureMessage = "Spotify is not connected. Sign in under Settings to fetch live playlists."
+                break
+            }
+
+            if (livePlaylistCount > 0) {
+                delay(SpotifyApiClient.PAGE_PACE_DELAY_MS)
+            }
+
+            var currentRateNote: String? = null
+            val rateListener = com.example.data.api.RateLimitWaitListener { waitSec, attempt, maxRetries ->
+                val note = "Rate limited — waiting ${waitSec}s (retry $attempt/$maxRetries)…"
+                currentRateNote = note
+                onProgress(
+                    AuditProgress(
+                        currentLabel = "Fetching ${spec.role.displayRole}",
+                        currentPage = 0,
+                        currentTracks = 0,
+                        completedPlaylists = completedCount,
+                        totalPlaylists = totalToFetch,
+                        rateLimitNote = note,
+                    ),
+                )
+            }
+
+            onProgress(
+                AuditProgress(
+                    currentLabel = "Fetching ${spec.role.displayRole}",
+                    currentPage = 0,
+                    currentTracks = 0,
+                    completedPlaylists = completedCount,
+                    totalPlaylists = totalToFetch,
+                ),
+            )
+
+            try {
+                val playlistName = if (spec.isLiked) {
+                    null
+                } else {
+                    apiClient.fetchPlaylistName(
+                        accessToken = accessToken,
+                        playlistId = spec.playlistId!!,
+                        onRateLimitWait = rateListener,
+                    )
+                }
+
+                val activeLabel = formatRoleLabel(spec.role, playlistName)
+                val paginated = if (spec.isLiked) {
+                    apiClient.fetchAllLikedSongs(
+                        accessToken = accessToken,
+                        onPageProgress = { page, loaded ->
+                            onProgress(
+                                AuditProgress(
+                                    currentLabel = "Fetching $activeLabel",
+                                    currentPage = page,
+                                    currentTracks = loaded,
+                                    completedPlaylists = completedCount,
+                                    totalPlaylists = totalToFetch,
+                                    rateLimitNote = currentRateNote,
+                                ),
+                            )
+                        },
+                        onRateLimitWait = rateListener,
+                    )
+                } else {
+                    apiClient.fetchAllPlaylistTracks(
+                        accessToken = accessToken,
+                        playlistId = spec.playlistId!!,
+                        onPageProgress = { page, loaded ->
+                            onProgress(
+                                AuditProgress(
+                                    currentLabel = "Fetching $activeLabel",
+                                    currentPage = page,
+                                    currentTracks = loaded,
+                                    completedPlaylists = completedCount,
+                                    totalPlaylists = totalToFetch,
+                                    rateLimitNote = currentRateNote,
+                                ),
+                            )
+                        },
+                        onRateLimitWait = rateListener,
+                    )
+                }
+
+                livePlaylistCount += 1
+                completedCount += 1
+
+                if (cacheModeEnabled) {
+                    cacheStore.put(
+                        CachedPlaylistEntry(
+                            cacheKey = cacheKey,
+                            playlistName = playlistName,
+                            tracks = paginated.tracks,
+                            pagesFetched = paginated.pagesFetched,
+                            cachedAtMs = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+
+                fetchedSlots[spec.role] = FetchedSlot(
+                    role = spec.role,
+                    playlistId = spec.playlistId,
+                    playlistName = playlistName,
+                    tracks = paginated.tracks,
+                    pagesFetched = paginated.pagesFetched,
+                    status = PlaylistFetchStatus.COMPLETED_LIVE,
+                )
+
+                onProgress(
+                    AuditProgress(
+                        currentLabel = formatRoleLabel(spec.role, playlistName),
+                        currentPage = paginated.pagesFetched,
+                        currentTracks = paginated.tracks.size,
+                        completedPlaylists = completedCount,
+                        totalPlaylists = totalToFetch,
+                        rateLimitNote = currentRateNote,
+                    ),
+                )
+            } catch (err: SpotifyApiException) {
+                val partials = err.partialTracks.orEmpty()
+                val partialPages = err.pagesFetched ?: 0
+                if (partials.isNotEmpty()) {
+                    fetchedSlots[spec.role] = FetchedSlot(
+                        role = spec.role,
+                        playlistId = spec.playlistId,
+                        playlistName = null,
+                        tracks = partials,
+                        pagesFetched = partialPages,
+                        status = PlaylistFetchStatus.PARTIAL,
+                        statusNote = "stopped at ${partials.size} tracks",
+                    )
+                }
+                failureMessage = err.message ?: "Spotify error while fetching ${spec.role.displayRole}."
+                break
+            } catch (err: Exception) {
+                failureMessage = err.message ?: "Unexpected error while fetching ${spec.role.displayRole}."
+                break
+            }
+        }
+
+        val hasAnyCompleted = fetchedSlots.values.any {
+            it.status == PlaylistFetchStatus.COMPLETED_LIVE || it.status == PlaylistFetchStatus.COMPLETED_CACHED
+        }
+        if (!hasAnyCompleted) {
+            return AuditRunOutcome(result = null, errorMessage = failureMessage ?: "No playlists could be fetched.")
+        }
+
+        val result = evaluateAudit(
+            config = clean,
+            fetchedSlots = fetchedSlots,
+            cachedPlaylistCount = cachedPlaylistCount,
+            livePlaylistCount = livePlaylistCount,
+        )
+        return AuditRunOutcome(result = result, errorMessage = failureMessage)
+    }
+
+    private fun evaluateAudit(
+        config: PlaylistConfig,
+        fetchedSlots: Map<PlaylistRole, FetchedSlot>,
+        cachedPlaylistCount: Int,
+        livePlaylistCount: Int,
+    ): AuditResult {
+        fun isComplete(role: PlaylistRole): Boolean {
+            val s = fetchedSlots[role]?.status
+            return s == PlaylistFetchStatus.COMPLETED_LIVE || s == PlaylistFetchStatus.COMPLETED_CACHED
+        }
+
+        val tier4Configured = config.tier4Id.isNotBlank()
+        val completeness = AuditCompleteness(
+            tier1 = isComplete(PlaylistRole.TIER_1),
+            tier2 = isComplete(PlaylistRole.TIER_2),
+            tier3 = isComplete(PlaylistRole.TIER_3),
+            tier4Configured = tier4Configured,
+            tier4 = tier4Configured && isComplete(PlaylistRole.TIER_4),
+            cumulative12 = isComplete(PlaylistRole.CUMULATIVE_12),
+            cumulative13 = isComplete(PlaylistRole.CUMULATIVE_13),
+            likedSongs = isComplete(PlaylistRole.LIKED_SONGS),
+        )
+
+        val tier1Tracks = fetchedSlots[PlaylistRole.TIER_1]?.tracks.orEmpty()
+        val tier2Tracks = fetchedSlots[PlaylistRole.TIER_2]?.tracks.orEmpty()
+        val tier3Tracks = fetchedSlots[PlaylistRole.TIER_3]?.tracks.orEmpty()
+        val tier4Tracks = fetchedSlots[PlaylistRole.TIER_4]?.tracks.orEmpty()
+        val cum12Tracks = fetchedSlots[PlaylistRole.CUMULATIVE_12]?.tracks.orEmpty()
+        val cum13Tracks = fetchedSlots[PlaylistRole.CUMULATIVE_13]?.tracks.orEmpty()
+        val likedTracks = fetchedSlots[PlaylistRole.LIKED_SONGS]?.tracks.orEmpty()
+
+        val labelFor: (PlaylistRole) -> String = { role ->
+            formatRoleLabel(role, fetchedSlots[role]?.playlistName)
+        }
+
+        val tier1Opt = TierOption(PlaylistRole.TIER_1.key, labelFor(PlaylistRole.TIER_1), config.tier1Id)
+        val tier2Opt = TierOption(PlaylistRole.TIER_2.key, labelFor(PlaylistRole.TIER_2), config.tier2Id)
+        val tier3Opt = TierOption(PlaylistRole.TIER_3.key, labelFor(PlaylistRole.TIER_3), config.tier3Id)
+        val tier4Opt = if (tier4Configured) {
+            TierOption(PlaylistRole.TIER_4.key, labelFor(PlaylistRole.TIER_4), config.tier4Id)
+        } else {
+            null
+        }
+
+        val tier1Ids = buildIdentitySet(tier1Tracks)
+        val tier2Ids = buildIdentitySet(tier2Tracks)
+        val tier3Ids = buildIdentitySet(tier3Tracks)
+        val cum12Ids = buildIdentitySet(cum12Tracks)
+        val cum13Ids = buildIdentitySet(cum13Tracks)
+        val likedIds = buildIdentitySet(likedTracks)
+
+        val completedChecks = mutableListOf<String>()
+        val missingList = mutableListOf<MissingTrackDiscrepancy>()
+        val extraList = mutableListOf<ExtraTrackDiscrepancy>()
+
+        // Missing from Cumulative 1-2 (only if cumulative12 completed)
+        if (completeness.cumulative12) {
+            val sourceMap = linkedMapOf<String, Pair<NormalizedTrack, MutableList<String>>>()
+            collectIntoSourceMap(sourceMap, tier1Tracks, labelFor(PlaylistRole.TIER_1))
+            collectIntoSourceMap(sourceMap, tier2Tracks, labelFor(PlaylistRole.TIER_2))
+            for ((trackId, pair) in sourceMap) {
+                val (track, sources) = pair
+                if (!matchesSet(track, cum12Ids)) {
+                    missingList.add(
+                        MissingTrackDiscrepancy(
+                            id = "missing:cum12:$trackId",
+                            track = track,
+                            sourceTiers = sources,
+                            targetRoleKey = PlaylistRole.CUMULATIVE_12.key,
+                            targetLabel = labelFor(PlaylistRole.CUMULATIVE_12),
+                            targetPlaylistId = config.cumulative12Id,
+                        ),
+                    )
+                }
+            }
+            if (completeness.tier1 && completeness.tier2) {
+                completedChecks.add("Missing from ${PlaylistRole.CUMULATIVE_12.displayRole}")
+            }
+        }
+
+        // Extra in Cumulative 1-2 (only if BOTH tier1 and tier2 completed)
+        if (completeness.tier1 && completeness.tier2 && cum12Tracks.isNotEmpty()) {
+            val union12 = tier1Ids + tier2Ids
+            val seenExtra = mutableSetOf<String>()
+            for (track in cum12Tracks) {
+                if (!matchesSet(track, union12) && seenExtra.add(track.id)) {
+                    extraList.add(
+                        ExtraTrackDiscrepancy(
+                            id = "extra:cum12:${track.id}",
+                            track = track,
+                            cumulativeRoleKey = PlaylistRole.CUMULATIVE_12.key,
+                            cumulativeLabel = labelFor(PlaylistRole.CUMULATIVE_12),
+                            cumulativePlaylistId = config.cumulative12Id,
+                            eligibleTiers = listOf(tier1Opt, tier2Opt),
+                        ),
+                    )
+                }
+            }
+            if (completeness.cumulative12) {
+                completedChecks.add("Extra in ${PlaylistRole.CUMULATIVE_12.displayRole}")
+            }
+        }
+
+        // Missing from Cumulative 1-3 (only if cumulative13 completed)
+        if (completeness.cumulative13) {
+            val sourceMap = linkedMapOf<String, Pair<NormalizedTrack, MutableList<String>>>()
+            collectIntoSourceMap(sourceMap, tier1Tracks, labelFor(PlaylistRole.TIER_1))
+            collectIntoSourceMap(sourceMap, tier2Tracks, labelFor(PlaylistRole.TIER_2))
+            collectIntoSourceMap(sourceMap, tier3Tracks, labelFor(PlaylistRole.TIER_3))
+            for ((trackId, pair) in sourceMap) {
+                val (track, sources) = pair
+                if (!matchesSet(track, cum13Ids)) {
+                    missingList.add(
+                        MissingTrackDiscrepancy(
+                            id = "missing:cum13:$trackId",
+                            track = track,
+                            sourceTiers = sources,
+                            targetRoleKey = PlaylistRole.CUMULATIVE_13.key,
+                            targetLabel = labelFor(PlaylistRole.CUMULATIVE_13),
+                            targetPlaylistId = config.cumulative13Id,
+                        ),
+                    )
+                }
+            }
+            if (completeness.tier1 && completeness.tier2 && completeness.tier3) {
+                completedChecks.add("Missing from ${PlaylistRole.CUMULATIVE_13.displayRole}")
+            }
+        }
+
+        // Extra in Cumulative 1-3 (only if tier1, tier2, and tier3 all completed)
+        if (completeness.tier1 && completeness.tier2 && completeness.tier3 && cum13Tracks.isNotEmpty()) {
+            val union13 = tier1Ids + tier2Ids + tier3Ids
+            val seenExtra = mutableSetOf<String>()
+            for (track in cum13Tracks) {
+                if (!matchesSet(track, union13) && seenExtra.add(track.id)) {
+                    extraList.add(
+                        ExtraTrackDiscrepancy(
+                            id = "extra:cum13:${track.id}",
+                            track = track,
+                            cumulativeRoleKey = PlaylistRole.CUMULATIVE_13.key,
+                            cumulativeLabel = labelFor(PlaylistRole.CUMULATIVE_13),
+                            cumulativePlaylistId = config.cumulative13Id,
+                            eligibleTiers = listOf(tier1Opt, tier2Opt, tier3Opt),
+                        ),
+                    )
+                }
+            }
+            if (completeness.cumulative13) {
+                completedChecks.add("Extra in ${PlaylistRole.CUMULATIVE_13.displayRole}")
+            }
+        }
+
+        // Missing from Liked Songs (only if likedSongs completed; never flags extra)
+        if (completeness.likedSongs) {
+            val sourceMap = linkedMapOf<String, Pair<NormalizedTrack, MutableList<String>>>()
+            collectIntoSourceMap(sourceMap, tier1Tracks, labelFor(PlaylistRole.TIER_1))
+            collectIntoSourceMap(sourceMap, tier2Tracks, labelFor(PlaylistRole.TIER_2))
+            collectIntoSourceMap(sourceMap, tier3Tracks, labelFor(PlaylistRole.TIER_3))
+            if (tier4Configured) {
+                collectIntoSourceMap(sourceMap, tier4Tracks, labelFor(PlaylistRole.TIER_4))
+            }
+            for ((trackId, pair) in sourceMap) {
+                val (track, sources) = pair
+                if (!matchesSet(track, likedIds)) {
+                    missingList.add(
+                        MissingTrackDiscrepancy(
+                            id = "missing:liked:$trackId",
+                            track = track,
+                            sourceTiers = sources,
+                            targetRoleKey = PlaylistRole.LIKED_SONGS.key,
+                            targetLabel = PlaylistRole.LIKED_SONGS.displayRole,
+                            targetPlaylistId = null,
+                        ),
+                    )
+                }
+            }
+            completedChecks.add("Missing from Liked Songs")
+        }
+
+        // Exact Duplicates Across Tiers & Same-Recording Version Duplicates (>= 2 tiers with data)
+        val tierBuckets = buildList {
+            if (tier1Tracks.isNotEmpty()) add(tier1Opt to tier1Tracks)
+            if (tier2Tracks.isNotEmpty()) add(tier2Opt to tier2Tracks)
+            if (tier3Tracks.isNotEmpty()) add(tier3Opt to tier3Tracks)
+            if (tier4Opt != null && tier4Tracks.isNotEmpty()) add(tier4Opt to tier4Tracks)
+        }
+
+        val duplicatesList = mutableListOf<DuplicateTrackDiscrepancy>()
+        val versionGroups = mutableListOf<VersionDuplicateGroup>()
+        if (tierBuckets.size >= 2) {
+            val byTrackId = linkedMapOf<String, Pair<NormalizedTrack, MutableList<TierOption>>>()
+            val allTierEntries = mutableListOf<VersionDuplicateDetector.TierTrackEntry>()
+
+            for ((tierOpt, tracks) in tierBuckets) {
+                val seenInThisTier = mutableSetOf<String>()
+                for (track in tracks) {
+                    allTierEntries.add(VersionDuplicateDetector.TierTrackEntry(tierOpt, track))
+                    if (seenInThisTier.add(track.id)) {
+                        val existing = byTrackId[track.id]
+                        if (existing == null) {
+                            byTrackId[track.id] = track to mutableListOf(tierOpt)
+                        } else if (existing.second.none { it.key == tierOpt.key }) {
+                            existing.second.add(tierOpt)
+                        }
+                    }
+                }
+            }
+
+            for ((trackId, pair) in byTrackId) {
+                if (pair.second.size >= 2) {
+                    duplicatesList.add(
+                        DuplicateTrackDiscrepancy(
+                            id = "dup:$trackId",
+                            track = pair.first,
+                            tiers = pair.second.toList(),
+                        ),
+                    )
+                }
+            }
+
+            versionGroups.addAll(VersionDuplicateDetector.detect(allTierEntries))
+            completedChecks.add("Cross-tier duplicates & version matches")
+        }
+
+        // Build full 7-role manifest
+        val orderedManifestRoles = listOf(
+            PlaylistRole.TIER_1 to config.tier1Id,
+            PlaylistRole.TIER_2 to config.tier2Id,
+            PlaylistRole.TIER_3 to config.tier3Id,
+            PlaylistRole.TIER_4 to config.tier4Id,
+            PlaylistRole.CUMULATIVE_12 to config.cumulative12Id,
+            PlaylistRole.CUMULATIVE_13 to config.cumulative13Id,
+            PlaylistRole.LIKED_SONGS to null,
+        )
+
+        val incompleteNames = mutableListOf<String>()
+        val manifest = orderedManifestRoles.map { (role, id) ->
+            val slot = fetchedSlots[role]
+            when {
+                role == PlaylistRole.TIER_4 && !tier4Configured -> PlaylistManifestEntry(
+                    roleKey = role.key,
+                    roleName = role.displayRole,
+                    displayLabel = role.displayRole,
+                    ruleSummary = role.ruleSummary,
+                    playlistId = null,
+                    trackCount = 0,
+                    pagesFetched = 0,
+                    status = PlaylistFetchStatus.SKIPPED_UNCONFIGURED,
+                    statusNote = "skipped",
+                )
+                slot != null -> {
+                    if (slot.status == PlaylistFetchStatus.PARTIAL) {
+                        incompleteNames.add("${role.displayRole} (${slot.statusNote ?: "partial"})")
+                    }
+                    PlaylistManifestEntry(
+                        roleKey = role.key,
+                        roleName = role.displayRole,
+                        displayLabel = formatRoleLabel(role, slot.playlistName),
+                        ruleSummary = role.ruleSummary,
+                        playlistId = slot.playlistId,
+                        trackCount = slot.tracks.size,
+                        pagesFetched = slot.pagesFetched,
+                        status = slot.status,
+                        statusNote = slot.statusNote,
+                    )
+                }
+                else -> {
+                    incompleteNames.add("${role.displayRole} (not fetched)")
+                    PlaylistManifestEntry(
+                        roleKey = role.key,
+                        roleName = role.displayRole,
+                        displayLabel = role.displayRole,
+                        ruleSummary = role.ruleSummary,
+                        playlistId = id?.takeIf { it.isNotBlank() },
+                        trackCount = 0,
+                        pagesFetched = 0,
+                        status = PlaylistFetchStatus.NOT_FETCHED,
+                        statusNote = "not fetched",
+                    )
+                }
+            }
+        }
+
+        return AuditResult(
+            auditedAtMs = System.currentTimeMillis(),
+            isPartial = !completeness.isFullAudit,
+            completeness = completeness,
+            completedChecks = completedChecks,
+            incompletePlaylists = incompleteNames,
+            cachedPlaylistCount = cachedPlaylistCount,
+            livePlaylistCount = livePlaylistCount,
+            manifest = manifest,
+            missingFromCumulative = missingList,
+            extraInCumulative = extraList,
+            duplicateAcrossTiers = duplicatesList,
+            versionDuplicates = versionGroups,
+        )
+    }
+
+    private fun buildIdentitySet(tracks: List<NormalizedTrack>): Set<String> {
+        val ids = HashSet<String>(tracks.size * 2)
+        for (track in tracks) {
+            ids.add(track.id)
+            track.linkedFromId?.let { ids.add(it) }
+        }
+        return ids
+    }
+
+    private fun matchesSet(track: NormalizedTrack, idSet: Set<String>): Boolean {
+        if (track.id in idSet) return true
+        val linked = track.linkedFromId
+        return linked != null && linked in idSet
+    }
+
+    private fun collectIntoSourceMap(
+        target: MutableMap<String, Pair<NormalizedTrack, MutableList<String>>>,
+        tracks: List<NormalizedTrack>,
+        tierLabel: String,
+    ) {
+        for (track in tracks) {
+            val existing = target[track.id]
+            if (existing == null) {
+                target[track.id] = track to mutableListOf(tierLabel)
+            } else if (tierLabel !in existing.second) {
+                existing.second.add(tierLabel)
+            }
+        }
+    }
+
+    companion object {
+        fun formatRoleLabel(role: PlaylistRole, playlistName: String?): String {
+            val clean = playlistName?.trim().orEmpty()
+            if (clean.isEmpty() || clean.equals(role.displayRole, ignoreCase = true)) {
+                return role.displayRole
+            }
+            return "${role.displayRole} ($clean)"
+        }
+
+        fun buildMarkdownReport(result: AuditResult): String {
+            val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+                .format(Date(result.auditedAtMs))
+            return buildString {
+                appendLine("# Spotify Ranker — Playlist Audit Report")
+                appendLine()
+                appendLine("- **Audited:** $dateStr")
+                appendLine("- **Status:** ${if (result.isPartial) "Partial Audit" else "Full Audit"}")
+                appendLine(
+                    "- **Summary:** ${result.missingFromCumulative.size} Missing · " +
+                        "${result.extraInCumulative.size} Extra · " +
+                        "${result.duplicateAcrossTiers.size} Exact Duplicates · " +
+                        "${result.versionDuplicates.size} Same-Recording Version Matches",
+                )
+                appendLine()
+
+                if (result.missingFromCumulative.isNotEmpty()) {
+                    appendLine("## Missing from Cumulative / Liked Songs (${result.missingFromCumulative.size})")
+                    for (item in result.missingFromCumulative) {
+                        appendLine(
+                            "- **${item.track.name}** — ${item.track.artists} " +
+                                "(in ${item.sourceTiers.joinToString(", ")}; missing from ${item.targetLabel})",
+                        )
+                    }
+                    appendLine()
+                }
+
+                if (result.extraInCumulative.isNotEmpty()) {
+                    appendLine("## Extra in Cumulative Playlists (${result.extraInCumulative.size})")
+                    for (item in result.extraInCumulative) {
+                        appendLine("- **${item.track.name}** — ${item.track.artists} (in ${item.cumulativeLabel})")
+                    }
+                    appendLine()
+                }
+
+                if (result.duplicateAcrossTiers.isNotEmpty()) {
+                    appendLine("## Exact Duplicates Across Tiers (${result.duplicateAcrossTiers.size})")
+                    for (item in result.duplicateAcrossTiers) {
+                        appendLine(
+                            "- **${item.track.name}** — ${item.track.artists} " +
+                                "(in ${item.tiers.joinToString(", ") { it.label }})",
+                        )
+                    }
+                    appendLine()
+                }
+
+                if (result.versionDuplicates.isNotEmpty()) {
+                    appendLine("## Same-Recording Version Duplicates (${result.versionDuplicates.size})")
+                    for (group in result.versionDuplicates) {
+                        appendLine("- **${group.primaryTitle}** — ${group.primaryArtist} (${group.reasonLabel})")
+                        for (occ in group.occurrences) {
+                            val source = if (occ.track.isLocal) "Local file" else occ.track.albumName.ifBlank { "Spotify" }
+                            appendLine("  - ${occ.tier.label} · $source")
+                        }
+                    }
+                }
+            }.trimEnd()
+        }
+    }
+}

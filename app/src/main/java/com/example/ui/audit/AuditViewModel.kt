@@ -1,0 +1,332 @@
+package com.example.ui.audit
+
+import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import com.example.AppContainer
+import com.example.data.api.SpotifyApiException
+import com.example.data.auth.SpotifyAuthState
+import com.example.data.store.AppSettings
+import com.example.data.store.CacheSummary
+import com.example.domain.AuditProgress
+import com.example.domain.AuditResult
+import com.example.domain.AuditWorker
+import com.example.domain.DuplicateTrackDiscrepancy
+import com.example.domain.ExtraTrackDiscrepancy
+import com.example.domain.MissingTrackDiscrepancy
+import com.example.domain.PlaylistAuditor
+import com.example.domain.TierOption
+import com.example.domain.VersionDuplicateGroup
+import com.example.domain.VersionDuplicateOccurrence
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+enum class AuditFilterTab(val label: String) {
+    ALL("All"),
+    MISSING("Missing"),
+    EXTRA("Extra"),
+    DUPLICATES("Duplicates"),
+    VERSION_DUPLICATES("Version Matches"),
+}
+
+data class AuditUiState(
+    val authState: SpotifyAuthState = SpotifyAuthState(),
+    val settings: AppSettings = AppSettings(),
+    val cacheSummary: CacheSummary = CacheSummary(),
+    val isRunning: Boolean = false,
+    val progress: AuditProgress = AuditProgress(),
+    val result: AuditResult? = null,
+    val lastError: String? = null,
+    val selectedTab: AuditFilterTab = AuditFilterTab.ALL,
+    val searchQuery: String = "",
+    val expandedExtraId: String? = null,
+    val busyActionKey: String? = null,
+    val feedbackMessage: String? = null,
+    val isFeedbackError: Boolean = false,
+    val needsWriteReconnect: Boolean = false,
+)
+
+class AuditViewModel(
+    private val appContext: Context,
+    private val container: AppContainer,
+) : ViewModel() {
+
+    private val selectedTab = MutableStateFlow(AuditFilterTab.ALL)
+    private val searchQuery = MutableStateFlow("")
+    private val expandedExtraId = MutableStateFlow<String?>(null)
+    private val busyActionKey = MutableStateFlow<String?>(null)
+    private val feedbackState = MutableStateFlow<Pair<String?, Boolean>>(null to false)
+    private val writeForbiddenFlag = MutableStateFlow(false)
+
+    private val workInfoFlow = WorkManager.getInstance(appContext)
+        .getWorkInfosForUniqueWorkFlow(AuditWorker.UNIQUE_WORK_NAME)
+
+    private data class CoreFlows(
+        val auth: SpotifyAuthState,
+        val settings: AppSettings,
+        val cache: CacheSummary,
+        val snapshotResult: AuditResult?,
+        val snapshotError: String?,
+        val workInfos: List<WorkInfo>,
+    )
+
+    private data class LocalControls(
+        val tab: AuditFilterTab,
+        val query: String,
+        val expandedExtra: String?,
+        val busyKey: String?,
+        val feedback: Pair<String?, Boolean>,
+        val writeForbidden: Boolean,
+    )
+
+    private val coreFlow = combine(
+        container.authManager.authState,
+        container.settingsStore.settingsFlow,
+        container.cacheStore.summary,
+        container.auditResultStore.snapshot,
+        workInfoFlow,
+    ) { auth, settings, cache, snapshot, workInfos ->
+        CoreFlows(
+            auth = auth,
+            settings = settings,
+            cache = cache,
+            snapshotResult = snapshot.result,
+            snapshotError = snapshot.lastError,
+            workInfos = workInfos,
+        )
+    }
+
+    private val localFlow = combine(
+        selectedTab,
+        searchQuery,
+        expandedExtraId,
+        busyActionKey,
+        feedbackState,
+        writeForbiddenFlag,
+    ) { values ->
+        LocalControls(
+            tab = values[0] as AuditFilterTab,
+            query = values[1] as String,
+            expandedExtra = values[2] as String?,
+            busyKey = values[3] as String?,
+            feedback = @Suppress("UNCHECKED_CAST") (values[4] as Pair<String?, Boolean>),
+            writeForbidden = values[5] as Boolean,
+        )
+    }
+
+    val uiState: StateFlow<AuditUiState> = combine(coreFlow, localFlow) { core, local ->
+        val activeWork = core.workInfos.firstOrNull {
+            it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED
+        }
+        val isRunning = activeWork != null
+        val progress = if (activeWork != null) {
+            val d = activeWork.progress
+            AuditProgress(
+                currentLabel = d.getString(AuditWorker.KEY_LABEL).orEmpty().ifBlank { "Starting audit…" },
+                currentPage = d.getInt(AuditWorker.KEY_PAGE, 0),
+                currentTracks = d.getInt(AuditWorker.KEY_TRACKS, 0),
+                completedPlaylists = d.getInt(AuditWorker.KEY_COMPLETED, 0),
+                totalPlaylists = d.getInt(AuditWorker.KEY_TOTAL, 6).coerceAtLeast(1),
+                rateLimitNote = d.getString(AuditWorker.KEY_RATE_NOTE),
+            )
+        } else {
+            AuditProgress()
+        }
+
+        AuditUiState(
+            authState = core.auth,
+            settings = core.settings,
+            cacheSummary = core.cache,
+            isRunning = isRunning,
+            progress = progress,
+            result = core.snapshotResult,
+            lastError = core.snapshotError,
+            selectedTab = local.tab,
+            searchQuery = local.query,
+            expandedExtraId = local.expandedExtra,
+            busyActionKey = local.busyKey,
+            feedbackMessage = local.feedback.first,
+            isFeedbackError = local.feedback.second,
+            needsWriteReconnect = local.writeForbidden || (core.auth.isConnected && !core.auth.hasWriteScopes),
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = AuditUiState(),
+    )
+
+    fun runAudit() {
+        val currentSettings = uiState.value.settings
+        viewModelScope.launch {
+            container.auditResultStore.clearError()
+            feedbackState.value = null to false
+            AuditWorker.enqueue(appContext, cacheModeEnabled = currentSettings.cacheModeEnabled)
+        }
+    }
+
+    fun selectTab(tab: AuditFilterTab) {
+        selectedTab.value = tab
+    }
+
+    fun updateSearchQuery(query: String) {
+        searchQuery.value = query
+    }
+
+    fun toggleExtraTierPicker(extraId: String) {
+        expandedExtraId.value = if (expandedExtraId.value == extraId) null else extraId
+    }
+
+    fun dismissFeedback() {
+        feedbackState.value = null to false
+    }
+
+    fun buildMarkdownReport(): String? {
+        val res = uiState.value.result ?: return null
+        return PlaylistAuditor.buildMarkdownReport(res)
+    }
+
+    fun fixAddMissing(item: MissingTrackDiscrepancy) {
+        executeFix(actionKey = item.id) { token ->
+            if (item.targetPlaylistId == null) {
+                container.apiClient.addTrackToLikedSongs(token, item.track)
+                container.cacheStore.appendTrack(container.cacheStore.likedKey(), item.track)
+            } else {
+                container.apiClient.addTrackToPlaylist(token, item.targetPlaylistId, item.track)
+                container.cacheStore.appendTrack(
+                    container.cacheStore.playlistKey(item.targetPlaylistId),
+                    item.track,
+                )
+            }
+            container.auditResultStore.updateResult { current ->
+                current.copy(
+                    missingFromCumulative = current.missingFromCumulative.filterNot { it.id == item.id },
+                )
+            }
+            "Added \"${item.track.name}\" to ${item.targetLabel}"
+        }
+    }
+
+    fun fixAddExtraToTier(item: ExtraTrackDiscrepancy, tier: TierOption) {
+        executeFix(actionKey = "${item.id}:add:${tier.key}") { token ->
+            container.apiClient.addTrackToPlaylist(token, tier.playlistId, item.track)
+            container.cacheStore.appendTrack(
+                container.cacheStore.playlistKey(tier.playlistId),
+                item.track,
+            )
+            expandedExtraId.value = null
+            container.auditResultStore.updateResult { current ->
+                // Remove resolved extra rows matching this track where the chosen tier is eligible
+                current.copy(
+                    extraInCumulative = current.extraInCumulative.filterNot { extra ->
+                        extra.track.id == item.track.id && extra.eligibleTiers.any { it.key == tier.key }
+                    },
+                )
+            }
+            "Assigned \"${item.track.name}\" to ${tier.label}"
+        }
+    }
+
+    fun fixRemoveExtra(item: ExtraTrackDiscrepancy) {
+        executeFix(actionKey = "${item.id}:remove") { token ->
+            container.apiClient.removeTrackFromPlaylist(token, item.cumulativePlaylistId, item.track)
+            container.cacheStore.removeTrack(
+                container.cacheStore.playlistKey(item.cumulativePlaylistId),
+                item.track,
+            )
+            expandedExtraId.value = null
+            container.auditResultStore.updateResult { current ->
+                current.copy(
+                    extraInCumulative = current.extraInCumulative.filterNot { it.id == item.id },
+                )
+            }
+            "Removed \"${item.track.name}\" from ${item.cumulativeLabel}"
+        }
+    }
+
+    fun fixRemoveDuplicateFromTier(item: DuplicateTrackDiscrepancy, tier: TierOption) {
+        executeFix(actionKey = "${item.id}:remove:${tier.key}") { token ->
+            container.apiClient.removeTrackFromPlaylist(token, tier.playlistId, item.track)
+            container.cacheStore.removeTrack(
+                container.cacheStore.playlistKey(tier.playlistId),
+                item.track,
+            )
+            container.auditResultStore.updateResult { current ->
+                val updated = current.duplicateAcrossTiers.mapNotNull { dup ->
+                    if (dup.id != item.id) {
+                        dup
+                    } else {
+                        val remainingTiers = dup.tiers.filterNot { it.key == tier.key }
+                        if (remainingTiers.size <= 1) null else dup.copy(tiers = remainingTiers)
+                    }
+                }
+                current.copy(duplicateAcrossTiers = updated)
+            }
+            "Removed \"${item.track.name}\" from ${tier.label}"
+        }
+    }
+
+    fun fixRemoveVersionOccurrence(
+        group: VersionDuplicateGroup,
+        occurrence: VersionDuplicateOccurrence,
+    ) {
+        executeFix(actionKey = "${group.id}:remove:${occurrence.occurrenceId}") { token ->
+            container.apiClient.removeTrackFromPlaylist(token, occurrence.tier.playlistId, occurrence.track)
+            container.cacheStore.removeTrack(
+                container.cacheStore.playlistKey(occurrence.tier.playlistId),
+                occurrence.track,
+            )
+            container.auditResultStore.updateResult { current ->
+                val updatedGroups = current.versionDuplicates.mapNotNull { g ->
+                    if (g.id != group.id) {
+                        g
+                    } else {
+                        val remaining = g.occurrences.filterNot { it.occurrenceId == occurrence.occurrenceId }
+                        val distinctRemainingIds = remaining.map { it.track.id }.toSet()
+                        if (distinctRemainingIds.size < 2) null else g.copy(occurrences = remaining)
+                    }
+                }
+                current.copy(versionDuplicates = updatedGroups)
+            }
+            "Removed \"${occurrence.track.name}\" from ${occurrence.tier.label}"
+        }
+    }
+
+    private fun executeFix(actionKey: String, block: suspend (accessToken: String) -> String) {
+        if (busyActionKey.value != null) return
+        viewModelScope.launch {
+            busyActionKey.value = actionKey
+            try {
+                val settings = container.settingsStore.current()
+                val token = container.authManager.getValidAccessToken(settings.clientId)
+                val successMessage = block(token)
+                writeForbiddenFlag.value = false
+                feedbackState.value = successMessage to false
+            } catch (err: SpotifyApiException) {
+                if (err.status == 403) {
+                    writeForbiddenFlag.value = true
+                }
+                feedbackState.value = (err.message ?: "Spotify write action failed.") to true
+            } catch (err: Exception) {
+                feedbackState.value = (err.message ?: "Action failed.") to true
+            } finally {
+                busyActionKey.value = null
+            }
+        }
+    }
+
+    class Factory(
+        private val appContext: Context,
+        private val container: AppContainer,
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T =
+            AuditViewModel(appContext, container) as T
+    }
+}

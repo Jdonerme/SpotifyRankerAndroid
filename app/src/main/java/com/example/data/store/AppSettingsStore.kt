@@ -1,0 +1,129 @@
+package com.example.data.store
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "spotify_ranker_settings",
+)
+
+data class AppSettings(
+    val clientId: String = "",
+    val playlistConfig: PlaylistConfig = PlaylistConfig(),
+    val modifierConfig: ModifierPlaylistConfig = ModifierPlaylistConfig(),
+    val phase3Config: Phase3TuningConfig = Phase3TuningConfig(),
+    val cacheModeEnabled: Boolean = false,
+)
+
+class AppSettingsStore(private val context: Context) {
+    private object Keys {
+        val CLIENT_ID = stringPreferencesKey("spotify_client_id")
+        val TIER_1_ID = stringPreferencesKey("playlist_tier_1")
+        val TIER_2_ID = stringPreferencesKey("playlist_tier_2")
+        val TIER_3_ID = stringPreferencesKey("playlist_tier_3")
+        val TIER_4_ID = stringPreferencesKey("playlist_tier_4")
+        val CUM_12_ID = stringPreferencesKey("playlist_cum_12")
+        val CUM_13_ID = stringPreferencesKey("playlist_cum_13")
+
+        val MOD_PROMOTE_ID = stringPreferencesKey("mod_promote")
+        val MOD_RANK_TODO_ID = stringPreferencesKey("mod_rank_todo")
+        val MOD_HISTORIC_ID = stringPreferencesKey("mod_historic_favorites")
+        val MOD_LISTEN_MORE_ID = stringPreferencesKey("mod_listen_more")
+        val MOD_DEMOTE_ID = stringPreferencesKey("mod_demote")
+
+        val CACHE_MODE_ENABLED = booleanPreferencesKey("developer_cache_mode")
+
+        val P3_W1 = doublePreferencesKey("phase3_w1")
+        val P3_W2 = doublePreferencesKey("phase3_w2")
+        val P3_RECENCY_DAYS = intPreferencesKey("phase3_recency_days")
+        val P3_T1_BOUNDARY = doublePreferencesKey("phase3_t1_boundary")
+        val P3_T2_BOUNDARY = doublePreferencesKey("phase3_t2_boundary")
+        val P3_T3_BOUNDARY = doublePreferencesKey("phase3_t3_boundary")
+    }
+
+    val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
+        AppSettings(
+            clientId = prefs[Keys.CLIENT_ID].orEmpty(),
+            playlistConfig = PlaylistConfig(
+                tier1Id = prefs[Keys.TIER_1_ID] ?: PlaylistConfig.DEFAULT_TIER_1_ID,
+                tier2Id = prefs[Keys.TIER_2_ID] ?: PlaylistConfig.DEFAULT_TIER_2_ID,
+                tier3Id = prefs[Keys.TIER_3_ID] ?: PlaylistConfig.DEFAULT_TIER_3_ID,
+                tier4Id = prefs[Keys.TIER_4_ID] ?: PlaylistConfig.DEFAULT_TIER_4_ID,
+                cumulative12Id = prefs[Keys.CUM_12_ID] ?: PlaylistConfig.DEFAULT_CUMULATIVE_12_ID,
+                cumulative13Id = prefs[Keys.CUM_13_ID] ?: PlaylistConfig.DEFAULT_CUMULATIVE_13_ID,
+            ),
+            modifierConfig = ModifierPlaylistConfig(
+                promoteId = prefs[Keys.MOD_PROMOTE_ID] ?: ModifierPlaylistConfig.DEFAULT_PROMOTE_ID,
+                rankTodoId = prefs[Keys.MOD_RANK_TODO_ID] ?: ModifierPlaylistConfig.DEFAULT_RANK_TODO_ID,
+                historicFavoritesId = prefs[Keys.MOD_HISTORIC_ID]
+                    ?: ModifierPlaylistConfig.DEFAULT_HISTORIC_FAVORITES_ID,
+                listenMoreId = prefs[Keys.MOD_LISTEN_MORE_ID]
+                    ?: ModifierPlaylistConfig.DEFAULT_LISTEN_MORE_ID,
+                demoteId = prefs[Keys.MOD_DEMOTE_ID] ?: ModifierPlaylistConfig.DEFAULT_DEMOTE_ID,
+            ),
+            phase3Config = Phase3TuningConfig(
+                momentumWeightW1 = prefs[Keys.P3_W1] ?: 15.0,
+                overplayWeightW2 = prefs[Keys.P3_W2] ?: 20.0,
+                recencyWindowDays = prefs[Keys.P3_RECENCY_DAYS] ?: 30,
+                tier1Boundary = prefs[Keys.P3_T1_BOUNDARY] ?: 1600.0,
+                tier2Boundary = prefs[Keys.P3_T2_BOUNDARY] ?: 1400.0,
+                tier3Boundary = prefs[Keys.P3_T3_BOUNDARY] ?: 1200.0,
+            ),
+            cacheModeEnabled = prefs[Keys.CACHE_MODE_ENABLED] ?: false,
+        )
+    }
+
+    suspend fun current(): AppSettings = settingsFlow.first()
+
+    suspend fun updateClientId(clientId: String) {
+        context.settingsDataStore.edit { it[Keys.CLIENT_ID] = clientId.trim() }
+    }
+
+    suspend fun updatePlaylistConfig(config: PlaylistConfig) {
+        val clean = config.sanitized()
+        context.settingsDataStore.edit {
+            it[Keys.TIER_1_ID] = clean.tier1Id
+            it[Keys.TIER_2_ID] = clean.tier2Id
+            it[Keys.TIER_3_ID] = clean.tier3Id
+            it[Keys.TIER_4_ID] = clean.tier4Id
+            it[Keys.CUM_12_ID] = clean.cumulative12Id
+            it[Keys.CUM_13_ID] = clean.cumulative13Id
+        }
+    }
+
+    suspend fun updateModifierConfig(config: ModifierPlaylistConfig) {
+        val clean = config.sanitized()
+        context.settingsDataStore.edit {
+            it[Keys.MOD_PROMOTE_ID] = clean.promoteId
+            it[Keys.MOD_RANK_TODO_ID] = clean.rankTodoId
+            it[Keys.MOD_HISTORIC_ID] = clean.historicFavoritesId
+            it[Keys.MOD_LISTEN_MORE_ID] = clean.listenMoreId
+            it[Keys.MOD_DEMOTE_ID] = clean.demoteId
+        }
+    }
+
+    suspend fun updatePhase3Config(config: Phase3TuningConfig) {
+        context.settingsDataStore.edit {
+            it[Keys.P3_W1] = config.momentumWeightW1
+            it[Keys.P3_W2] = config.overplayWeightW2
+            it[Keys.P3_RECENCY_DAYS] = config.recencyWindowDays
+            it[Keys.P3_T1_BOUNDARY] = config.tier1Boundary
+            it[Keys.P3_T2_BOUNDARY] = config.tier2Boundary
+            it[Keys.P3_T3_BOUNDARY] = config.tier3Boundary
+        }
+    }
+
+    suspend fun setCacheModeEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.CACHE_MODE_ENABLED] = enabled }
+    }
+}
