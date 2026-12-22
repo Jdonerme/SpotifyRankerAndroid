@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteSweep
@@ -53,11 +54,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.auth.SpotifyAuthManager
 import com.example.data.store.ModifierPlaylistConfig
 import com.example.data.store.PlaylistConfig
+import com.example.data.store.isValidSpotifyClientId
+import com.example.data.store.sanitizeClientId
 import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatTimestamp
@@ -93,14 +98,18 @@ fun SettingsScreen(
     var modListenMoreInput by remember { mutableStateOf(state.settings.modifierConfig.listenMoreId) }
     var modDemoteInput by remember { mutableStateOf(state.settings.modifierConfig.demoteId) }
 
-    LaunchedEffect(state.settings) {
+    LaunchedEffect(state.settings.clientId) {
         clientIdInput = state.settings.clientId
+    }
+    LaunchedEffect(state.settings.playlistConfig) {
         tier1Input = state.settings.playlistConfig.tier1Id
         tier2Input = state.settings.playlistConfig.tier2Id
         tier3Input = state.settings.playlistConfig.tier3Id
         tier4Input = state.settings.playlistConfig.tier4Id
         cum12Input = state.settings.playlistConfig.cumulative12Id
         cum13Input = state.settings.playlistConfig.cumulative13Id
+    }
+    LaunchedEffect(state.settings.modifierConfig) {
         modPromoteInput = state.settings.modifierConfig.promoteId
         modRankTodoInput = state.settings.modifierConfig.rankTodoId
         modHistoricInput = state.settings.modifierConfig.historicFavoritesId
@@ -315,12 +324,31 @@ fun SettingsScreen(
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))
+                    val sanitizedClientPreview = sanitizeClientId(clientIdInput)
+                    val clientIdValid = isValidSpotifyClientId(sanitizedClientPreview)
                     StudioIdTextField(
                         label = "Spotify Client ID",
                         value = clientIdInput,
-                        onValueChange = { clientIdInput = it },
-                        placeholder = "Paste Client ID from developer.spotify.com",
+                        onValueChange = { clientIdInput = sanitizeClientId(it) },
+                        placeholder = "32-char lowercase hex Client ID",
                         testTag = "settings_client_id_input",
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = when {
+                            sanitizedClientPreview.isEmpty() ->
+                                "Find your 32-character Client ID in developer.spotify.com/dashboard."
+                            clientIdValid ->
+                                "32/32 hex characters · valid Spotify Client ID format"
+                            else ->
+                                "Expected 32 lowercase hex characters (0–9, a–f) — currently ${sanitizedClientPreview.length} chars"
+                        },
+                        style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                        color = when {
+                            sanitizedClientPreview.isEmpty() -> studio.muted
+                            clientIdValid -> studio.emerald
+                            else -> studio.amber
+                        },
                     )
 
                     Spacer(modifier = Modifier.height(10.dp))
@@ -749,6 +777,11 @@ private fun StudioIdTextField(
             color = MaterialTheme.colorScheme.onSurface,
         ),
         singleLine = true,
+        keyboardOptions = KeyboardOptions(
+            capitalization = KeyboardCapitalization.None,
+            autoCorrectEnabled = false,
+            keyboardType = KeyboardType.Ascii,
+        ),
         shape = MaterialTheme.shapes.small,
         colors = OutlinedTextFieldDefaults.colors(
             unfocusedBorderColor = studio.borderStrong,

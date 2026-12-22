@@ -6,6 +6,7 @@ import android.net.Uri
 import android.util.Base64
 import androidx.browser.customtabs.CustomTabsIntent
 import com.example.data.api.SpotifyTokenResponseDto
+import com.example.data.store.sanitizeClientId
 import com.squareup.moshi.Moshi
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -71,7 +72,7 @@ class SpotifyAuthManager(
     }
 
     fun launchSpotifyLogin(activityContext: Context, clientId: String): Result<Unit> {
-        val trimmedClientId = clientId.trim()
+        val trimmedClientId = sanitizeClientId(clientId)
         if (trimmedClientId.isEmpty()) {
             return Result.failure(IllegalArgumentException("Enter your Spotify Client ID before connecting."))
         }
@@ -215,8 +216,8 @@ class SpotifyAuthManager(
             }
 
             val refreshToken = prefs.getString(KEY_REFRESH_TOKEN, null)
-            val clientId = prefs.getString(KEY_CLIENT_ID, null)?.takeIf { it.isNotBlank() }
-                ?: fallbackClientId?.trim()?.takeIf { it.isNotBlank() }
+            val clientId = prefs.getString(KEY_CLIENT_ID, null)?.let { sanitizeClientId(it) }?.takeIf { it.isNotBlank() }
+                ?: fallbackClientId?.let { sanitizeClientId(it) }?.takeIf { it.isNotBlank() }
 
             if (refreshToken.isNullOrBlank() || clientId.isNullOrBlank()) {
                 throw IllegalStateException(

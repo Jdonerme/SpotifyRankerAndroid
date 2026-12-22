@@ -84,3 +84,21 @@ fun sanitizePlaylistId(rawInput: String): String {
     val candidate = beforeQuery.substringAfterLast('/').substringAfterLast(':').trim()
     return if (RAW_ID_REGEX.matches(candidate)) candidate else beforeQuery.trim()
 }
+
+private val WHITESPACE_REGEX = Regex("""\s+""")
+private val SPOTIFY_CLIENT_ID_HEX_REGEX = Regex("""^[0-9a-f]{32}$""")
+
+/**
+ * Strips accidental spaces, newlines, or invisible control characters and normalizes
+ * hex letters to lowercase so emulator soft-keyboard auto-capitalization never causes
+ * Spotify's `client_id: Invalid` error.
+ */
+fun sanitizeClientId(rawInput: String): String {
+    return WHITESPACE_REGEX.replace(rawInput, "")
+        .filter { !it.isISOControl() }
+        .lowercase(java.util.Locale.US)
+}
+
+fun isValidSpotifyClientId(clientId: String): Boolean {
+    return SPOTIFY_CLIENT_ID_HEX_REGEX.matches(sanitizeClientId(clientId))
+}

@@ -45,6 +45,7 @@ class MainActivity : ComponentActivity() {
         if (data.scheme != SpotifyAuthManager.REDIRECT_SCHEME || data.host != SpotifyAuthManager.REDIRECT_HOST) {
             return
         }
+        intent.data = null
         lifecycleScope.launch {
             val exchangeResult = appContainer.authManager.handleAuthCallback(data)
             if (exchangeResult.isSuccess) {

@@ -53,7 +53,7 @@ class AppSettingsStore(private val context: Context) {
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
         AppSettings(
-            clientId = prefs[Keys.CLIENT_ID].orEmpty(),
+            clientId = sanitizeClientId(prefs[Keys.CLIENT_ID].orEmpty()),
             playlistConfig = PlaylistConfig(
                 tier1Id = prefs[Keys.TIER_1_ID] ?: PlaylistConfig.DEFAULT_TIER_1_ID,
                 tier2Id = prefs[Keys.TIER_2_ID] ?: PlaylistConfig.DEFAULT_TIER_2_ID,
@@ -86,7 +86,7 @@ class AppSettingsStore(private val context: Context) {
     suspend fun current(): AppSettings = settingsFlow.first()
 
     suspend fun updateClientId(clientId: String) {
-        context.settingsDataStore.edit { it[Keys.CLIENT_ID] = clientId.trim() }
+        context.settingsDataStore.edit { it[Keys.CLIENT_ID] = sanitizeClientId(clientId) }
     }
 
     suspend fun updatePlaylistConfig(config: PlaylistConfig) {
