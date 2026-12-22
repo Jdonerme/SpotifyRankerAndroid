@@ -167,7 +167,10 @@ class AuditViewModel(
         viewModelScope.launch {
             container.auditResultStore.clearError()
             feedbackState.value = null to false
-            AuditWorker.enqueue(appContext, cacheModeEnabled = currentSettings.cacheModeEnabled)
+            AuditWorker.enqueue(
+                appContext,
+                allowOffline = currentSettings.cacheModeEnabled || currentSettings.mockDevModeEnabled,
+            )
         }
     }
 
@@ -193,70 +196,104 @@ class AuditViewModel(
     }
 
     fun fixAddMissing(item: MissingTrackDiscrepancy) {
-        executeFix(actionKey = item.id) { token ->
-            if (item.targetPlaylistId == null) {
-                container.apiClient.addTrackToLikedSongs(token, item.track)
-                container.cacheStore.appendTrack(container.cacheStore.likedKey(), item.track)
+        executeFix(actionKey = item.id) { token, settings ->
+            if (settings.mockDevModeEnabled) {
+                if (item.targetPlaylistId == null) {
+                    container.mockDataProvider.addTrackToLikedSongs(item.track)
+                } else {
+                    container.mockDataProvider.addTrackToPlaylist(
+                        item.targetPlaylistId,
+                        item.track,
+                        settings.playlistConfig,
+                    )
+                }
             } else {
-                container.apiClient.addTrackToPlaylist(token, item.targetPlaylistId, item.track)
-                container.cacheStore.appendTrack(
-                    container.cacheStore.playlistKey(item.targetPlaylistId),
-                    item.track,
-                )
+                if (item.targetPlaylistId == null) {
+                    container.apiClient.addTrackToLikedSongs(token!!, item.track)
+                    container.cacheStore.appendTrack(container.cacheStore.likedKey(), item.track)
+                } else {
+                    container.apiClient.addTrackToPlaylist(token!!, item.targetPlaylistId, item.track)
+                    container.cacheStore.appendTrack(
+                        container.cacheStore.playlistKey(item.targetPlaylistId),
+                        item.track,
+                    )
+                    container.snapshotCache.invalidate(item.targetPlaylistId)
+                }
             }
             container.auditResultStore.updateResult { current ->
                 current.copy(
                     missingFromCumulative = current.missingFromCumulative.filterNot { it.id == item.id },
                 )
             }
-            "Added \"${item.track.name}\" to ${item.targetLabel}"
+            val mockTag = if (settings.mockDevModeEnabled) " (mock)" else ""
+            "Added \"${item.track.name}\" to ${item.targetLabel}$mockTag"
         }
     }
 
     fun fixAddExtraToTier(item: ExtraTrackDiscrepancy, tier: TierOption) {
-        executeFix(actionKey = "${item.id}:add:${tier.key}") { token ->
-            container.apiClient.addTrackToPlaylist(token, tier.playlistId, item.track)
-            container.cacheStore.appendTrack(
-                container.cacheStore.playlistKey(tier.playlistId),
-                item.track,
-            )
+        executeFix(actionKey = "${item.id}:add:${tier.key}") { token, settings ->
+            if (settings.mockDevModeEnabled) {
+                container.mockDataProvider.addTrackToPlaylist(tier.playlistId, item.track, settings.playlistConfig)
+            } else {
+                container.apiClient.addTrackToPlaylist(token!!, tier.playlistId, item.track)
+                container.cacheStore.appendTrack(
+                    container.cacheStore.playlistKey(tier.playlistId),
+                    item.track,
+                )
+                container.snapshotCache.invalidate(tier.playlistId)
+            }
             expandedExtraId.value = null
             container.auditResultStore.updateResult { current ->
-                // Remove resolved extra rows matching this track where the chosen tier is eligible
                 current.copy(
                     extraInCumulative = current.extraInCumulative.filterNot { extra ->
                         extra.track.id == item.track.id && extra.eligibleTiers.any { it.key == tier.key }
                     },
                 )
             }
-            "Assigned \"${item.track.name}\" to ${tier.label}"
+            val mockTag = if (settings.mockDevModeEnabled) " (mock)" else ""
+            "Assigned \"${item.track.name}\" to ${tier.label}$mockTag"
         }
     }
 
     fun fixRemoveExtra(item: ExtraTrackDiscrepancy) {
-        executeFix(actionKey = "${item.id}:remove") { token ->
-            container.apiClient.removeTrackFromPlaylist(token, item.cumulativePlaylistId, item.track)
-            container.cacheStore.removeTrack(
-                container.cacheStore.playlistKey(item.cumulativePlaylistId),
-                item.track,
-            )
+        executeFix(actionKey = "${item.id}:remove") { token, settings ->
+            if (settings.mockDevModeEnabled) {
+                container.mockDataProvider.removeTrackFromPlaylist(
+                    item.cumulativePlaylistId,
+                    item.track,
+                    settings.playlistConfig,
+                )
+            } else {
+                container.apiClient.removeTrackFromPlaylist(token!!, item.cumulativePlaylistId, item.track)
+                container.cacheStore.removeTrack(
+                    container.cacheStore.playlistKey(item.cumulativePlaylistId),
+                    item.track,
+                )
+                container.snapshotCache.invalidate(item.cumulativePlaylistId)
+            }
             expandedExtraId.value = null
             container.auditResultStore.updateResult { current ->
                 current.copy(
                     extraInCumulative = current.extraInCumulative.filterNot { it.id == item.id },
                 )
             }
-            "Removed \"${item.track.name}\" from ${item.cumulativeLabel}"
+            val mockTag = if (settings.mockDevModeEnabled) " (mock)" else ""
+            "Removed \"${item.track.name}\" from ${item.cumulativeLabel}$mockTag"
         }
     }
 
     fun fixRemoveDuplicateFromTier(item: DuplicateTrackDiscrepancy, tier: TierOption) {
-        executeFix(actionKey = "${item.id}:remove:${tier.key}") { token ->
-            container.apiClient.removeTrackFromPlaylist(token, tier.playlistId, item.track)
-            container.cacheStore.removeTrack(
-                container.cacheStore.playlistKey(tier.playlistId),
-                item.track,
-            )
+        executeFix(actionKey = "${item.id}:remove:${tier.key}") { token, settings ->
+            if (settings.mockDevModeEnabled) {
+                container.mockDataProvider.removeTrackFromPlaylist(tier.playlistId, item.track, settings.playlistConfig)
+            } else {
+                container.apiClient.removeTrackFromPlaylist(token!!, tier.playlistId, item.track)
+                container.cacheStore.removeTrack(
+                    container.cacheStore.playlistKey(tier.playlistId),
+                    item.track,
+                )
+                container.snapshotCache.invalidate(tier.playlistId)
+            }
             container.auditResultStore.updateResult { current ->
                 val updated = current.duplicateAcrossTiers.mapNotNull { dup ->
                     if (dup.id != item.id) {
@@ -268,7 +305,8 @@ class AuditViewModel(
                 }
                 current.copy(duplicateAcrossTiers = updated)
             }
-            "Removed \"${item.track.name}\" from ${tier.label}"
+            val mockTag = if (settings.mockDevModeEnabled) " (mock)" else ""
+            "Removed \"${item.track.name}\" from ${tier.label}$mockTag"
         }
     }
 
@@ -276,12 +314,21 @@ class AuditViewModel(
         group: VersionDuplicateGroup,
         occurrence: VersionDuplicateOccurrence,
     ) {
-        executeFix(actionKey = "${group.id}:remove:${occurrence.occurrenceId}") { token ->
-            container.apiClient.removeTrackFromPlaylist(token, occurrence.tier.playlistId, occurrence.track)
-            container.cacheStore.removeTrack(
-                container.cacheStore.playlistKey(occurrence.tier.playlistId),
-                occurrence.track,
-            )
+        executeFix(actionKey = "${group.id}:remove:${occurrence.occurrenceId}") { token, settings ->
+            if (settings.mockDevModeEnabled) {
+                container.mockDataProvider.removeTrackFromPlaylist(
+                    occurrence.tier.playlistId,
+                    occurrence.track,
+                    settings.playlistConfig,
+                )
+            } else {
+                container.apiClient.removeTrackFromPlaylist(token!!, occurrence.tier.playlistId, occurrence.track)
+                container.cacheStore.removeTrack(
+                    container.cacheStore.playlistKey(occurrence.tier.playlistId),
+                    occurrence.track,
+                )
+                container.snapshotCache.invalidate(occurrence.tier.playlistId)
+            }
             container.auditResultStore.updateResult { current ->
                 val updatedGroups = current.versionDuplicates.mapNotNull { g ->
                     if (g.id != group.id) {
@@ -294,18 +341,26 @@ class AuditViewModel(
                 }
                 current.copy(versionDuplicates = updatedGroups)
             }
-            "Removed \"${occurrence.track.name}\" from ${occurrence.tier.label}"
+            val mockTag = if (settings.mockDevModeEnabled) " (mock)" else ""
+            "Removed \"${occurrence.track.name}\" from ${occurrence.tier.label}$mockTag"
         }
     }
 
-    private fun executeFix(actionKey: String, block: suspend (accessToken: String) -> String) {
+    private fun executeFix(
+        actionKey: String,
+        block: suspend (accessToken: String?, settings: AppSettings) -> String,
+    ) {
         if (busyActionKey.value != null) return
         viewModelScope.launch {
             busyActionKey.value = actionKey
             try {
                 val settings = container.settingsStore.current()
-                val token = container.authManager.getValidAccessToken(settings.clientId)
-                val successMessage = block(token)
+                val token = if (settings.mockDevModeEnabled) {
+                    null
+                } else {
+                    container.authManager.getValidAccessToken(settings.clientId)
+                }
+                val successMessage = block(token, settings)
                 writeForbiddenFlag.value = false
                 feedbackState.value = successMessage to false
             } catch (err: SpotifyApiException) {

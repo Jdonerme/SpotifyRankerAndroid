@@ -3,10 +3,11 @@ package com.example.domain
 import com.example.data.api.NormalizedTrack
 import com.example.data.api.SpotifyApiClient
 import com.example.data.api.SpotifyApiException
-import com.example.data.api.SpotifyRateLimitException
+import com.example.data.mock.OfflineMockDataProvider
 import com.example.data.store.CachedPlaylistEntry
 import com.example.data.store.PlaylistCacheStore
 import com.example.data.store.PlaylistConfig
+import com.example.data.store.PlaylistSnapshotCache
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -19,6 +20,8 @@ data class AuditRunOutcome(
 
 /**
  * Full 4-Tier vs. Cumulative & Liked Songs Consistency Auditor:
+ * - Supports Phase 1A Offline / Mock Dev Mode (0 Spotify API calls)
+ * - Supports Phase 1A `snapshot_id` caching (1 metadata call skips pagination when unchanged)
  * - Optimal sequential fetch order (T1 -> T2 -> C1-2 -> T3 -> C1-3 -> T4 -> Liked Songs)
  * - Live playlist display name formatting: "Role (Playlist Name)"
  * - Track relinking (`linked_from`) identity sets
@@ -28,6 +31,8 @@ data class AuditRunOutcome(
 class PlaylistAuditor(
     private val apiClient: SpotifyApiClient,
     private val cacheStore: PlaylistCacheStore,
+    private val snapshotCache: PlaylistSnapshotCache,
+    private val mockDataProvider: OfflineMockDataProvider,
 ) {
     private data class FetchedSlot(
         val role: PlaylistRole,
@@ -43,6 +48,7 @@ class PlaylistAuditor(
         accessToken: String?,
         config: PlaylistConfig,
         cacheModeEnabled: Boolean,
+        mockDevModeEnabled: Boolean = false,
         onProgress: suspend (AuditProgress) -> Unit,
     ): AuditRunOutcome {
         val clean = config.sanitized()
@@ -74,6 +80,33 @@ class PlaylistAuditor(
         var failureMessage: String? = null
 
         for (spec in specs) {
+            // Phase 1A: Offline / Mock Dev Mode (zero Spotify API calls)
+            if (mockDevModeEnabled) {
+                val mockData = mockDataProvider.getAuditPlaylist(spec.role)
+                delay(65L)
+                cachedPlaylistCount += 1
+                completedCount += 1
+                fetchedSlots[spec.role] = FetchedSlot(
+                    role = spec.role,
+                    playlistId = spec.playlistId,
+                    playlistName = if (spec.isLiked) null else mockData.displayName,
+                    tracks = mockData.tracks,
+                    pagesFetched = 1,
+                    status = PlaylistFetchStatus.COMPLETED_CACHED,
+                    statusNote = "mock dev data",
+                )
+                onProgress(
+                    AuditProgress(
+                        currentLabel = "${formatRoleLabel(spec.role, mockData.displayName)} (mock)",
+                        currentPage = 1,
+                        currentTracks = mockData.tracks.size,
+                        completedPlaylists = completedCount,
+                        totalPlaylists = totalToFetch,
+                    ),
+                )
+                continue
+            }
+
             if (!spec.isLiked && spec.playlistId.isNullOrBlank()) {
                 failureMessage = "Missing playlist ID for ${spec.role.displayRole}. Configure it in Settings."
                 break
@@ -111,7 +144,7 @@ class PlaylistAuditor(
             }
 
             if (accessToken.isNullOrBlank()) {
-                failureMessage = "Spotify is not connected. Sign in under Settings to fetch live playlists."
+                failureMessage = "Spotify is not connected. Sign in under Settings (or enable Offline Mock Dev Mode)."
                 break
             }
 
@@ -137,7 +170,7 @@ class PlaylistAuditor(
 
             onProgress(
                 AuditProgress(
-                    currentLabel = "Fetching ${spec.role.displayRole}",
+                    currentLabel = "Checking ${spec.role.displayRole}",
                     currentPage = 0,
                     currentTracks = 0,
                     completedPlaylists = completedCount,
@@ -146,17 +179,49 @@ class PlaylistAuditor(
             )
 
             try {
-                val playlistName = if (spec.isLiked) {
-                    null
+                // Phase 1A: Lightweight `fields=name,snapshot_id` check skips pagination when unchanged
+                val playlistMeta = if (spec.isLiked) {
+                    SpotifyApiClient.PlaylistMeta(name = null, snapshotId = null)
                 } else {
-                    apiClient.fetchPlaylistName(
+                    apiClient.fetchPlaylistMeta(
                         accessToken = accessToken,
                         playlistId = spec.playlistId!!,
                         onRateLimitWait = rateListener,
                     )
                 }
 
-                val activeLabel = formatRoleLabel(spec.role, playlistName)
+                if (!spec.isLiked && !playlistMeta.snapshotId.isNullOrBlank()) {
+                    val snapshotHit = snapshotCache.getIfSnapshotMatches(
+                        playlistId = spec.playlistId!!,
+                        remoteSnapshotId = playlistMeta.snapshotId,
+                    )
+                    if (snapshotHit != null) {
+                        val resolvedName = playlistMeta.name ?: snapshotHit.playlistName
+                        cachedPlaylistCount += 1
+                        completedCount += 1
+                        fetchedSlots[spec.role] = FetchedSlot(
+                            role = spec.role,
+                            playlistId = spec.playlistId,
+                            playlistName = resolvedName,
+                            tracks = snapshotHit.tracks,
+                            pagesFetched = 0,
+                            status = PlaylistFetchStatus.COMPLETED_CACHED,
+                            statusNote = "snapshot unchanged · 0 pages",
+                        )
+                        onProgress(
+                            AuditProgress(
+                                currentLabel = "${formatRoleLabel(spec.role, resolvedName)} (snapshot cached)",
+                                currentPage = 0,
+                                currentTracks = snapshotHit.tracks.size,
+                                completedPlaylists = completedCount,
+                                totalPlaylists = totalToFetch,
+                            ),
+                        )
+                        continue
+                    }
+                }
+
+                val activeLabel = formatRoleLabel(spec.role, playlistMeta.name)
                 val paginated = if (spec.isLiked) {
                     apiClient.fetchAllLikedSongs(
                         accessToken = accessToken,
@@ -197,11 +262,20 @@ class PlaylistAuditor(
                 livePlaylistCount += 1
                 completedCount += 1
 
+                if (!spec.isLiked && !playlistMeta.snapshotId.isNullOrBlank()) {
+                    snapshotCache.save(
+                        playlistId = spec.playlistId!!,
+                        snapshotId = playlistMeta.snapshotId,
+                        playlistName = playlistMeta.name,
+                        tracks = paginated.tracks,
+                    )
+                }
+
                 if (cacheModeEnabled) {
                     cacheStore.put(
                         CachedPlaylistEntry(
                             cacheKey = cacheKey,
-                            playlistName = playlistName,
+                            playlistName = playlistMeta.name,
                             tracks = paginated.tracks,
                             pagesFetched = paginated.pagesFetched,
                             cachedAtMs = System.currentTimeMillis(),
@@ -212,7 +286,7 @@ class PlaylistAuditor(
                 fetchedSlots[spec.role] = FetchedSlot(
                     role = spec.role,
                     playlistId = spec.playlistId,
-                    playlistName = playlistName,
+                    playlistName = playlistMeta.name,
                     tracks = paginated.tracks,
                     pagesFetched = paginated.pagesFetched,
                     status = PlaylistFetchStatus.COMPLETED_LIVE,
@@ -220,7 +294,7 @@ class PlaylistAuditor(
 
                 onProgress(
                     AuditProgress(
-                        currentLabel = formatRoleLabel(spec.role, playlistName),
+                        currentLabel = activeLabel,
                         currentPage = paginated.pagesFetched,
                         currentTracks = paginated.tracks.size,
                         completedPlaylists = completedCount,

@@ -7,10 +7,12 @@ import com.example.data.api.SpotifyApiException
 import com.example.data.api.SpotifyRateLimitException
 import com.example.data.db.RankerDao
 import com.example.data.db.TrackEloEntity
+import com.example.data.mock.OfflineMockDataProvider
 import com.example.data.store.CachedPlaylistEntry
 import com.example.data.store.ModifierPlaylistConfig
 import com.example.data.store.PlaylistCacheStore
 import com.example.data.store.PlaylistConfig
+import com.example.data.store.PlaylistSnapshotCache
 import kotlinx.coroutines.delay
 
 enum class SeedStepStatus {
@@ -53,11 +55,15 @@ data class SeedSummary(
     val historyPreserved: Boolean,
     val cachedPlaylistCount: Int,
     val livePlaylistCount: Int,
+    val usedMockData: Boolean = false,
 )
 
 /**
  * Phase 1 Elo Seeding Engine:
+ * - Supports Phase 1A Offline / Mock Dev Mode (0 API calls) and Room `snapshot_id` caching
+ * - Respects Freeze Local DB lock when enabled in Settings
  * - Tiers 1-4 sequentially (Tier 1 linear 1800 -> 1600, T2 = 1400, T3 = 1200, T4 = 1000)
+ * - Initializes every seeded track with `ratingDeviation = 200.0` (high uncertainty) & `matchCount = 0`
  * - Highest tier (lowest tier number) wins on cross-tier duplicates, surfacing a non-blocking warning
  * - All 5 modifier playlists stack additively while respecting the "NOT in Tier 1" guard
  *   on `rank todo` (+50) and `Historic Favorites` (+40)
@@ -67,6 +73,8 @@ data class SeedSummary(
 class EloSeedingEngine(
     private val apiClient: SpotifyApiClient,
     private val cacheStore: PlaylistCacheStore,
+    private val snapshotCache: PlaylistSnapshotCache,
+    private val mockDataProvider: OfflineMockDataProvider,
     private val rankerDao: RankerDao,
 ) {
     private data class TierSeedSpec(
@@ -74,7 +82,7 @@ class EloSeedingEngine(
         val tierNumber: Int,
         val label: String,
         val playlistId: String,
-        val fixedBaseElo: Double?, // null for Tier 1 linear scale
+        val fixedBaseElo: Double?,
     )
 
     private data class ModifierSeedSpec(
@@ -93,14 +101,28 @@ class EloSeedingEngine(
         var modifierDelta: Double = 0.0,
     )
 
+    private data class FetchResult(
+        val tracks: List<NormalizedTrack>,
+        val fromCache: Boolean,
+        val sourceNote: String?,
+    )
+
     suspend fun seedDatabase(
         accessToken: String?,
         playlistConfig: PlaylistConfig,
         modifierConfig: ModifierPlaylistConfig,
         cacheModeEnabled: Boolean,
+        mockDevModeEnabled: Boolean = false,
+        freezeLocalDb: Boolean = false,
         wipeHistory: Boolean,
         onProgress: suspend (SeedProgress) -> Unit,
     ): SeedSummary {
+        if (freezeLocalDb) {
+            throw IllegalStateException(
+                "Local Room DB is frozen in Settings. Turn off \"Freeze Local Room DB\" to re-seed.",
+            )
+        }
+
         val cleanPlaylists = playlistConfig.sanitized()
         val cleanModifiers = modifierConfig.sanitized()
 
@@ -151,10 +173,13 @@ class EloSeedingEngine(
             steps[idx] = steps[idx].copy(status = SeedStepStatus.LOADING, detail = "Loading…")
             emitProgress(idx)
 
-            val (tracks, fromCache) = fetchPlaylistTracksWithCache(
+            val fetched = fetchPlaylistTracks(
                 accessToken = accessToken,
                 playlistId = spec.playlistId,
+                playlistConfig = cleanPlaylists,
+                modifierConfig = cleanModifiers,
                 cacheModeEnabled = cacheModeEnabled,
+                mockDevModeEnabled = mockDevModeEnabled,
                 priorLiveCount = liveCount,
                 onPage = { page, loaded ->
                     steps[idx] = steps[idx].copy(detail = "Page $page · $loaded tracks")
@@ -165,12 +190,11 @@ class EloSeedingEngine(
                 },
             )
 
-            if (fromCache) cachedCount += 1 else liveCount += 1
+            if (fetched.fromCache) cachedCount += 1 else liveCount += 1
 
-            // Deduplicate within the same tier playlist while preserving order
             val uniqueInTier = mutableListOf<NormalizedTrack>()
             val seenInTier = mutableSetOf<String>()
-            for (track in tracks) {
+            for (track in fetched.tracks) {
                 if (seenInTier.add(track.id)) {
                     uniqueInTier.add(track)
                 }
@@ -183,7 +207,6 @@ class EloSeedingEngine(
                     ?: linkedIdToCanonical[track.id]?.let { draftsById[it] }
 
                 if (existingCanonical != null) {
-                    // Highest tier (lowest tier number) already won because we iterate Tier 1 -> Tier 4
                     crossTierDuplicates.putIfAbsent(
                         existingCanonical.track.id,
                         "${track.name} (Tier ${existingCanonical.currentTier} & Tier ${spec.tierNumber})",
@@ -211,8 +234,11 @@ class EloSeedingEngine(
             }
 
             steps[idx] = steps[idx].copy(
-                status = if (fromCache) SeedStepStatus.DONE_CACHED else SeedStepStatus.DONE_LIVE,
-                detail = "${uniqueInTier.size} tracks${if (fromCache) " · cached" else ""}",
+                status = if (fetched.fromCache) SeedStepStatus.DONE_CACHED else SeedStepStatus.DONE_LIVE,
+                detail = buildString {
+                    append("${uniqueInTier.size} tracks")
+                    if (!fetched.sourceNote.isNullOrBlank()) append(" · ${fetched.sourceNote}")
+                },
             )
             emitProgress(idx)
         }
@@ -221,7 +247,7 @@ class EloSeedingEngine(
             throw IllegalStateException("No tracks were found across your Tier 1–4 playlists.")
         }
 
-        // Step B: Fetch the 5 Modifier Playlists sequentially (warn per-playlist on 403/404; halt on QUOTA_EXCEEDED/401)
+        // Step B: Fetch the 5 Modifier Playlists sequentially
         val modifierWarnings = mutableListOf<String>()
         var totalBoosts = 0
         var totalPenalties = 0
@@ -240,10 +266,13 @@ class EloSeedingEngine(
             emitProgress(stepIdx)
 
             try {
-                val (tracks, fromCache) = fetchPlaylistTracksWithCache(
+                val fetched = fetchPlaylistTracks(
                     accessToken = accessToken,
                     playlistId = spec.playlistId,
+                    playlistConfig = cleanPlaylists,
+                    modifierConfig = cleanModifiers,
                     cacheModeEnabled = cacheModeEnabled,
+                    mockDevModeEnabled = mockDevModeEnabled,
                     priorLiveCount = liveCount,
                     onPage = { page, loaded ->
                         steps[stepIdx] = steps[stepIdx].copy(detail = "Page $page · $loaded tracks")
@@ -254,13 +283,13 @@ class EloSeedingEngine(
                     },
                 )
 
-                if (fromCache) cachedCount += 1 else liveCount += 1
+                if (fetched.fromCache) cachedCount += 1 else liveCount += 1
 
                 val seenModifierIds = mutableSetOf<String>()
                 var appliedHere = 0
                 var skippedHere = 0
 
-                for (track in tracks) {
+                for (track in fetched.tracks) {
                     if (!seenModifierIds.add(track.id)) continue
                     val target = draftsById[track.id]
                         ?: track.linkedFromId?.let { draftsById[it] }
@@ -271,7 +300,6 @@ class EloSeedingEngine(
                         continue
                     }
 
-                    // Preserve "NOT in Tier 1" guard on rank todo & Historic Favorites
                     if (spec.excludeTier1 && target.currentTier == 1) {
                         continue
                     }
@@ -284,14 +312,13 @@ class EloSeedingEngine(
                 totalModifierMatches += appliedHere
                 totalModifierSkipped += skippedHere
 
-                val detailText = buildString {
-                    append("$appliedHere applied")
-                    if (skippedHere > 0) append(" · $skippedHere skipped")
-                    if (fromCache) append(" · cached")
-                }
                 steps[stepIdx] = steps[stepIdx].copy(
-                    status = if (fromCache) SeedStepStatus.DONE_CACHED else SeedStepStatus.DONE_LIVE,
-                    detail = detailText,
+                    status = if (fetched.fromCache) SeedStepStatus.DONE_CACHED else SeedStepStatus.DONE_LIVE,
+                    detail = buildString {
+                        append("$appliedHere applied")
+                        if (skippedHere > 0) append(" · $skippedHere skipped")
+                        if (!fetched.sourceNote.isNullOrBlank()) append(" · ${fetched.sourceNote}")
+                    },
                 )
                 emitProgress(stepIdx)
             } catch (err: SpotifyRateLimitException) {
@@ -312,7 +339,6 @@ class EloSeedingEngine(
             }
         }
 
-        // Preserve playCount & lastPlayedAt when wipeHistory is false
         val existingTracksById = if (!wipeHistory) {
             rankerDao.getAllTracksOnce().associateBy { it.trackId }
         } else {
@@ -332,6 +358,7 @@ class EloSeedingEngine(
                 currentTier = draft.currentTier,
                 tier1Position = draft.tier1Position,
                 elo = finalElo,
+                ratingDeviation = TrackEloEntity.DEFAULT_RATING_DEVIATION,
                 baseElo = draft.baseElo,
                 modifierDelta = draft.modifierDelta,
                 matchCount = 0,
@@ -359,47 +386,95 @@ class EloSeedingEngine(
             historyPreserved = !wipeHistory,
             cachedPlaylistCount = cachedCount,
             livePlaylistCount = liveCount,
+            usedMockData = mockDevModeEnabled,
         )
     }
 
-    private suspend fun fetchPlaylistTracksWithCache(
+    private suspend fun fetchPlaylistTracks(
         accessToken: String?,
         playlistId: String,
+        playlistConfig: PlaylistConfig,
+        modifierConfig: ModifierPlaylistConfig,
         cacheModeEnabled: Boolean,
+        mockDevModeEnabled: Boolean,
         priorLiveCount: Int,
         onPage: suspend (page: Int, loaded: Int) -> Unit,
         onRateLimit: suspend (waitSec: Long, attempt: Int, max: Int) -> Unit,
-    ): Pair<List<NormalizedTrack>, Boolean> {
+    ): FetchResult {
+        // 1. Phase 1A Offline / Mock Dev Mode (zero Spotify API calls)
+        if (mockDevModeEnabled) {
+            delay(75L)
+            val mock = mockDataProvider.getPlaylistByConfiguredId(playlistId, playlistConfig, modifierConfig)
+            return FetchResult(
+                tracks = mock?.tracks.orEmpty(),
+                fromCache = true,
+                sourceNote = "mock",
+            )
+        }
+
+        // 2. Developer File Cache Mode
         val cacheKey = cacheStore.playlistKey(playlistId)
         if (cacheModeEnabled) {
             val cached = cacheStore.get(cacheKey)
             if (cached != null) {
-                return cached.tracks to true
+                return FetchResult(
+                    tracks = cached.tracks,
+                    fromCache = true,
+                    sourceNote = "cached",
+                )
             }
         }
 
         if (accessToken.isNullOrBlank()) {
-            throw IllegalStateException("Spotify is not connected. Sign in under Settings before seeding.")
+            throw IllegalStateException("Spotify is not connected. Sign in under Settings (or enable Offline Mock Dev Mode).")
         }
 
         if (priorLiveCount > 0) {
             delay(SpotifyApiClient.PAGE_PACE_DELAY_MS)
         }
 
+        val rateListener = RateLimitWaitListener { waitSec, attempt, max ->
+            onRateLimit(waitSec, attempt, max)
+        }
+
+        // 3. Phase 1A snapshot_id check (1 lightweight call skips pagination when unchanged)
+        val meta = apiClient.fetchPlaylistMeta(
+            accessToken = accessToken,
+            playlistId = playlistId,
+            onRateLimitWait = rateListener,
+        )
+        if (!meta.snapshotId.isNullOrBlank()) {
+            val snapshotHit = snapshotCache.getIfSnapshotMatches(playlistId, meta.snapshotId)
+            if (snapshotHit != null) {
+                return FetchResult(
+                    tracks = snapshotHit.tracks,
+                    fromCache = true,
+                    sourceNote = "snapshot cached",
+                )
+            }
+        }
+
         val paginated = apiClient.fetchAllPlaylistTracks(
             accessToken = accessToken,
             playlistId = playlistId,
             onPageProgress = onPage,
-            onRateLimitWait = RateLimitWaitListener { waitSec, attempt, max ->
-                onRateLimit(waitSec, attempt, max)
-            },
+            onRateLimitWait = rateListener,
         )
+
+        if (!meta.snapshotId.isNullOrBlank()) {
+            snapshotCache.save(
+                playlistId = playlistId,
+                snapshotId = meta.snapshotId,
+                playlistName = meta.name,
+                tracks = paginated.tracks,
+            )
+        }
 
         if (cacheModeEnabled) {
             cacheStore.put(
                 CachedPlaylistEntry(
                     cacheKey = cacheKey,
-                    playlistName = null,
+                    playlistName = meta.name,
                     tracks = paginated.tracks,
                     pagesFetched = paginated.pagesFetched,
                     cachedAtMs = System.currentTimeMillis(),
@@ -407,6 +482,10 @@ class EloSeedingEngine(
             )
         }
 
-        return paginated.tracks to false
+        return FetchResult(
+            tracks = paginated.tracks,
+            fromCache = false,
+            sourceNote = null,
+        )
     }
 }

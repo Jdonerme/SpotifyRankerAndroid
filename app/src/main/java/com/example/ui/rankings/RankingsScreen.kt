@@ -81,7 +81,9 @@ fun RankingsScreen(
     var showReseedDialog by remember { mutableStateOf(false) }
     var preserveHistoryChecked by remember { mutableStateOf(true) }
 
-    val canSeed = state.authState.isConnected ||
+    val isMockMode = state.settings.mockDevModeEnabled
+    val isDbFrozen = state.settings.freezeLocalDb
+    val canSeed = isMockMode || state.authState.isConnected ||
         (state.settings.cacheModeEnabled && state.cacheSummary.playlistCount > 0)
 
     if (showReseedDialog) {
@@ -97,7 +99,11 @@ fun RankingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Fetches Tiers 1–4 and all 5 modifier playlists to compute fresh baseline Elo ratings and resets match counts to 0.",
+                        text = if (isMockMode) {
+                            "Uses deterministic Offline Mock Dev Mode playlists (0 API calls) to compute fresh baseline Elo ratings, resets RD to 200, and resets match counts to 0."
+                        } else {
+                            "Fetches Tiers 1–4 and all 5 modifier playlists to compute fresh baseline Elo ratings, resets RD to 200, and resets match counts to 0."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -185,8 +191,8 @@ fun RankingsScreen(
                                 preserveHistoryChecked = true
                                 showReseedDialog = true
                             },
-                            enabled = !state.isSeeding,
-                            border = BorderStroke(1.dp, studio.borderStrong),
+                            enabled = !state.isSeeding && !isDbFrozen,
+                            border = BorderStroke(1.dp, if (isDbFrozen) studio.amber.copy(alpha = 0.5f) else studio.borderStrong),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier.testTag("rankings_reseed_button"),
                         ) {
@@ -196,8 +202,27 @@ fun RankingsScreen(
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Re-Seed", style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                text = if (isDbFrozen) "DB Frozen" else "Re-Seed",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
                         }
+                    }
+                }
+            }
+
+            if (isDbFrozen) {
+                item(key = "db_frozen_notice") {
+                    StudioCard(
+                        containerColor = studio.amberContainer,
+                        borderColor = studio.amber.copy(alpha = 0.4f),
+                        contentPadding = 12.dp,
+                    ) {
+                        Text(
+                            text = "Local Room DB is frozen in Settings — re-seeding is locked while you inspect rankings or test backups.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = studio.amber,
+                        )
                     }
                 }
             }
@@ -261,6 +286,8 @@ fun RankingsScreen(
                 item(key = "empty_state") {
                     RankingsEmptyStateCard(
                         canSeed = canSeed,
+                        isMockMode = isMockMode,
+                        isDbFrozen = isDbFrozen,
                         onSeed = {
                             preserveHistoryChecked = true
                             viewModel.seedEloDatabase(wipeHistory = false)
@@ -418,7 +445,7 @@ private fun RankingTrackItemRow(row: RankedTrackRow) {
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "Tier ${entity.currentTier} · ${entity.matchCount} matches · ${entity.playCount} plays",
+                    text = "Tier ${entity.currentTier} · RD ${entity.ratingDeviation.roundToInt()} · ${entity.matchCount} matches · ${entity.playCount} plays",
                     style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                     color = studio.muted,
                     maxLines = 1,
@@ -453,6 +480,8 @@ private fun RankingTrackItemRow(row: RankedTrackRow) {
 @Composable
 private fun RankingsEmptyStateCard(
     canSeed: Boolean,
+    isMockMode: Boolean,
+    isDbFrozen: Boolean,
     onSeed: () -> Unit,
     onConfigureSettings: () -> Unit,
 ) {
@@ -492,6 +521,7 @@ private fun RankingsEmptyStateCard(
         if (canSeed) {
             Button(
                 onClick = onSeed,
+                enabled = !isDbFrozen,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = studio.emerald,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -507,7 +537,14 @@ private fun RankingsEmptyStateCard(
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Seed Elo Database", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    text = when {
+                        isDbFrozen -> "Unlock DB in Settings to Seed"
+                        isMockMode -> "Seed Mock Elo Database (0 API Calls)"
+                        else -> "Seed Elo Database"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                )
             }
         } else {
             OutlinedButton(
@@ -633,7 +670,10 @@ private fun SeedSummaryCard(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    text = "Seeded ${summary.totalSeededTracks} Tracks",
+                    text = buildString {
+                        append("Seeded ${summary.totalSeededTracks} Tracks")
+                        if (summary.usedMockData) append(" · Mock (0 API calls)")
+                    },
                     style = MaterialTheme.typography.titleSmall,
                     color = studio.emerald,
                 )

@@ -89,7 +89,7 @@ fun SessionsScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Your 4-phase Room database schema (PlayEvent, RankingSession, ComparisonLog) and Spotify OAuth scopes are already wired up. Phase 2 activates this tab with zero migrations.",
+                        text = "Your 5-table Room database schema (TrackElo + RD, PlayEvent, RankingSession, ComparisonLog + isTie, PlaylistSnapshot) and Spotify OAuth scopes are already wired up. Phase 2 activates this tab with zero migrations.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -99,20 +99,20 @@ fun SessionsScreen(
 
                     RoadmapPreviewRow(
                         icon = Icons.Outlined.History,
-                        title = "45-Minute Listening Sessions",
-                        subtitle = "Periodic WorkManager /recently-played sync with after-cursor tracking and automatic session grouping.",
+                        title = "45-Minute Listening Sessions & Quick Compare",
+                        subtitle = "Periodic WorkManager /recently-played sync plus Free-Play Quick Compare matchups for any tier.",
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     RoadmapPreviewRow(
                         icon = Icons.Outlined.CompareArrows,
-                        title = "Blended Pairwise Matchups (5–8 Bursts)",
-                        subtitle = "Pairs close in-session tracks (±150 Elo), nearby library anchors, and progressive widening fallback.",
+                        title = "Blended Pairwise Matchups (5–8 Bursts + Ties)",
+                        subtitle = "Pairs close in-session tracks (±150 Elo), nearby library anchors, Too Close to Call (0.5 tie), and Undo.",
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     RoadmapPreviewRow(
                         icon = Icons.Outlined.AutoGraph,
-                        title = "Dynamic Chess K-Factors",
-                        subtitle = "K = 40 (<10 matches), K = 24 (10–25), K = 16 (>25) — taste stays decoupled from playback momentum.",
+                        title = "Dynamic Chess K-Factors & Rating Deviation",
+                        subtitle = "K = 40 (<10 matches), K = 24 (10–25), K = 16 (>25) with RD convergence — taste stays decoupled from momentum.",
                     )
                 }
             }
@@ -126,7 +126,7 @@ fun SessionsScreen(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     ReadinessRow(
-                        label = "Room SQLite schema (TrackElo, PlayEvent, RankingSession, ComparisonLog)",
+                        label = "Room SQLite schema v2 (TrackElo + RD, PlayEvent, RankingSession, ComparisonLog, PlaylistSnapshot)",
                         ready = true,
                     )
                     Spacer(modifier = Modifier.height(8.dp))

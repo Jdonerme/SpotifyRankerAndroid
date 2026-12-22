@@ -1,0 +1,276 @@
+package com.example.data.mock
+
+import com.example.data.api.NormalizedTrack
+import com.example.data.store.ModifierPlaylistConfig
+import com.example.data.store.PlaylistConfig
+import com.example.domain.PlaylistRole
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+data class MockPlaylistData(
+    val displayName: String,
+    val tracks: List<NormalizedTrack>,
+)
+
+/**
+ * Deterministic Offline / Mock Dev Mode dataset (Phase 1A) so all Phase 0 Auditor flows,
+ * one-click fixes, Same-Recording Version Duplicates, and Phase 1 Elo Seeding + Rankings
+ * can be exercised end-to-end with ZERO Spotify API calls while quota-blocked.
+ */
+class OfflineMockDataProvider {
+    private val mutex = Mutex()
+
+    private var tier1: MutableList<NormalizedTrack> = mutableListOf()
+    private var tier2: MutableList<NormalizedTrack> = mutableListOf()
+    private var tier3: MutableList<NormalizedTrack> = mutableListOf()
+    private var tier4: MutableList<NormalizedTrack> = mutableListOf()
+    private var cumulative12: MutableList<NormalizedTrack> = mutableListOf()
+    private var cumulative13: MutableList<NormalizedTrack> = mutableListOf()
+    private var likedSongs: MutableList<NormalizedTrack> = mutableListOf()
+
+    private var modPromote: List<NormalizedTrack> = emptyList()
+    private var modRankTodo: List<NormalizedTrack> = emptyList()
+    private var modHistoric: List<NormalizedTrack> = emptyList()
+    private var modListenMore: List<NormalizedTrack> = emptyList()
+    private var modDemote: List<NormalizedTrack> = emptyList()
+
+    init {
+        resetSync()
+    }
+
+    suspend fun reset() = mutex.withLock {
+        resetSync()
+    }
+
+    suspend fun getAuditPlaylist(role: PlaylistRole): MockPlaylistData = mutex.withLock {
+        when (role) {
+            PlaylistRole.TIER_1 -> MockPlaylistData("All-Time Favorites", tier1.toList())
+            PlaylistRole.TIER_2 -> MockPlaylistData("Heavy Rotation", tier2.toList())
+            PlaylistRole.TIER_3 -> MockPlaylistData("Solid Cuts", tier3.toList())
+            PlaylistRole.TIER_4 -> MockPlaylistData("Deep Bench", tier4.toList())
+            PlaylistRole.CUMULATIVE_12 -> MockPlaylistData("Top Mix 1-2", cumulative12.toList())
+            PlaylistRole.CUMULATIVE_13 -> MockPlaylistData("Master Mix 1-3", cumulative13.toList())
+            PlaylistRole.LIKED_SONGS -> MockPlaylistData("Liked Songs", likedSongs.toList())
+        }
+    }
+
+    suspend fun getPlaylistByConfiguredId(
+        playlistId: String,
+        playlistConfig: PlaylistConfig,
+        modifierConfig: ModifierPlaylistConfig,
+    ): MockPlaylistData? = mutex.withLock {
+        val cleanP = playlistConfig.sanitized()
+        val cleanM = modifierConfig.sanitized()
+        when (playlistId) {
+            cleanP.tier1Id -> MockPlaylistData("All-Time Favorites", tier1.toList())
+            cleanP.tier2Id -> MockPlaylistData("Heavy Rotation", tier2.toList())
+            cleanP.tier3Id -> MockPlaylistData("Solid Cuts", tier3.toList())
+            cleanP.tier4Id -> MockPlaylistData("Deep Bench", tier4.toList())
+            cleanP.cumulative12Id -> MockPlaylistData("Top Mix 1-2", cumulative12.toList())
+            cleanP.cumulative13Id -> MockPlaylistData("Master Mix 1-3", cumulative13.toList())
+            cleanM.promoteId -> MockPlaylistData("Promote?", modPromote)
+            cleanM.rankTodoId -> MockPlaylistData("rank todo", modRankTodo)
+            cleanM.historicFavoritesId -> MockPlaylistData("Historic Favorites", modHistoric)
+            cleanM.listenMoreId -> MockPlaylistData("Songs to Listen to More", modListenMore)
+            cleanM.demoteId -> MockPlaylistData("Demote?", modDemote)
+            else -> null
+        }
+    }
+
+    suspend fun addTrackToPlaylist(
+        playlistId: String,
+        track: NormalizedTrack,
+        config: PlaylistConfig,
+    ) = mutex.withLock {
+        val clean = config.sanitized()
+        val target = when (playlistId) {
+            clean.tier1Id -> tier1
+            clean.tier2Id -> tier2
+            clean.tier3Id -> tier3
+            clean.tier4Id -> tier4
+            clean.cumulative12Id -> cumulative12
+            clean.cumulative13Id -> cumulative13
+            else -> null
+        } ?: return@withLock
+        if (target.none { it.id == track.id }) {
+            target.add(track)
+        }
+    }
+
+    suspend fun addTrackToLikedSongs(track: NormalizedTrack) = mutex.withLock {
+        if (likedSongs.none { it.id == track.id }) {
+            likedSongs.add(track)
+        }
+    }
+
+    suspend fun removeTrackFromPlaylist(
+        playlistId: String,
+        track: NormalizedTrack,
+        config: PlaylistConfig,
+    ) = mutex.withLock {
+        val clean = config.sanitized()
+        val target = when (playlistId) {
+            clean.tier1Id -> tier1
+            clean.tier2Id -> tier2
+            clean.tier3Id -> tier3
+            clean.tier4Id -> tier4
+            clean.cumulative12Id -> cumulative12
+            clean.cumulative13Id -> cumulative13
+            else -> null
+        } ?: return@withLock
+        target.removeAll { it.id == track.id || it.uri == track.uri }
+    }
+
+    private fun resetSync() {
+        // Tier 1 (10 ordered tracks -> linear 1800 down to 1600)
+        val t1Midnight = mockTrack("m_t1_01", "Midnight Skyline", "Solaris Drive", "Nocturne", 224_000, "USMOCK000001")
+        val t1Velvet = mockTrack("m_t1_02", "Velvet Static", "Glass Harbor", "Afterglow", 205_000, "USMOCK000002")
+        val t1Obsidian = mockTrack("m_t1_03", "Obsidian Echo", "Kestrel & Co.", "Mono Bloom", 248_000, "USMOCK000003")
+        val t1PaperPlanes = mockTrack("m_t1_04", "Paper Satellites", "Maren Vale", "Low Orbit", 198_000, "USMOCK000004")
+        val t1Emerald = mockTrack("m_t1_05", "Emerald Pulse", "Tidal Circuit", "Subterranean", 231_000, "USMOCK000005")
+        val t1Golden = mockTrack("m_t1_06", "Golden Hour Transit", "The Harborlines", "Commuter Tape", 214_000, "USMOCK000006")
+        val t1Drift = mockTrack("m_t1_07", "Driftwood Radio", "Sable & Pine", "Coastal FM", 262_000, "USMOCK000007")
+        val t1Cobalt = mockTrack("m_t1_08", "Cobalt Rain", "Nora Solis", "Blue Hour", 191_000, "USMOCK000008")
+        val t1Starlight = mockTrack("m_t1_09", "Starlight Overpass", "Vespera", "Highway 9", 239_000, "USMOCK000009")
+        val t1Cinder = mockTrack("m_t1_10", "Cinder & Chrome", "Parallel Youth", "Night Shift", 217_000, "USMOCK000010")
+
+        tier1 = mutableListOf(
+            t1Midnight, t1Velvet, t1Obsidian, t1PaperPlanes, t1Emerald,
+            t1Golden, t1Drift, t1Cobalt, t1Starlight, t1Cinder,
+        )
+
+        // Tier 2 (10 tracks -> base 1400; includes 1 intentional exact cross-tier duplicate: t1Cinder)
+        val t2Neon = mockTrack("m_t2_01", "Neon Shoreline", "Tidal Circuit", "Waveforms", 208_000, "USMOCK000021")
+        val t2Sunburst = mockTrack("m_t2_02", "Sunburst (2021 Remaster)", "The Echoes", "Sunburst Deluxe", 201_500, "USMOCK000022")
+        val t2Glass = mockTrack("m_t2_03", "Glass Elevator", "Maren Vale", "Atrium", 195_000, "USMOCK000023")
+        val t2Signal = mockTrack("m_t2_04", "Signal Tower", "Kestrel & Co.", "Relay", 244_000, "USMOCK000024")
+        val t2Amber = mockTrack("m_t2_05", "Amber Streetlights", "Vespera", "Late Return", 229_000, "USMOCK000025")
+        val t2Monochrome = mockTrack("m_t2_06", "Monochrome Drift", "Nora Solis", "Still Frames", 188_000, "USMOCK000026")
+        val t2Breeze = mockTrack("m_t2_07", "Saltwater Breeze", "Sable & Pine", "Low Tide", 216_000, "USMOCK000027")
+        val t2Subway = mockTrack("m_t2_08", "Subway Sonata", "The Harborlines", "Line 4", 233_000, "USMOCK000028")
+        val t2Quartz = mockTrack("m_t2_09", "Quartz Horizon", "Solaris Drive", "Refraction", 209_000, "USMOCK000029")
+
+        tier2 = mutableListOf(
+            t2Neon, t2Sunburst, t2Glass, t2Signal, t2Amber,
+            t2Monochrome, t2Breeze, t2Subway, t2Quartz,
+            t1Cinder, // Intentional exact cross-tier duplicate (in Tier 1 & Tier 2)
+        )
+
+        // Tier 3 (9 tracks -> base 1200; includes ISRC version dup, Local file version dup, and Live non-dup)
+        val t3MidnightSingle = mockTrack(
+            id = "m_t3_isrc_dup",
+            name = "Midnight Skyline - Single Version",
+            artists = "Solaris Drive",
+            albumName = "Midnight Skyline (Single)",
+            durationMs = 224_400,
+            isrc = "USMOCK000001", // Pass 1 ISRC match with t1Midnight!
+        )
+        val t3SunburstLocal = NormalizedTrack(
+            id = "spotify:local:Echoes::Sunburst:200",
+            isLocal = true,
+            isrc = null,
+            durationMs = 200_000, // Within 4s of t2Sunburst -> Pass 2 Local Match!
+            name = "Sunburst",
+            artists = "Echoes",
+            albumName = "",
+            uri = "spotify:local:Echoes::Sunburst:200",
+        )
+        val t3VelvetLive = mockTrack(
+            id = "m_t3_live_ok",
+            name = "Velvet Static - Live",
+            artists = "Glass Harbor",
+            albumName = "Live at Red Rocks",
+            durationMs = 206_000,
+            isrc = null, // Distinct live recording -> must NOT be flagged as duplicate of t1Velvet!
+        )
+        val t3Fading = mockTrack("m_t3_04", "Fading Polaroid", "Parallel Youth", "B-Sides", 197_000, "USMOCK000034")
+        val t3Lantern = mockTrack("m_t3_05", "Lantern Glow", "Sable & Pine", "Autumn Set", 221_000, "USMOCK000035")
+        val t3Copper = mockTrack("m_t3_06", "Copper Wires", "Kestrel & Co.", "Workshop", 212_000, "USMOCK000036")
+        val t3Cloud = mockTrack("m_t3_07", "Cloudburst", "Nora Solis", "Monsoon", 184_000, "USMOCK000037")
+        val t3Harbor = mockTrack("m_t3_08", "Harbor Bells", "The Harborlines", "Dock 7", 253_000, "USMOCK000038")
+        val t3Prism = mockTrack("m_t3_09", "Prism Alley", "Vespera", "Side Streets", 203_000, "USMOCK000039")
+
+        tier3 = mutableListOf(
+            t3MidnightSingle, t3SunburstLocal, t3VelvetLive,
+            t3Fading, t3Lantern, t3Copper, t3Cloud, t3Harbor, t3Prism,
+        )
+
+        // Tier 4 (optional -> base 1000)
+        tier4 = mutableListOf(
+            mockTrack("m_t4_01", "Distant Freight", "Parallel Youth", "Outtakes", 230_000, "USMOCK000041"),
+            mockTrack("m_t4_02", "Rain on Vinyl", "Glass Harbor", "Lo-Fi Tapes", 178_000, "USMOCK000042"),
+            mockTrack("m_t4_03", "Quiet Terminal", "Solaris Drive", "Layover", 242_000, "USMOCK000043"),
+            mockTrack("m_t4_04", "Tarmac Mirage", "Tidal Circuit", "Desert Run", 211_000, "USMOCK000044"),
+            mockTrack("m_t4_05", "Silver Compass", "Maren Vale", "Northbound", 199_000, "USMOCK000045"),
+            mockTrack("m_t4_06", "Last Ferry Home", "The Harborlines", "Midnight Pier", 246_000, "USMOCK000046"),
+        )
+
+        // Extra orphan tracks sitting in Cumulative playlists (not in source tiers)
+        val extraTrack1 = mockTrack("m_extra_01", "Ghost Frequency", "Static Loom", "Lost Tape", 215_000, "USMOCK000091")
+        val extraTrack2 = mockTrack("m_extra_02", "Chrome Mirage", "Night Ferry", "Overdrive", 193_000, "USMOCK000092")
+        val extraTrack3 = mockTrack("m_extra_03", "Old Cassette", "Analog Drift", "1998", 227_000, "USMOCK000093")
+
+        // Cumulative 1-2: missing t1Starlight & t2Quartz; has extraTrack1 & extraTrack2
+        cumulative12 = (tier1 + tier2)
+            .distinctBy { it.id }
+            .filterNot { it.id == t1Starlight.id || it.id == t2Quartz.id }
+            .toMutableList()
+            .apply {
+                add(extraTrack1)
+                add(extraTrack2)
+            }
+
+        // Cumulative 1-3: missing t2Quartz & t3Prism; has extraTrack3
+        cumulative13 = (tier1 + tier2 + tier3)
+            .distinctBy { it.id }
+            .filterNot { it.id == t2Quartz.id || it.id == t3Prism.id }
+            .toMutableList()
+            .apply {
+                add(extraTrack3)
+            }
+
+        // Liked Songs: missing t2Subway and t3SunburstLocal (tests disabled Add for local file!)
+        likedSongs = (tier1 + tier2 + tier3 + tier4)
+            .distinctBy { it.id }
+            .filterNot { it.id == t2Subway.id || it.id == t3SunburstLocal.id }
+            .toMutableList()
+
+        // Un-tiered modifier track (tests skipped un-tiered counter in SeedSummary)
+        val unTieredTrack1 = mockTrack("m_untiered_01", "Unreleased Sketch", "Mystery Artist", "Demos", 180_000, "USMOCK000098")
+        val unTieredTrack2 = mockTrack("m_untiered_02", "Forgotten B-Side", "Mystery Artist", "Demos", 190_000, "USMOCK000099")
+
+        // 5 Modifier Playlists testing additive stacking & NOT-in-Tier-1 guards:
+        modPromote = listOf(t1Emerald, t2Neon, t2Amber, t3Fading, unTieredTrack1)
+        modRankTodo = listOf(
+            t1Velvet, // Ignored because it's in Tier 1!
+            t2Glass, t2Signal, t3Copper, unTieredTrack2,
+        )
+        modHistoric = listOf(
+            t1Midnight, // Ignored because it's in Tier 1!
+            t2Neon,     // Stacks additively with Promote? (+75 + +40 = +115!)
+            t3Lantern,
+        )
+        modListenMore = listOf(t1Drift, t2Breeze, t3Cloud)
+        modDemote = listOf(t1Cinder, t2Monochrome, t3Harbor)
+    }
+
+    private fun mockTrack(
+        id: String,
+        name: String,
+        artists: String,
+        albumName: String,
+        durationMs: Long,
+        isrc: String?,
+    ): NormalizedTrack = NormalizedTrack(
+        id = id,
+        isrc = isrc,
+        durationMs = durationMs,
+        isLocal = false,
+        name = name,
+        artists = artists,
+        albumName = albumName,
+        albumImageUrl = null,
+        spotifyUrl = "https://open.spotify.com/track/$id",
+        uri = "spotify:track:$id",
+    )
+}

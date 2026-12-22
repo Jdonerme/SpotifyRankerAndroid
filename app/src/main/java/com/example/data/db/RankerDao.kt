@@ -38,6 +38,28 @@ interface RankerDao {
     @Query("SELECT COUNT(*) FROM play_event WHERE trackId = :trackId AND playedAt >= :sinceMs")
     suspend fun countRecentPlays(trackId: String, sinceMs: Long): Int
 
+    // PlaylistSnapshot (snapshot_id caching — Phase 1A)
+    @Query("SELECT * FROM playlist_snapshot WHERE playlistId = :playlistId LIMIT 1")
+    suspend fun getSnapshot(playlistId: String): PlaylistSnapshotEntity?
+
+    @Query("SELECT * FROM playlist_snapshot ORDER BY cachedAt DESC")
+    suspend fun getAllSnapshotsOnce(): List<PlaylistSnapshotEntity>
+
+    @Query("SELECT * FROM playlist_snapshot ORDER BY cachedAt DESC")
+    fun observeAllSnapshots(): Flow<List<PlaylistSnapshotEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSnapshot(snapshot: PlaylistSnapshotEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSnapshots(snapshots: List<PlaylistSnapshotEntity>)
+
+    @Query("DELETE FROM playlist_snapshot WHERE playlistId = :playlistId")
+    suspend fun deleteSnapshot(playlistId: String)
+
+    @Query("DELETE FROM playlist_snapshot")
+    suspend fun clearSnapshots()
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTracks(tracks: List<TrackEloEntity>)
 
@@ -81,14 +103,17 @@ interface RankerDao {
         playEvents: List<PlayEventEntity>,
         sessions: List<RankingSessionEntity>,
         comparisonLogs: List<ComparisonLogEntity>,
+        playlistSnapshots: List<PlaylistSnapshotEntity> = emptyList(),
     ) {
         clearTracks()
         clearPlayEvents()
         clearSessions()
         clearComparisonLogs()
+        clearSnapshots()
         if (tracks.isNotEmpty()) upsertTracks(tracks)
         if (playEvents.isNotEmpty()) insertPlayEvents(playEvents)
         if (sessions.isNotEmpty()) insertSessions(sessions)
         if (comparisonLogs.isNotEmpty()) insertComparisonLogs(comparisonLogs)
+        if (playlistSnapshots.isNotEmpty()) upsertSnapshots(playlistSnapshots)
     }
 }

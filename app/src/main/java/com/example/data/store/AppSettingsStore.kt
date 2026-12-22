@@ -19,15 +19,24 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
 
 data class AppSettings(
     val clientId: String = "",
+    val appMode: String = APP_MODE_HIERARCHY,
     val playlistConfig: PlaylistConfig = PlaylistConfig(),
     val modifierConfig: ModifierPlaylistConfig = ModifierPlaylistConfig(),
     val phase3Config: Phase3TuningConfig = Phase3TuningConfig(),
     val cacheModeEnabled: Boolean = false,
-)
+    val mockDevModeEnabled: Boolean = false,
+    val freezeLocalDb: Boolean = false,
+) {
+    companion object {
+        const val APP_MODE_HIERARCHY = "HIERARCHY"
+        const val APP_MODE_SINGLE_PLAYLIST = "SINGLE_PLAYLIST"
+    }
+}
 
 class AppSettingsStore(private val context: Context) {
     private object Keys {
         val CLIENT_ID = stringPreferencesKey("spotify_client_id")
+        val APP_MODE = stringPreferencesKey("app_mode")
         val TIER_1_ID = stringPreferencesKey("playlist_tier_1")
         val TIER_2_ID = stringPreferencesKey("playlist_tier_2")
         val TIER_3_ID = stringPreferencesKey("playlist_tier_3")
@@ -42,6 +51,8 @@ class AppSettingsStore(private val context: Context) {
         val MOD_DEMOTE_ID = stringPreferencesKey("mod_demote")
 
         val CACHE_MODE_ENABLED = booleanPreferencesKey("developer_cache_mode")
+        val MOCK_DEV_MODE_ENABLED = booleanPreferencesKey("offline_mock_dev_mode")
+        val FREEZE_LOCAL_DB = booleanPreferencesKey("freeze_local_db")
 
         val P3_W1 = doublePreferencesKey("phase3_w1")
         val P3_W2 = doublePreferencesKey("phase3_w2")
@@ -49,11 +60,14 @@ class AppSettingsStore(private val context: Context) {
         val P3_T1_BOUNDARY = doublePreferencesKey("phase3_t1_boundary")
         val P3_T2_BOUNDARY = doublePreferencesKey("phase3_t2_boundary")
         val P3_T3_BOUNDARY = doublePreferencesKey("phase3_t3_boundary")
+        val P3_HYSTERESIS = doublePreferencesKey("phase3_hysteresis")
+        val P3_MIN_MATCHES = intPreferencesKey("phase3_min_matches")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
         AppSettings(
             clientId = sanitizeClientId(prefs[Keys.CLIENT_ID].orEmpty()),
+            appMode = prefs[Keys.APP_MODE] ?: AppSettings.APP_MODE_HIERARCHY,
             playlistConfig = PlaylistConfig(
                 tier1Id = prefs[Keys.TIER_1_ID] ?: PlaylistConfig.DEFAULT_TIER_1_ID,
                 tier2Id = prefs[Keys.TIER_2_ID] ?: PlaylistConfig.DEFAULT_TIER_2_ID,
@@ -78,8 +92,12 @@ class AppSettingsStore(private val context: Context) {
                 tier1Boundary = prefs[Keys.P3_T1_BOUNDARY] ?: 1600.0,
                 tier2Boundary = prefs[Keys.P3_T2_BOUNDARY] ?: 1400.0,
                 tier3Boundary = prefs[Keys.P3_T3_BOUNDARY] ?: 1200.0,
+                hysteresisBufferElo = prefs[Keys.P3_HYSTERESIS] ?: 30.0,
+                minMatchesForTierMove = prefs[Keys.P3_MIN_MATCHES] ?: 5,
             ),
             cacheModeEnabled = prefs[Keys.CACHE_MODE_ENABLED] ?: false,
+            mockDevModeEnabled = prefs[Keys.MOCK_DEV_MODE_ENABLED] ?: false,
+            freezeLocalDb = prefs[Keys.FREEZE_LOCAL_DB] ?: false,
         )
     }
 
@@ -87,6 +105,10 @@ class AppSettingsStore(private val context: Context) {
 
     suspend fun updateClientId(clientId: String) {
         context.settingsDataStore.edit { it[Keys.CLIENT_ID] = sanitizeClientId(clientId) }
+    }
+
+    suspend fun updateAppMode(appMode: String) {
+        context.settingsDataStore.edit { it[Keys.APP_MODE] = appMode }
     }
 
     suspend fun updatePlaylistConfig(config: PlaylistConfig) {
@@ -120,10 +142,20 @@ class AppSettingsStore(private val context: Context) {
             it[Keys.P3_T1_BOUNDARY] = config.tier1Boundary
             it[Keys.P3_T2_BOUNDARY] = config.tier2Boundary
             it[Keys.P3_T3_BOUNDARY] = config.tier3Boundary
+            it[Keys.P3_HYSTERESIS] = config.hysteresisBufferElo
+            it[Keys.P3_MIN_MATCHES] = config.minMatchesForTierMove
         }
     }
 
     suspend fun setCacheModeEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.CACHE_MODE_ENABLED] = enabled }
+    }
+
+    suspend fun setMockDevModeEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.MOCK_DEV_MODE_ENABLED] = enabled }
+    }
+
+    suspend fun setFreezeLocalDb(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.FREEZE_LOCAL_DB] = enabled }
     }
 }

@@ -22,13 +22,19 @@ data class TrackEloEntity(
     val currentTier: Int,
     val tier1Position: Int? = null,
     val elo: Double,
+    val ratingDeviation: Double = DEFAULT_RATING_DEVIATION,
     val baseElo: Double,
     val modifierDelta: Double = 0.0,
     val matchCount: Int = 0,
     val playCount: Int = 0,
     val lastPlayedAt: Long? = null,
     val updatedAt: Long,
-)
+) {
+    companion object {
+        const val DEFAULT_RATING_DEVIATION = 200.0
+        const val MIN_RATING_DEVIATION = 45.0
+    }
+}
 
 @JsonClass(generateAdapter = true)
 @Entity(
@@ -88,8 +94,20 @@ data class ComparisonLogEntity(
     val sessionId: String? = null,
     val winnerTrackId: String,
     val loserTrackId: String,
+    val isTie: Boolean = false,
     val winnerEloDelta: Double,
     val loserEloDelta: Double,
     val kFactor: Double,
     val createdAt: Long,
+)
+
+@JsonClass(generateAdapter = true)
+@Entity(tableName = "playlist_snapshot")
+data class PlaylistSnapshotEntity(
+    @PrimaryKey val playlistId: String,
+    val snapshotId: String,
+    val playlistName: String? = null,
+    val trackCount: Int,
+    val cachedJson: String,
+    val cachedAt: Long,
 )

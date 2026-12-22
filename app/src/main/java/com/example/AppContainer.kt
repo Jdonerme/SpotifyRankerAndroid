@@ -4,9 +4,11 @@ import android.content.Context
 import com.example.data.api.SpotifyApiClient
 import com.example.data.auth.SpotifyAuthManager
 import com.example.data.db.SpotifyRankerDatabase
+import com.example.data.mock.OfflineMockDataProvider
 import com.example.data.store.AppSettingsStore
 import com.example.data.store.AuditResultStore
 import com.example.data.store.PlaylistCacheStore
+import com.example.data.store.PlaylistSnapshotCache
 import com.example.domain.EloSeedingEngine
 import com.example.domain.PlaylistAuditor
 import com.example.domain.RankerBackupManager
@@ -46,6 +48,13 @@ class AppContainer(context: Context) {
         moshi = moshi,
     )
 
+    val snapshotCache: PlaylistSnapshotCache = PlaylistSnapshotCache(
+        rankerDao = rankerDao,
+        moshi = moshi,
+    )
+
+    val mockDataProvider: OfflineMockDataProvider = OfflineMockDataProvider()
+
     val auditResultStore: AuditResultStore = AuditResultStore(
         snapshotFile = File(appContext.filesDir, "audit_snapshot.json"),
         moshi = moshi,
@@ -59,11 +68,15 @@ class AppContainer(context: Context) {
     val playlistAuditor: PlaylistAuditor = PlaylistAuditor(
         apiClient = apiClient,
         cacheStore = cacheStore,
+        snapshotCache = snapshotCache,
+        mockDataProvider = mockDataProvider,
     )
 
     val eloSeedingEngine: EloSeedingEngine = EloSeedingEngine(
         apiClient = apiClient,
         cacheStore = cacheStore,
+        snapshotCache = snapshotCache,
+        mockDataProvider = mockDataProvider,
         rankerDao = rankerDao,
     )
 

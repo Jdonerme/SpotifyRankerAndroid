@@ -12,6 +12,7 @@ import com.example.data.store.AppSettings
 import com.example.data.store.CacheSummary
 import com.example.data.store.ModifierPlaylistConfig
 import com.example.data.store.PlaylistConfig
+import com.example.data.store.SnapshotCacheSummary
 import com.example.domain.BackupPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -24,6 +25,7 @@ data class SettingsUiState(
     val authState: SpotifyAuthState = SpotifyAuthState(),
     val settings: AppSettings = AppSettings(),
     val cacheSummary: CacheSummary = CacheSummary(),
+    val snapshotSummary: SnapshotCacheSummary = SnapshotCacheSummary(),
     val trackCount: Int = 0,
     val isBusy: Boolean = false,
     val pendingImportPreview: BackupPreview? = null,
@@ -43,6 +45,7 @@ class SettingsViewModel(
         val auth: SpotifyAuthState,
         val settings: AppSettings,
         val cache: CacheSummary,
+        val snapshots: SnapshotCacheSummary,
         val tracks: Int,
     )
 
@@ -50,9 +53,10 @@ class SettingsViewModel(
         container.authManager.authState,
         container.settingsStore.settingsFlow,
         container.cacheStore.summary,
+        container.snapshotCache.summaryFlow,
         container.rankerDao.observeTrackCount(),
-    ) { auth, settings, cache, tracks ->
-        CoreSettings(auth, settings, cache, tracks)
+    ) { auth, settings, cache, snapshots, tracks ->
+        CoreSettings(auth, settings, cache, snapshots, tracks)
     }
 
     val uiState: StateFlow<SettingsUiState> = combine(
@@ -65,6 +69,7 @@ class SettingsViewModel(
             authState = core.auth,
             settings = core.settings,
             cacheSummary = core.cache,
+            snapshotSummary = core.snapshots,
             trackCount = core.tracks,
             isBusy = busy,
             pendingImportPreview = preview,
@@ -127,6 +132,35 @@ class SettingsViewModel(
         }
     }
 
+    fun setMockDevModeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsStore.setMockDevModeEnabled(enabled)
+            statusFeedback.value = if (enabled) {
+                "Offline Mock Dev Mode ON — Audits, fixes, and Elo seeding now use local mock data (0 API calls)." to false
+            } else {
+                "Offline Mock Dev Mode OFF — Switched back to live Spotify API." to false
+            }
+        }
+    }
+
+    fun setFreezeLocalDb(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsStore.setFreezeLocalDb(enabled)
+            statusFeedback.value = if (enabled) {
+                "Local Room DB frozen — re-seeding is locked." to false
+            } else {
+                "Local Room DB unlocked — re-seeding enabled." to false
+            }
+        }
+    }
+
+    fun resetMockDataset() {
+        viewModelScope.launch {
+            container.mockDataProvider.reset()
+            statusFeedback.value = "Mock playlists reset with intentional audit discrepancies & modifiers." to false
+        }
+    }
+
     fun setCacheModeEnabled(enabled: Boolean) {
         viewModelScope.launch {
             container.settingsStore.setCacheModeEnabled(enabled)
@@ -140,6 +174,13 @@ class SettingsViewModel(
         }
     }
 
+    fun clearSnapshotCache() {
+        viewModelScope.launch {
+            container.snapshotCache.clearAll()
+            statusFeedback.value = "Cleared Room playlist snapshot_id cache." to false
+        }
+    }
+
     fun exportDatabaseToUri(contentResolver: ContentResolver, uri: Uri) {
         if (isBusy.value) return
         viewModelScope.launch {
@@ -148,7 +189,7 @@ class SettingsViewModel(
                 val payload = container.backupManager.exportToUri(contentResolver, uri)
                 statusFeedback.value =
                     "Exported ${payload.tracks.size} tracks, ${payload.playEvents.size} play events, " +
-                        "${payload.rankingSessions.size} sessions to JSON." to false
+                        "${payload.rankingSessions.size} sessions, ${payload.playlistSnapshots.size} snapshots to JSON." to false
             } catch (err: Exception) {
                 statusFeedback.value = (err.message ?: "JSON export failed.") to true
             } finally {

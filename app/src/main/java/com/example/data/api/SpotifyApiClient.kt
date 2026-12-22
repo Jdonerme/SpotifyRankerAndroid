@@ -79,33 +79,51 @@ class SpotifyApiClient(
         }.getOrNull()
     }
 
+    data class PlaylistMeta(
+        val name: String?,
+        val snapshotId: String?,
+    )
+
+    /**
+     * Lightweight single-call metadata fetch (`fields=name,snapshot_id`) used by Phase 1A
+     * snapshot_id caching to skip item pagination when a playlist hasn't changed.
+     * Re-throws rate-limit / quota / auth errors so auditing halts cleanly.
+     */
+    suspend fun fetchPlaylistMeta(
+        accessToken: String,
+        playlistId: String,
+        onRateLimitWait: RateLimitWaitListener? = null,
+    ): PlaylistMeta {
+        return try {
+            val encodedId = encodePathSegment(playlistId)
+            val meta = fetchJson(
+                url = "$SPOTIFY_API_BASE/playlists/$encodedId?fields=name,snapshot_id",
+                accessToken = accessToken,
+                onRateLimitWait = onRateLimitWait,
+                parse = { playlistMetaAdapter.fromJson(it) },
+            )
+            PlaylistMeta(
+                name = meta.name?.trim()?.takeIf { it.isNotEmpty() },
+                snapshotId = meta.snapshotId?.trim()?.takeIf { it.isNotEmpty() },
+            )
+        } catch (err: SpotifyRateLimitException) {
+            throw err
+        } catch (err: SpotifyApiException) {
+            if (err.status == 401 || err.status == 403) throw err
+            PlaylistMeta(name = null, snapshotId = null)
+        } catch (_: Exception) {
+            PlaylistMeta(name = null, snapshotId = null)
+        }
+    }
+
     /**
      * Fetches the display name of a Spotify playlist, returning null if unavailable.
-     * Re-throws rate-limit / quota / auth errors so auditing halts cleanly.
      */
     suspend fun fetchPlaylistName(
         accessToken: String,
         playlistId: String,
         onRateLimitWait: RateLimitWaitListener? = null,
-    ): String? {
-        return try {
-            val encodedId = encodePathSegment(playlistId)
-            val meta = fetchJson(
-                url = "$SPOTIFY_API_BASE/playlists/$encodedId?fields=name",
-                accessToken = accessToken,
-                onRateLimitWait = onRateLimitWait,
-                parse = { playlistMetaAdapter.fromJson(it) },
-            )
-            meta.name?.trim()?.takeIf { it.isNotEmpty() }
-        } catch (err: SpotifyRateLimitException) {
-            throw err
-        } catch (err: SpotifyApiException) {
-            if (err.status == 401 || err.status == 403) throw err
-            null
-        } catch (_: Exception) {
-            null
-        }
-    }
+    ): String? = fetchPlaylistMeta(accessToken, playlistId, onRateLimitWait).name
 
     /**
      * Fetches every track in a Spotify playlist using the 2026 `/items` endpoint

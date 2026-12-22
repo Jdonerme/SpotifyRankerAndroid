@@ -63,6 +63,8 @@ data class Phase3TuningConfig(
     val tier1Boundary: Double = 1600.0,
     val tier2Boundary: Double = 1400.0,
     val tier3Boundary: Double = 1200.0,
+    val hysteresisBufferElo: Double = 30.0,
+    val minMatchesForTierMove: Int = 5,
 )
 
 private val SPOTIFY_PLAYLIST_URL_REGEX =

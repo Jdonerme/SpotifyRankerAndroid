@@ -99,6 +99,7 @@ data class SpotifyErrorBodyDto(
 @JsonClass(generateAdapter = true)
 data class SpotifyPlaylistMetaDto(
     val name: String? = null,
+    @Json(name = "snapshot_id") val snapshotId: String? = null,
 )
 
 @JsonClass(generateAdapter = true)

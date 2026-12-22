@@ -141,4 +141,57 @@ class SpotifyRankerDomainTest {
             PlaylistAuditor.formatRoleLabel(PlaylistRole.TIER_2, "  "),
         )
     }
+
+    @Test
+    fun `offline mock provider supplies realistic audit discrepancies, version duplicates, and resets cleanly`() =
+        kotlinx.coroutines.runBlocking {
+            val provider = com.example.data.mock.OfflineMockDataProvider()
+            val config = com.example.data.store.PlaylistConfig()
+            val modifiers = com.example.data.store.ModifierPlaylistConfig()
+
+            val t1 = provider.getAuditPlaylist(PlaylistRole.TIER_1).tracks
+            val t2 = provider.getAuditPlaylist(PlaylistRole.TIER_2).tracks
+            val t3 = provider.getAuditPlaylist(PlaylistRole.TIER_3).tracks
+            val t4 = provider.getAuditPlaylist(PlaylistRole.TIER_4).tracks
+            val cum12 = provider.getAuditPlaylist(PlaylistRole.CUMULATIVE_12).tracks
+            val liked = provider.getAuditPlaylist(PlaylistRole.LIKED_SONGS).tracks
+
+            assertEquals(10, t1.size)
+            assertEquals(10, t2.size)
+            assertEquals(9, t3.size)
+            assertEquals(6, t4.size)
+
+            // Intentional exact cross-tier duplicate (m_t1_10 in both Tier 1 and Tier 2)
+            assertTrue(t1.any { it.id == "m_t1_10" } && t2.any { it.id == "m_t1_10" })
+
+            // Cumulative 1-2 has extra orphan track m_extra_01 and can be mutated + reset
+            assertTrue(cum12.any { it.id == "m_extra_01" })
+            val extraTrack = cum12.first { it.id == "m_extra_01" }
+            provider.removeTrackFromPlaylist(config.cumulative12Id, extraTrack, config)
+            assertFalse(provider.getAuditPlaylist(PlaylistRole.CUMULATIVE_12).tracks.any { it.id == "m_extra_01" })
+
+            provider.reset()
+            assertTrue(provider.getAuditPlaylist(PlaylistRole.CUMULATIVE_12).tracks.any { it.id == "m_extra_01" })
+
+            // VersionDuplicateDetector finds both Pass 1 (ISRC) and Pass 2 (Local) in mock tiers, skipping Live
+            val tierEntries = listOf(
+                TierOption("tier1", "Tier 1", config.tier1Id) to t1,
+                TierOption("tier2", "Tier 2", config.tier2Id) to t2,
+                TierOption("tier3", "Tier 3", config.tier3Id) to t3,
+            ).flatMap { (tier, tracks) ->
+                tracks.map { VersionDuplicateDetector.TierTrackEntry(tier, it) }
+            }
+            val versionGroups = VersionDuplicateDetector.detect(tierEntries)
+            assertEquals(2, versionGroups.size)
+            assertTrue(versionGroups.any { it.reason == VersionMatchReason.ISRC })
+            assertTrue(versionGroups.any { it.reason == VersionMatchReason.LOCAL_MATCH })
+
+            // Liked songs is intentionally missing a local track and a regular track
+            assertFalse(liked.any { it.id == "m_t2_08" })
+            assertFalse(liked.any { it.isLocal })
+
+            // Modifiers resolve via configured IDs
+            val promote = provider.getPlaylistByConfiguredId(modifiers.promoteId, config, modifiers)
+            assertTrue((promote?.tracks?.size ?: 0) >= 4)
+        }
 }

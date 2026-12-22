@@ -147,7 +147,11 @@ fun SettingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Recomputes baseline Elo ratings from Tiers 1–4 and the 5 modifier playlists, and resets match counts to 0.",
+                        text = if (state.settings.mockDevModeEnabled) {
+                            "Recomputes baseline Elo ratings from Offline Mock Dev Mode playlists (0 API calls), resets RD to 200, and resets match counts to 0."
+                        } else {
+                            "Recomputes baseline Elo ratings from Tiers 1–4 and the 5 modifier playlists, resets RD to 200, and resets match counts to 0."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -207,6 +211,7 @@ fun SettingsScreen(
                             "Play Events: ${preview.playEventCount}\n" +
                             "Ranking Sessions: ${preview.sessionCount}\n" +
                             "Comparison Logs: ${preview.comparisonCount}\n" +
+                            "Playlist Snapshots: ${preview.snapshotCount}\n" +
                             "Exported: ${formatTimestamp(preview.exportedAtMs)}",
                         style = MonoTabularStyle.copy(
                             fontSize = MaterialTheme.typography.bodySmall.fontSize,
@@ -256,7 +261,7 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Spotify OAuth PKCE · Playlist IDs · JSON Backup · Developer Cache",
+                        text = "Offline Mock Dev Mode · Spotify OAuth · Playlist IDs · JSON Backup",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -301,6 +306,99 @@ fun SettingsScreen(
                         missingScopes = state.authState.missingScopes,
                         onReconnect = { viewModel.connectSpotify(context, clientIdInput) },
                     )
+                }
+            }
+
+            // 0. Phase 1A: Offline / Mock Dev Mode Card (Unblocks Quota Immediately)
+            item(key = "mock_dev_mode_card") {
+                val isMock = state.settings.mockDevModeEnabled
+                StudioCard(
+                    borderColor = if (isMock) studio.amber.copy(alpha = 0.55f) else studio.border,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Offline / Mock Dev Mode",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (isMock) studio.amber else MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Test Audits, one-click fixes, Elo Seeding, Rankings, and JSON Backups with deterministic fake playlists and 0 Spotify API calls.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = isMock,
+                            onCheckedChange = { viewModel.setMockDevModeEnabled(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                checkedTrackColor = studio.amber,
+                            ),
+                            modifier = Modifier.testTag("mock_dev_mode_switch"),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = studio.border)
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Freeze Local Room DB",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Prevent accidental re-seeds while inspecting rankings or testing backups.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = state.settings.freezeLocalDb,
+                            onCheckedChange = { viewModel.setFreezeLocalDb(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                checkedTrackColor = studio.amber,
+                            ),
+                            modifier = Modifier.testTag("freeze_db_switch"),
+                        )
+                    }
+
+                    if (isMock) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        OutlinedButton(
+                            onClick = { viewModel.resetMockDataset() },
+                            border = BorderStroke(1.dp, studio.amber.copy(alpha = 0.55f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.amber),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("reset_mock_data_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Reset Mock Playlists & Discrepancies", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
                 }
             }
 
@@ -462,7 +560,7 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "${state.trackCount} tracks stored in local Room database · schemaVersion 1",
+                        text = "${state.trackCount} tracks in Room DB · schemaVersion 2 · RD tracked",
                         style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -473,7 +571,7 @@ fun SettingsScreen(
                             preserveHistory = true
                             showSeedConfirm = true
                         },
-                        enabled = !state.isBusy,
+                        enabled = !state.isBusy && !state.settings.freezeLocalDb,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = studio.emeraldContainer,
                             contentColor = studio.emerald,
@@ -489,7 +587,14 @@ fun SettingsScreen(
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Seed / Reset Elo Database", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = when {
+                                state.settings.freezeLocalDb -> "Seeding Locked (DB Frozen)"
+                                state.settings.mockDevModeEnabled -> "Seed Mock Elo Database (0 API Calls)"
+                                else -> "Seed / Reset Elo Database"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
@@ -593,6 +698,51 @@ fun SettingsScreen(
                             border = BorderStroke(1.dp, studio.borderStrong),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             modifier = Modifier.testTag("clear_cache_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteSweep,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Clear", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    HorizontalDivider(color = studio.border)
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Text(
+                        text = "Room snapshot_id Cache (Always Active)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Live runs check fields=name,snapshot_id (1 API call) and skip item pagination completely whenever a playlist hasn't changed.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "${state.snapshotSummary.snapshotCount} snapshots · ${state.snapshotSummary.totalTracks} tracks · Updated ${formatTimestamp(state.snapshotSummary.lastCachedAt)}",
+                            style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = { viewModel.clearSnapshotCache() },
+                            enabled = state.snapshotSummary.snapshotCount > 0,
+                            border = BorderStroke(1.dp, studio.borderStrong),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("clear_snapshots_button"),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.DeleteSweep,

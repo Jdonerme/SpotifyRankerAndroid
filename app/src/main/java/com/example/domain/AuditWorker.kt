@@ -24,7 +24,7 @@ class AuditWorker(
         val container = (applicationContext as SpotifyRankerApp).container
         val settings = container.settingsStore.current()
 
-        val accessToken = if (container.authManager.authState.value.isConnected) {
+        val accessToken = if (!settings.mockDevModeEnabled && container.authManager.authState.value.isConnected) {
             runCatching { container.authManager.getValidAccessToken(settings.clientId) }.getOrNull()
         } else {
             null
@@ -34,6 +34,7 @@ class AuditWorker(
             accessToken = accessToken,
             config = settings.playlistConfig,
             cacheModeEnabled = settings.cacheModeEnabled,
+            mockDevModeEnabled = settings.mockDevModeEnabled,
             onProgress = { progress ->
                 setProgress(
                     workDataOf(
@@ -71,10 +72,10 @@ class AuditWorker(
         const val KEY_RATE_NOTE = "progress_rate_note"
         const val KEY_ERROR = "error_message"
 
-        fun enqueue(context: Context, cacheModeEnabled: Boolean) {
+        fun enqueue(context: Context, allowOffline: Boolean) {
             val requestBuilder = OneTimeWorkRequestBuilder<AuditWorker>()
-            // Only require live network when Developer Cache Mode is OFF so fully cached audits run offline
-            if (!cacheModeEnabled) {
+            // Only require live network when both Developer Cache Mode and Offline Mock Dev Mode are OFF
+            if (!allowOffline) {
                 requestBuilder.setConstraints(
                     Constraints.Builder()
                         .setRequiredNetworkType(NetworkType.CONNECTED)

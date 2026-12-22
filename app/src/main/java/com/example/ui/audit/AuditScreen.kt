@@ -531,10 +531,13 @@ private fun AuditControlCard(
     onNavigateToSettings: () -> Unit,
 ) {
     val studio = LocalStudioColors.current
+    val isMockMode = state.settings.mockDevModeEnabled
     val canRunFromCache = state.settings.cacheModeEnabled && state.cacheSummary.playlistCount > 0
-    val canRun = state.authState.isConnected || canRunFromCache
+    val canRun = isMockMode || state.authState.isConnected || canRunFromCache
 
-    StudioCard {
+    StudioCard(
+        borderColor = if (isMockMode) studio.amber.copy(alpha = 0.45f) else studio.border,
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -542,30 +545,40 @@ private fun AuditControlCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (state.authState.isConnected) {
-                        "Connected${state.authState.userDisplayName?.let { " · $it" }.orEmpty()}"
-                    } else {
-                        "Spotify Not Connected"
+                    text = when {
+                        isMockMode -> "Offline Mock Dev Mode"
+                        state.authState.isConnected ->
+                            "Connected${state.authState.userDisplayName?.let { " · $it" }.orEmpty()}"
+                        else -> "Spotify Not Connected"
                     },
                     style = MaterialTheme.typography.titleSmall,
-                    color = if (state.authState.isConnected) studio.emerald else MaterialTheme.colorScheme.onSurface,
+                    color = when {
+                        isMockMode -> studio.amber
+                        state.authState.isConnected -> studio.emerald
+                        else -> MaterialTheme.colorScheme.onSurface
+                    },
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = if (state.settings.cacheModeEnabled) {
-                        "Developer Cache Mode ON · ${state.cacheSummary.playlistCount} cached"
-                    } else {
-                        "Live 2026 Spotify API · 150ms paced"
+                    text = when {
+                        isMockMode -> "Deterministic mock playlists · 0 Spotify API calls"
+                        state.settings.cacheModeEnabled ->
+                            "Developer Cache Mode ON · ${state.cacheSummary.playlistCount} cached"
+                        else -> "Live 2026 Spotify API · snapshot_id cached · 150ms paced"
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (state.settings.cacheModeEnabled) studio.sky else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = when {
+                        isMockMode -> studio.amber.copy(alpha = 0.9f)
+                        state.settings.cacheModeEnabled -> studio.sky
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                 )
             }
-            if (state.settings.cacheModeEnabled) {
+            if (isMockMode || state.settings.cacheModeEnabled) {
                 Icon(
                     imageVector = Icons.Outlined.Storage,
-                    contentDescription = "Cache mode active",
-                    tint = studio.sky,
+                    contentDescription = if (isMockMode) "Offline mock mode active" else "Cache mode active",
+                    tint = if (isMockMode) studio.amber else studio.sky,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -601,7 +614,10 @@ private fun AuditControlCard(
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Run Audit", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = if (isMockMode) "Run Mock Audit (0 API Calls)" else "Run Audit",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
                 }
             }
         } else {
@@ -808,9 +824,11 @@ private fun FindingsSummaryCard(
     onCopyMarkdown: () -> Unit,
 ) {
     val studio = LocalStudioColors.current
+    val isMockResult = result.manifest.any { it.statusNote == "mock" }
     val cacheNote = when {
+        isMockResult -> "Mock Dev Mode (0 API calls)"
         result.cachedPlaylistCount > 0 && result.livePlaylistCount == 0 ->
-            "From cache (0 API calls)"
+            "From cache / snapshot (0 item pages)"
         result.cachedPlaylistCount > 0 ->
             "${result.cachedPlaylistCount} cached, ${result.livePlaylistCount} live"
         else ->

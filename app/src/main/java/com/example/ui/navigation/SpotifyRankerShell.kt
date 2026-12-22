@@ -1,10 +1,15 @@
 package com.example.ui.navigation
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -17,6 +22,7 @@ import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Leaderboard
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -26,13 +32,16 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -51,6 +60,7 @@ import com.example.ui.sessions.SessionsScreen
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.settings.SettingsViewModel
 import com.example.ui.theme.LocalStudioColors
+import com.example.ui.theme.MonoTabularStyle
 
 enum class AppTab(
     val route: String,
@@ -182,39 +192,86 @@ fun SpotifyRankerShell(
                     }
                 }
 
-                Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                    NavHost(
-                        navController = navController,
-                        startDestination = AppTab.AUDIT.route,
-                    ) {
-                        composable(AppTab.AUDIT.route) {
-                            AuditScreen(
-                                viewModel = auditViewModel,
-                                onNavigateToSettings = { navigateToTab(AppTab.SETTINGS) },
-                                onReconnectSpotify = reconnectAction,
-                            )
+                Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    if (settings.mockDevModeEnabled || settings.freezeLocalDb) {
+                        val bannerTitle = when {
+                            settings.mockDevModeEnabled && settings.freezeLocalDb ->
+                                "OFFLINE MOCK DEV MODE · 0 API CALLS · DB FROZEN"
+                            settings.mockDevModeEnabled ->
+                                "OFFLINE MOCK DEV MODE · 0 API CALLS"
+                            else ->
+                                "LOCAL ROOM DB FROZEN · RE-SEEDING LOCKED"
                         }
-                        composable(AppTab.SESSIONS.route) {
-                            SessionsScreen(
-                                authState = authState,
-                                seededTrackCount = trackCount,
-                            )
+                        Surface(
+                            color = studio.amberContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable { navigateToTab(AppTab.SETTINGS) }
+                                .testTag("dev_mode_persistent_banner"),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = bannerTitle,
+                                        style = MonoTabularStyle.copy(
+                                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                        color = studio.amber,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = "Settings",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = studio.amber,
+                                    )
+                                }
+                                HorizontalDivider(color = studio.amber.copy(alpha = 0.4f))
+                            }
                         }
-                        composable(AppTab.RANKINGS.route) {
-                            RankingsScreen(
-                                viewModel = rankingsViewModel,
-                                onNavigateToAudit = { navigateToTab(AppTab.AUDIT) },
-                                onNavigateToSettings = { navigateToTab(AppTab.SETTINGS) },
-                            )
-                        }
-                        composable(AppTab.SETTINGS.route) {
-                            SettingsScreen(
-                                viewModel = settingsViewModel,
-                                onSeedDatabaseRequested = { wipeHistory ->
-                                    navigateToTab(AppTab.RANKINGS)
-                                    rankingsViewModel.seedEloDatabase(wipeHistory = wipeHistory)
-                                },
-                            )
+                    }
+
+                    Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                        NavHost(
+                            navController = navController,
+                            startDestination = AppTab.AUDIT.route,
+                        ) {
+                            composable(AppTab.AUDIT.route) {
+                                AuditScreen(
+                                    viewModel = auditViewModel,
+                                    onNavigateToSettings = { navigateToTab(AppTab.SETTINGS) },
+                                    onReconnectSpotify = reconnectAction,
+                                )
+                            }
+                            composable(AppTab.SESSIONS.route) {
+                                SessionsScreen(
+                                    authState = authState,
+                                    seededTrackCount = trackCount,
+                                )
+                            }
+                            composable(AppTab.RANKINGS.route) {
+                                RankingsScreen(
+                                    viewModel = rankingsViewModel,
+                                    onNavigateToAudit = { navigateToTab(AppTab.AUDIT) },
+                                    onNavigateToSettings = { navigateToTab(AppTab.SETTINGS) },
+                                )
+                            }
+                            composable(AppTab.SETTINGS.route) {
+                                SettingsScreen(
+                                    viewModel = settingsViewModel,
+                                    onSeedDatabaseRequested = { wipeHistory ->
+                                        navigateToTab(AppTab.RANKINGS)
+                                        rankingsViewModel.seedEloDatabase(wipeHistory = wipeHistory)
+                                    },
+                                )
+                            }
                         }
                     }
                 }

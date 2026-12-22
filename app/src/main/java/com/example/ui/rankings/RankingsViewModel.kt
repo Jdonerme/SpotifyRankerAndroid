@@ -166,7 +166,7 @@ class RankingsViewModel(
             lastSeedSummary.value = null
             try {
                 val settings = container.settingsStore.current()
-                val token = if (container.authManager.authState.value.isConnected) {
+                val token = if (!settings.mockDevModeEnabled && container.authManager.authState.value.isConnected) {
                     container.authManager.getValidAccessToken(settings.clientId)
                 } else {
                     null
@@ -176,6 +176,8 @@ class RankingsViewModel(
                     playlistConfig = settings.playlistConfig,
                     modifierConfig = settings.modifierConfig,
                     cacheModeEnabled = settings.cacheModeEnabled,
+                    mockDevModeEnabled = settings.mockDevModeEnabled,
+                    freezeLocalDb = settings.freezeLocalDb,
                     wipeHistory = wipeHistory,
                     onProgress = { progress ->
                         seedProgress.value = progress

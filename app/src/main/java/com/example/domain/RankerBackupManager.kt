@@ -4,9 +4,11 @@ import android.content.ContentResolver
 import android.net.Uri
 import com.example.data.db.ComparisonLogEntity
 import com.example.data.db.PlayEventEntity
+import com.example.data.db.PlaylistSnapshotEntity
 import com.example.data.db.RankerDao
 import com.example.data.db.RankingSessionEntity
 import com.example.data.db.TrackEloEntity
+import com.example.data.store.AppSettings
 import com.example.data.store.AppSettingsStore
 import com.example.data.store.ModifierPlaylistConfig
 import com.example.data.store.Phase3TuningConfig
@@ -21,6 +23,7 @@ import kotlinx.coroutines.withContext
 data class RankerBackupPayload(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val exportedAtMs: Long,
+    val appMode: String = AppSettings.APP_MODE_HIERARCHY,
     val playlistConfig: PlaylistConfig,
     val modifierConfig: ModifierPlaylistConfig,
     val phase3Config: Phase3TuningConfig = Phase3TuningConfig(),
@@ -28,6 +31,7 @@ data class RankerBackupPayload(
     val playEvents: List<PlayEventEntity>,
     val rankingSessions: List<RankingSessionEntity>,
     val comparisonLogs: List<ComparisonLogEntity>,
+    val playlistSnapshots: List<PlaylistSnapshotEntity> = emptyList(),
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 1
@@ -40,6 +44,7 @@ data class BackupPreview(
     val playEventCount: Int,
     val sessionCount: Int,
     val comparisonCount: Int,
+    val snapshotCount: Int,
     val exportedAtMs: Long,
 )
 
@@ -59,6 +64,7 @@ class RankerBackupManager(
             val payload = RankerBackupPayload(
                 schemaVersion = RankerBackupPayload.CURRENT_SCHEMA_VERSION,
                 exportedAtMs = System.currentTimeMillis(),
+                appMode = settings.appMode,
                 playlistConfig = settings.playlistConfig,
                 modifierConfig = settings.modifierConfig,
                 phase3Config = settings.phase3Config,
@@ -66,6 +72,7 @@ class RankerBackupManager(
                 playEvents = rankerDao.getAllPlayEventsOnce(),
                 rankingSessions = rankerDao.getAllSessionsOnce(),
                 comparisonLogs = rankerDao.getAllComparisonLogsOnce(),
+                playlistSnapshots = rankerDao.getAllSnapshotsOnce(),
             )
             val json = adapter.toJson(payload)
             val stream = contentResolver.openOutputStream(uri, "wt")
@@ -111,8 +118,13 @@ class RankerBackupManager(
                 require(track.trackId.isNotBlank() && track.uri.isNotBlank()) {
                     "Backup contains a track with an empty ID or URI."
                 }
-                require(track.elo.isFinite() && track.baseElo.isFinite() && track.modifierDelta.isFinite()) {
-                    "Backup contains non-finite Elo values."
+                require(
+                    track.elo.isFinite() &&
+                        track.ratingDeviation.isFinite() &&
+                        track.baseElo.isFinite() &&
+                        track.modifierDelta.isFinite(),
+                ) {
+                    "Backup contains non-finite Elo or RD values."
                 }
                 require(track.currentTier in 1..4) {
                     "Backup contains an invalid tier (${track.currentTier})."
@@ -125,6 +137,7 @@ class RankerBackupManager(
                 playEventCount = payload.playEvents.size,
                 sessionCount = payload.rankingSessions.size,
                 comparisonCount = payload.comparisonLogs.size,
+                snapshotCount = payload.playlistSnapshots.size,
                 exportedAtMs = payload.exportedAtMs,
             )
         }
@@ -136,7 +149,9 @@ class RankerBackupManager(
             playEvents = payload.playEvents,
             sessions = payload.rankingSessions,
             comparisonLogs = payload.comparisonLogs,
+            playlistSnapshots = payload.playlistSnapshots,
         )
+        settingsStore.updateAppMode(payload.appMode)
         settingsStore.updatePlaylistConfig(payload.playlistConfig)
         settingsStore.updateModifierConfig(payload.modifierConfig)
         settingsStore.updatePhase3Config(payload.phase3Config)
