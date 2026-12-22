@@ -1,8 +1,12 @@
 package com.example.ui.sessions
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,42 +14,104 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoGraph
-import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material.icons.outlined.Leaderboard
+import androidx.compose.material.icons.outlined.Reorder
+import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.data.auth.SpotifyAuthState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.db.RankingSessionEntity
+import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
+import com.example.ui.components.formatTimestamp
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SessionsScreen(
-    authState: SpotifyAuthState,
-    seededTrackCount: Int,
+    viewModel: SessionsViewModel,
+    onNavigateToRankings: () -> Unit,
+    onNavigateToSettings: () -> Unit,
+    onReconnectSpotify: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
     val studio = LocalStudioColors.current
+
+    // Switch cleanly into the Pairwise Arena or Ordered List Ranker when active
+    when (state.arena.mode) {
+        ActiveRankingMode.QUICK_COMPARE, ActiveRankingMode.SESSION_BURST -> {
+            PairwiseArenaView(
+                arena = state.arena,
+                onVote = { viewModel.recordComparison(it) },
+                onSkip = { viewModel.skipCurrentMatchup() },
+                onUndo = { viewModel.undoLastComparison() },
+                onExit = { viewModel.exitArena() },
+                onViewRankings = {
+                    viewModel.exitArena()
+                    onNavigateToRankings()
+                },
+                modifier = modifier,
+            )
+            return
+        }
+        ActiveRankingMode.SESSION_REORDER -> {
+            SessionReorderView(
+                arena = state.arena,
+                onMoveTrack = { from, to -> viewModel.moveReorderTrack(from, to) },
+                onSubmit = { viewModel.submitSessionReorder() },
+                onExit = { viewModel.exitArena() },
+                onViewRankings = {
+                    viewModel.exitArena()
+                    onNavigateToRankings()
+                },
+                modifier = modifier,
+            )
+            return
+        }
+        ActiveRankingMode.HUB -> Unit
+    }
+
+    val isMockMode = state.settings.mockDevModeEnabled
+    val canSyncHistory = state.seededTrackCount > 0 && (
+        isMockMode || (state.authState.isConnected && state.authState.hasRecentlyPlayedScope)
+        )
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .testTag("sessions_placeholder_screen"),
+            .testTag("sessions_hub_screen"),
         contentAlignment = Alignment.TopCenter,
     ) {
         LazyColumn(
@@ -55,149 +121,503 @@ fun SessionsScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item {
+            item(key = "header") {
                 Column {
                     Text(
-                        text = "Listening Sessions",
+                        text = "Sessions & Quick Compare",
                         style = MaterialTheme.typography.headlineSmall,
                         color = MaterialTheme.colorScheme.onBackground,
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Coming in Phase 2 · Beli-style pairwise comparison engine",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = studio.emerald,
-                    )
-                }
-            }
-
-            item {
-                StudioCard(contentPadding = 18.dp) {
-                    Text(
-                        text = "COMING IN PHASE 2",
-                        style = MonoTabularStyle.copy(
-                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = studio.emerald,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Passive Listening History & Pairwise Matchups",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Your 5-table Room database schema (TrackElo + RD, PlayEvent, RankingSession, ComparisonLog + isTie, PlaylistSnapshot) and Spotify OAuth scopes are already wired up. Phase 2 activates this tab with zero migrations.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "${state.totalComparisonsCount} lifetime comparisons · 70/20/10 RD matchmaking · K=40/24/16",
+                        style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    HorizontalDivider(color = studio.border)
-                    Spacer(modifier = Modifier.height(14.dp))
+                }
+            }
 
-                    RoadmapPreviewRow(
-                        icon = Icons.Outlined.History,
-                        title = "45-Minute Listening Sessions & Quick Compare",
-                        subtitle = "Periodic WorkManager /recently-played sync plus Free-Play Quick Compare matchups for any tier.",
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    RoadmapPreviewRow(
-                        icon = Icons.Outlined.CompareArrows,
-                        title = "Blended Pairwise Matchups (5–8 Bursts + Ties)",
-                        subtitle = "Pairs close in-session tracks (±150 Elo), nearby library anchors, Too Close to Call (0.5 tie), and Undo.",
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    RoadmapPreviewRow(
-                        icon = Icons.Outlined.AutoGraph,
-                        title = "Dynamic Chess K-Factors & Rating Deviation",
-                        subtitle = "K = 40 (<10 matches), K = 24 (10–25), K = 16 (>25) with RD convergence — taste stays decoupled from momentum.",
+            // Scope warning if live signed in without user-read-recently-played
+            if (!isMockMode && state.authState.isConnected && !state.authState.hasRecentlyPlayedScope) {
+                item(key = "scope_banner") {
+                    ScopeUpgradeBanner(
+                        missingScopes = listOf("user-read-recently-played"),
+                        onReconnect = onReconnectSpotify,
                     )
                 }
             }
 
-            item {
-                StudioCard(contentPadding = 16.dp) {
-                    Text(
-                        text = "Phase 2 Readiness",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    ReadinessRow(
-                        label = "Room SQLite schema v2 (TrackElo + RD, PlayEvent, RankingSession, ComparisonLog, PlaylistSnapshot)",
-                        ready = true,
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    ReadinessRow(
-                        label = "Spotify user-read-recently-played scope authorized",
-                        ready = authState.hasRecentlyPlayedScope,
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    ReadinessRow(
-                        label = "Initial Elo database seeded ($seededTrackCount tracks)",
-                        ready = seededTrackCount > 0,
-                    )
+            // Status / Error Banner
+            if (!state.statusMessage.isNullOrBlank()) {
+                item(key = "status_banner") {
+                    val isErr = state.isStatusError
+                    StudioCard(
+                        containerColor = if (isErr) MaterialTheme.colorScheme.errorContainer else studio.emeraldContainer,
+                        borderColor = (if (isErr) MaterialTheme.colorScheme.error else studio.emerald).copy(alpha = 0.4f),
+                        contentPadding = 12.dp,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = state.statusMessage.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isErr) MaterialTheme.colorScheme.onErrorContainer else studio.emerald,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(onClick = { viewModel.dismissStatus() }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Dismiss message",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
                 }
+            }
+
+            // Seed prerequisite card when DB is empty
+            if (state.seededTrackCount < 2) {
+                item(key = "needs_seed_card") {
+                    StudioCard(contentPadding = 18.dp) {
+                        Icon(
+                            imageVector = Icons.Outlined.Leaderboard,
+                            contentDescription = null,
+                            tint = studio.emerald,
+                            modifier = Modifier.size(32.dp),
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "Seed Your Elo Database First",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Quick Compare and Listening Sessions rank tracks from your local Room Elo database. Open Rankings to seed (works offline in Mock Dev Mode).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Button(
+                            onClick = onNavigateToRankings,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = studio.emerald,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("sessions_go_seed_button"),
+                        ) {
+                            Text("Open Rankings to Seed", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            } else {
+                // 1. Free-Play "Quick Compare" Card (Zero API Calls)
+                item(key = "quick_compare_card") {
+                    StudioCard(
+                        borderColor = studio.emerald.copy(alpha = 0.4f),
+                        contentPadding = 16.dp,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CompareArrows,
+                                contentDescription = null,
+                                tint = studio.emerald,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Quick Compare (Free-Play)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "Zero Spotify API calls · 70% high-RD local · 20% cross-cluster bridges · 10% anchors",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            val tierOptions = listOf(
+                                null to "All · ${state.seededTrackCount}",
+                                1 to "Tier 1 · ${state.tierCounts[1] ?: 0}",
+                                2 to "Tier 2 · ${state.tierCounts[2] ?: 0}",
+                                3 to "Tier 3 · ${state.tierCounts[3] ?: 0}",
+                                4 to "Tier 4 · ${state.tierCounts[4] ?: 0}",
+                            )
+                            for ((tierNum, label) in tierOptions) {
+                                if (tierNum != null && (state.tierCounts[tierNum] ?: 0) < 2) continue
+                                FilterChip(
+                                    selected = state.selectedQuickCompareTier == tierNum,
+                                    onClick = { viewModel.selectQuickCompareTier(tierNum) },
+                                    label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = studio.emeraldContainer,
+                                        selectedLabelColor = studio.emerald,
+                                    ),
+                                    modifier = Modifier.testTag("quick_compare_tier_${tierNum ?: "all"}"),
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Button(
+                            onClick = { viewModel.startQuickCompare() },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = studio.emerald,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("start_quick_compare_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Start Quick Compare", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+
+                // 2. Listening History Sync Card (/recently-played + 45-min background WorkManager)
+                item(key = "history_sync_card") {
+                    StudioCard(contentPadding = 16.dp) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Listening History Sync",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = if (isMockMode) {
+                                        "Offline Mock Mode · Generates 2 sample listening sessions (0 API calls)"
+                                    } else {
+                                        "Auto-syncs every 45m · Last sync ${formatTimestamp(state.settings.lastHistorySyncMs)}"
+                                    },
+                                    style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                                    color = if (isMockMode) studio.amber else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Outlined.History,
+                                contentDescription = null,
+                                tint = if (isMockMode) studio.amber else studio.sky,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        if (canSyncHistory) {
+                            OutlinedButton(
+                                onClick = { viewModel.syncRecentlyPlayed() },
+                                enabled = !state.isSyncing,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isMockMode) studio.amber.copy(alpha = 0.55f) else studio.sky.copy(alpha = 0.55f),
+                                ),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = if (isMockMode) studio.amber else studio.sky,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("sync_history_button"),
+                            ) {
+                                if (state.isSyncing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Syncing Plays…", style = MaterialTheme.typography.labelLarge)
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Sync,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isMockMode) {
+                                            "Load Mock Listening Sessions (0 API Calls)"
+                                        } else {
+                                            "Sync Recently Played Now"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                }
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = onNavigateToSettings,
+                                border = BorderStroke(1.dp, studio.borderStrong),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("sessions_configure_settings_button"),
+                            ) {
+                                Text("Connect Spotify or Enable Mock Mode", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                }
+
+                // 3. Pending Listening Sessions
+                item(key = "pending_section_header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Pending Sessions",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = studio.emerald,
+                        )
+                        Text(
+                            text = "${state.pendingSessions.size}",
+                            style = MonoTabularStyle.copy(
+                                fontSize = MaterialTheme.typography.labelMedium.fontSize,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = studio.emerald,
+                        )
+                    }
+                }
+
+                if (state.pendingSessions.isEmpty()) {
+                    item(key = "pending_empty") {
+                        StudioCard(contentPadding = 16.dp) {
+                            Text(
+                                text = "No pending listening sessions yet. Tap \"${if (isMockMode) "Load Mock Listening Sessions" else "Sync Recently Played Now"}\" above or jump right into Quick Compare.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                } else {
+                    items(
+                        items = state.pendingSessions,
+                        key = { it.session.sessionId },
+                    ) { item ->
+                        PendingSessionCard(
+                            item = item,
+                            onRankBurst = { viewModel.startSessionBurst(item.session.sessionId) },
+                            onRankOrder = { viewModel.startSessionReorder(item.session.sessionId) },
+                            onDismiss = { viewModel.dismissSession(item.session.sessionId) },
+                        )
+                    }
+                }
+
+                // 4. Past Sessions (Completed / Dismissed)
+                if (state.pastSessions.isNotEmpty()) {
+                    item(key = "past_section_header") {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Session History",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "${state.pastSessions.size}",
+                                style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    items(
+                        items = state.pastSessions.take(15),
+                        key = { "past_${it.session.sessionId}" },
+                    ) { item ->
+                        PastSessionRowCard(item = item)
+                    }
+                }
+            }
+
+            item(key = "bottom_spacer") {
+                Spacer(modifier = Modifier.height(24.dp))
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RoadmapPreviewRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
+private fun PendingSessionCard(
+    item: SessionCardItem,
+    onRankBurst: () -> Unit,
+    onRankOrder: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
     val studio = LocalStudioColors.current
-    Row(
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = studio.emerald,
-            modifier = Modifier.size(20.dp),
-        )
-        Column(modifier = Modifier.weight(1f)) {
+    val session = item.session
+
+    StudioCard(contentPadding = 14.dp) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
-                text = title,
+                text = formatSessionTimeWindow(session.startedAt, session.endedAt),
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
             )
-            Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = subtitle,
+                text = "${item.previewTracks.size} tracks",
+                style = MonoTabularStyle.copy(
+                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = studio.emerald,
+            )
+        }
+
+        if (item.previewTracks.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = item.previewTracks.joinToString(" · ") { it.title },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        HorizontalDivider(color = studio.border)
+        Spacer(modifier = Modifier.height(10.dp))
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = onRankBurst,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = studio.emerald,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.testTag("session_rank_burst_${session.sessionId}"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.CompareArrows,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Rank (5–8)", style = MaterialTheme.typography.labelMedium)
+            }
+
+            if (item.canDragReorder) {
+                OutlinedButton(
+                    onClick = onRankOrder,
+                    border = BorderStroke(1.dp, studio.sky.copy(alpha = 0.55f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.sky),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.testTag("session_rank_order_${session.sessionId}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Reorder,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Order List", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            OutlinedButton(
+                onClick = onDismiss,
+                border = BorderStroke(1.dp, studio.borderStrong),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.testTag("session_dismiss_${session.sessionId}"),
+            ) {
+                Text("Dismiss", style = MaterialTheme.typography.labelMedium)
+            }
         }
     }
 }
 
 @Composable
-private fun ReadinessRow(
-    label: String,
-    ready: Boolean,
-) {
+private fun PastSessionRowCard(item: SessionCardItem) {
     val studio = LocalStudioColors.current
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Icon(
-            imageVector = if (ready) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
-            contentDescription = if (ready) "Ready" else "Pending",
-            tint = if (ready) studio.emerald else studio.muted,
-            modifier = Modifier.size(18.dp),
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall,
-            color = if (ready) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+    val session = item.session
+    val isCompleted = session.status == RankingSessionEntity.STATUS_COMPLETED
+
+    StudioCard(contentPadding = 12.dp) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = formatSessionTimeWindow(session.startedAt, session.endedAt),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "${session.trackCount} tracks · ${session.comparisonsDone} comparisons",
+                    style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                text = if (isCompleted) "Ranked" else "Dismissed",
+                style = MonoTabularStyle.copy(
+                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = if (isCompleted) studio.emerald else studio.muted,
+            )
+        }
     }
+}
+
+private fun formatSessionTimeWindow(startMs: Long, endMs: Long): String {
+    val dayFmt = SimpleDateFormat("MMM d", Locale.getDefault())
+    val timeFmt = SimpleDateFormat("h:mm a", Locale.getDefault())
+    val day = dayFmt.format(Date(startMs))
+    val startStr = timeFmt.format(Date(startMs))
+    val endStr = timeFmt.format(Date(endMs))
+    return if (startStr == endStr) "$day · $startStr" else "$day · $startStr – $endStr"
 }

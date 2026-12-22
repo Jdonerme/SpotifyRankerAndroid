@@ -10,6 +10,7 @@ import com.example.data.store.AuditResultStore
 import com.example.data.store.PlaylistCacheStore
 import com.example.data.store.PlaylistSnapshotCache
 import com.example.domain.EloSeedingEngine
+import com.example.domain.ListeningHistorySyncer
 import com.example.domain.PlaylistAuditor
 import com.example.domain.RankerBackupManager
 import com.squareup.moshi.Moshi
@@ -84,5 +85,12 @@ class AppContainer(context: Context) {
         rankerDao = rankerDao,
         settingsStore = settingsStore,
         moshi = moshi,
+    )
+
+    val listeningHistorySyncer: ListeningHistorySyncer = ListeningHistorySyncer(
+        apiClient = apiClient,
+        mockDataProvider = mockDataProvider,
+        rankerDao = rankerDao,
+        settingsStore = settingsStore,
     )
 }

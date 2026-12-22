@@ -234,4 +234,141 @@ class SpotifyRankerDomainTest {
         assertEquals("tier3", extraCum13.defaultTargetTier?.key)
         assertTrue(extraCum13.existingOtherTiers.isEmpty())
     }
+
+    @Test
+    fun `eloMath computes dynamic chess K-factors, wins, ties, RD contraction, and ordered list deltas`() {
+        assertEquals(40.0, com.example.domain.EloMath.kFactorFor(0), 0.001)
+        assertEquals(40.0, com.example.domain.EloMath.kFactorFor(9), 0.001)
+        assertEquals(24.0, com.example.domain.EloMath.kFactorFor(10), 0.001)
+        assertEquals(24.0, com.example.domain.EloMath.kFactorFor(25), 0.001)
+        assertEquals(16.0, com.example.domain.EloMath.kFactorFor(26), 0.001)
+
+        val now = 1_700_000_000_000L
+        val a = sampleTrackElo("a", "Track A", tier = 2, elo = 1400.0, rd = 200.0, matches = 0)
+        val b = sampleTrackElo("b", "Track B", tier = 2, elo = 1400.0, rd = 200.0, matches = 0)
+
+        // Equal ratings: win yields +20 / -20 with K=40, RD contracts from 200 -> 180
+        val winRes = com.example.domain.EloMath.evaluateMatchup(
+            a, b, com.example.domain.ComparisonOutcome.WINNER_A, sessionId = "s1", nowMs = now,
+        )
+        assertEquals(20.0, winRes.deltaA, 0.01)
+        assertEquals(-20.0, winRes.deltaB, 0.01)
+        assertEquals(1420.0, winRes.updatedTrackA.elo, 0.01)
+        assertEquals(180.0, winRes.updatedTrackA.ratingDeviation, 0.01)
+        assertEquals(1, winRes.updatedTrackA.matchCount)
+        assertFalse(winRes.log.isTie)
+
+        // Tie between unequal tracks shifts underdog up and favorite down
+        val favorite = sampleTrackElo("fav", "Fav", tier = 1, elo = 1700.0, rd = 90.0, matches = 15)
+        val underdog = sampleTrackElo("dog", "Dog", tier = 2, elo = 1400.0, rd = 200.0, matches = 2)
+        val tieRes = com.example.domain.EloMath.evaluateMatchup(
+            favorite, underdog, com.example.domain.ComparisonOutcome.TIE, sessionId = null, nowMs = now,
+        )
+        assertTrue(tieRes.log.isTie)
+        assertTrue(tieRes.deltaA < 0.0)
+        assertTrue(tieRes.deltaB > 0.0)
+        // Underdog faced low-RD anchor (<=110) so contracts at 0.86x -> 172.0
+        assertEquals(172.0, tieRes.updatedTrackB.ratingDeviation, 0.01)
+
+        // Ordered list (drag-and-drop) awards positive delta to #1 and negative delta to #4
+        val ordered = listOf(
+            sampleTrackElo("o1", "One", tier = 2, elo = 1400.0, rd = 200.0, matches = 0),
+            sampleTrackElo("o2", "Two", tier = 2, elo = 1400.0, rd = 200.0, matches = 0),
+            sampleTrackElo("o3", "Three", tier = 2, elo = 1400.0, rd = 200.0, matches = 0),
+            sampleTrackElo("o4", "Four", tier = 2, elo = 1400.0, rd = 200.0, matches = 0),
+        )
+        val batch = com.example.domain.EloMath.evaluateOrderedList(ordered, sessionId = "s2", nowMs = now)
+        assertEquals(6, batch.logs.size)
+        assertTrue((batch.deltasByTrackId["o1"] ?: 0.0) > 0.0)
+        assertTrue((batch.deltasByTrackId["o4"] ?: 0.0) < 0.0)
+    }
+
+    @Test
+    fun `pairwiseMatchmaker blends session bursts and enforces 70-20-10 quick compare schedule`() {
+        // Verify exact 70/20/10 schedule over 10 consecutive slots
+        val buckets = (0 until 10).map { com.example.domain.PairwiseMatchmaker.bucketForQuickCompareSlot(it) }
+        assertEquals(7, buckets.count { it == com.example.domain.MatchupBucket.HIGH_RD_LOCAL })
+        assertEquals(2, buckets.count { it == com.example.domain.MatchupBucket.CROSS_CLUSTER_BRIDGE })
+        assertEquals(1, buckets.count { it == com.example.domain.MatchupBucket.ANCHOR_CALIBRATION })
+
+        val library = listOf(
+            sampleTrackElo("t1a", "T1A", tier = 1, elo = 1780.0, rd = 60.0, matches = 20),
+            sampleTrackElo("t1b", "T1B", tier = 1, elo = 1720.0, rd = 190.0, matches = 1),
+            sampleTrackElo("t2a", "T2A", tier = 2, elo = 1450.0, rd = 200.0, matches = 0),
+            sampleTrackElo("t2b", "T2B", tier = 2, elo = 1400.0, rd = 80.0, matches = 18),
+            sampleTrackElo("t3a", "T3A", tier = 3, elo = 1200.0, rd = 200.0, matches = 0),
+            sampleTrackElo("t3b", "T3B", tier = 3, elo = 1180.0, rd = 180.0, matches = 2),
+        )
+
+        // Diverse session (wide Elo spread: T1 + T2 + T3) still yields a blended burst with library anchors
+        val diverseSession = listOf(library[0], library[2], library[4])
+        val burst = com.example.domain.PairwiseMatchmaker.generateSessionBurst(
+            sessionTracks = diverseSession,
+            allTracks = library,
+            targetCount = 6,
+            maxCount = 8,
+        )
+        assertTrue(burst.size >= 5)
+        assertTrue(burst.any { it.bucket == com.example.domain.MatchupBucket.LIBRARY_ANCHOR })
+        assertEquals(burst.size, burst.map { it.pairKey }.toSet().size)
+
+        // Quick Compare bridge slot (index 3) picks a cross-cluster pair
+        val bridge = com.example.domain.PairwiseMatchmaker.pickNextQuickCompare(
+            allTracks = library,
+            tierFilter = null,
+            recentLogs = emptyList(),
+            sessionSeenPairKeys = emptySet(),
+            slotIndex = 3,
+        )
+        assertEquals(com.example.domain.MatchupBucket.CROSS_CLUSTER_BRIDGE, bridge?.bucket)
+    }
+
+    @Test
+    fun `listeningHistorySyncer groups plays by 45-minute threshold and parses Spotify ISO-8601 timestamps`() {
+        val minute = 60_000L
+        val t0 = 1_700_000_000_000L
+        val plays = listOf(
+            "trk1" to t0,
+            "trk2" to t0 + 10 * minute,
+            "trk3" to t0 + 35 * minute,
+            // 60 minute gap -> must start a second session
+            "trk4" to t0 + 95 * minute,
+            "trk5" to t0 + 105 * minute,
+        )
+        val grouped = com.example.domain.ListeningHistorySyncer.groupPlaysIntoSessions(
+            newPlays = plays,
+            existingPendingSessions = emptyList(),
+            existingEvents = emptyList(),
+        )
+        assertEquals(2, grouped.sessionsToUpsert.size)
+        assertEquals(5, grouped.eventsToInsert.size)
+        assertEquals(3, grouped.sessionsToUpsert[0].trackCount)
+        assertEquals(2, grouped.sessionsToUpsert[1].trackCount)
+
+        // ISO-8601 timestamp parsing with & without milliseconds
+        val parsedMillis = SpotifyApiClient.parseIso8601TimestampMs("2026-12-22T18:30:15.123Z")
+        val parsedSec = SpotifyApiClient.parseIso8601TimestampMs("2026-12-22T18:30:15Z")
+        assertTrue(parsedMillis != null && parsedSec != null)
+        assertEquals(123L, parsedMillis!! - parsedSec!!)
+    }
+
+    private fun sampleTrackElo(
+        id: String,
+        title: String,
+        tier: Int,
+        elo: Double,
+        rd: Double,
+        matches: Int,
+    ) = com.example.data.db.TrackEloEntity(
+        trackId = id,
+        uri = "spotify:track:$id",
+        title = title,
+        artist = "Test Artist",
+        currentTier = tier,
+        elo = elo,
+        ratingDeviation = rd,
+        baseElo = elo,
+        matchCount = matches,
+        updatedAt = 0L,
+    )
 }

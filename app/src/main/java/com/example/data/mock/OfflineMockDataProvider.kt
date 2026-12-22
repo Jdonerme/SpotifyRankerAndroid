@@ -1,6 +1,7 @@
 package com.example.data.mock
 
 import com.example.data.api.NormalizedTrack
+import com.example.data.api.RecentlyPlayedItem
 import com.example.data.store.ModifierPlaylistConfig
 import com.example.data.store.PlaylistConfig
 import com.example.domain.PlaylistRole
@@ -120,6 +121,41 @@ class OfflineMockDataProvider {
         } ?: return@withLock
         target.removeAll { it.id == track.id || it.uri == track.uri }
     }
+
+    /**
+     * Phase 2 Offline Mock Dev Mode: Generates two realistic listening sessions separated by
+     * > 45 minutes (a 5-track recent mix + a 4-track earlier focus set) using seeded mock tracks
+     * so Session grouping, Pairwise burst ranking, and Drag-and-Drop ranking work with 0 API calls.
+     */
+    suspend fun generateMockRecentlyPlayed(nowMs: Long = System.currentTimeMillis()): List<RecentlyPlayedItem> =
+        mutex.withLock {
+            val minute = 60_000L
+            val session1Tracks = listOfNotNull(
+                tier1.getOrNull(0), // Midnight Skyline (T1)
+                tier1.getOrNull(3), // Paper Satellites (T1)
+                tier2.getOrNull(0), // Neon Shoreline (T2 +115 boost!)
+                tier2.getOrNull(2), // Glass Elevator (T2)
+                tier3.getOrNull(3), // Fading Polaroid (T3)
+            )
+            val session2Tracks = listOfNotNull(
+                tier1.getOrNull(4), // Emerald Pulse (T1)
+                tier2.getOrNull(4), // Amber Streetlights (T2)
+                tier2.getOrNull(6), // Saltwater Breeze (T2)
+                tier3.getOrNull(5), // Copper Wires (T3)
+            )
+
+            val recentStart = nowMs - 24 * minute
+            val earlierStart = nowMs - 140 * minute
+
+            buildList {
+                session1Tracks.forEachIndexed { idx, track ->
+                    add(RecentlyPlayedItem(track = track, playedAtMs = recentStart + idx * 4 * minute))
+                }
+                session2Tracks.forEachIndexed { idx, track ->
+                    add(RecentlyPlayedItem(track = track, playedAtMs = earlierStart + idx * 5 * minute))
+                }
+            }.sortedByDescending { it.playedAtMs }
+        }
 
     private fun resetSync() {
         // Tier 1 (10 ordered tracks -> linear 1800 down to 1600)

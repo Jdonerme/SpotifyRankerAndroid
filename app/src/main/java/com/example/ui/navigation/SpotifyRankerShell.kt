@@ -57,6 +57,7 @@ import com.example.ui.audit.AuditViewModel
 import com.example.ui.rankings.RankingsScreen
 import com.example.ui.rankings.RankingsViewModel
 import com.example.ui.sessions.SessionsScreen
+import com.example.ui.sessions.SessionsViewModel
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.settings.SettingsViewModel
 import com.example.ui.theme.LocalStudioColors
@@ -88,6 +89,9 @@ fun SpotifyRankerShell(
     val auditViewModel: AuditViewModel = viewModel(
         factory = AuditViewModel.Factory(context.applicationContext, container),
     )
+    val sessionsViewModel: SessionsViewModel = viewModel(
+        factory = SessionsViewModel.Factory(context.applicationContext, container),
+    )
     val rankingsViewModel: RankingsViewModel = viewModel(
         factory = RankingsViewModel.Factory(container),
     )
@@ -95,11 +99,9 @@ fun SpotifyRankerShell(
         factory = SettingsViewModel.Factory(container),
     )
 
-    val authState by container.authManager.authState.collectAsStateWithLifecycle()
     val settings by container.settingsStore.settingsFlow.collectAsStateWithLifecycle(
         initialValue = com.example.data.store.AppSettings(),
     )
-    val trackCount by container.rankerDao.observeTrackCount().collectAsStateWithLifecycle(initialValue = 0)
 
     fun navigateToTab(tab: AppTab) {
         navController.navigate(tab.route) {
@@ -252,8 +254,10 @@ fun SpotifyRankerShell(
                             }
                             composable(AppTab.SESSIONS.route) {
                                 SessionsScreen(
-                                    authState = authState,
-                                    seededTrackCount = trackCount,
+                                    viewModel = sessionsViewModel,
+                                    onNavigateToRankings = { navigateToTab(AppTab.RANKINGS) },
+                                    onNavigateToSettings = { navigateToTab(AppTab.SETTINGS) },
+                                    onReconnectSpotify = reconnectAction,
                                 )
                             }
                             composable(AppTab.RANKINGS.route) {

@@ -67,6 +67,7 @@ class SpotifyApiClient(
     private val idsBodyAdapter = moshi.adapter(SpotifyIdsBodyDto::class.java)
     private val deleteItemsAdapter = moshi.adapter(SpotifyDeleteItemsBodyDto::class.java)
     private val deleteTracksAdapter = moshi.adapter(SpotifyDeleteTracksBodyDto::class.java)
+    private val recentlyPlayedAdapter = moshi.adapter(SpotifyRecentlyPlayedResponseDto::class.java)
 
     suspend fun fetchCurrentUserDisplayName(accessToken: String): String? {
         return runCatching {
@@ -261,6 +262,41 @@ class SpotifyApiClient(
                 pagesFetched = pagesFetched,
             )
         }
+    }
+
+    /**
+     * Phase 2: Fetches up to 50 recently played tracks using the optional `after` cursor
+     * (Unix epoch ms). Spotify's rolling endpoint caps history at the last 50 plays.
+     */
+    suspend fun fetchRecentlyPlayed(
+        accessToken: String,
+        afterCursorMs: Long? = null,
+        onRateLimitWait: RateLimitWaitListener? = null,
+    ): RecentlyPlayedPage {
+        val url = buildString {
+            append("$SPOTIFY_API_BASE/me/player/recently-played?limit=$SPOTIFY_PAGE_LIMIT")
+            if (afterCursorMs != null && afterCursorMs > 0L) {
+                append("&after=$afterCursorMs")
+            }
+        }
+        val dto = fetchJson(
+            url = url,
+            accessToken = accessToken,
+            onRateLimitWait = onRateLimitWait,
+            parse = { recentlyPlayedAdapter.fromJson(it) },
+        )
+        val normalized = dto.items.orEmpty().mapNotNull { entry ->
+            val track = normalizeTrackDto(entry.track, null) ?: return@mapNotNull null
+            val playedAtMs = parseIso8601TimestampMs(entry.playedAt) ?: return@mapNotNull null
+            RecentlyPlayedItem(track = track, playedAtMs = playedAtMs)
+        }
+        val nextCursor = dto.cursors?.after?.toLongOrNull()
+            ?: normalized.maxOfOrNull { it.playedAtMs }
+            ?: afterCursorMs
+        return RecentlyPlayedPage(
+            items = normalized,
+            afterCursorMs = nextCursor,
+        )
     }
 
     suspend fun addTrackToPlaylist(
@@ -627,6 +663,25 @@ class SpotifyApiClient(
                     val diffSec = ceil((parsed.time - System.currentTimeMillis()) / 1000.0).toLong()
                     if (diffSec > 0L) return diffSec
                 }
+            }
+            return null
+        }
+
+        fun parseIso8601TimestampMs(raw: String?): Long? {
+            val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val patterns = listOf(
+                "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+                "yyyy-MM-dd'T'HH:mm:ss'Z'",
+                "yyyy-MM-dd'T'HH:mm:ss.SSSZ",
+                "yyyy-MM-dd'T'HH:mm:ssZ",
+            )
+            for (pattern in patterns) {
+                val parsed = runCatching {
+                    SimpleDateFormat(pattern, Locale.US).apply {
+                        timeZone = TimeZone.getTimeZone("UTC")
+                    }.parse(trimmed)
+                }.getOrNull()
+                if (parsed != null) return parsed.time
             }
             return null
         }

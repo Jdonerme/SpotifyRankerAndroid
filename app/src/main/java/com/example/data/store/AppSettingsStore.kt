@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -26,6 +27,8 @@ data class AppSettings(
     val cacheModeEnabled: Boolean = false,
     val mockDevModeEnabled: Boolean = false,
     val freezeLocalDb: Boolean = false,
+    val recentlyPlayedAfterCursorMs: Long? = null,
+    val lastHistorySyncMs: Long? = null,
 ) {
     companion object {
         const val APP_MODE_HIERARCHY = "HIERARCHY"
@@ -62,6 +65,8 @@ class AppSettingsStore(private val context: Context) {
         val P3_T3_BOUNDARY = doublePreferencesKey("phase3_t3_boundary")
         val P3_HYSTERESIS = doublePreferencesKey("phase3_hysteresis")
         val P3_MIN_MATCHES = intPreferencesKey("phase3_min_matches")
+        val RECENTLY_PLAYED_AFTER_CURSOR = longPreferencesKey("recently_played_after_cursor")
+        val LAST_HISTORY_SYNC_MS = longPreferencesKey("last_history_sync_ms")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -98,6 +103,8 @@ class AppSettingsStore(private val context: Context) {
             cacheModeEnabled = prefs[Keys.CACHE_MODE_ENABLED] ?: false,
             mockDevModeEnabled = prefs[Keys.MOCK_DEV_MODE_ENABLED] ?: false,
             freezeLocalDb = prefs[Keys.FREEZE_LOCAL_DB] ?: false,
+            recentlyPlayedAfterCursorMs = prefs[Keys.RECENTLY_PLAYED_AFTER_CURSOR],
+            lastHistorySyncMs = prefs[Keys.LAST_HISTORY_SYNC_MS],
         )
     }
 
@@ -157,5 +164,14 @@ class AppSettingsStore(private val context: Context) {
 
     suspend fun setFreezeLocalDb(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.FREEZE_LOCAL_DB] = enabled }
+    }
+
+    suspend fun updateHistorySyncCursor(afterCursorMs: Long?, syncedAtMs: Long) {
+        context.settingsDataStore.edit {
+            if (afterCursorMs != null && afterCursorMs > 0L) {
+                it[Keys.RECENTLY_PLAYED_AFTER_CURSOR] = afterCursorMs
+            }
+            it[Keys.LAST_HISTORY_SYNC_MS] = syncedAtMs
+        }
     }
 }

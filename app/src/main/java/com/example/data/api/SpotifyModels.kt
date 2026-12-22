@@ -143,3 +143,33 @@ data class SpotifyDeleteItemsBodyDto(
 data class SpotifyDeleteTracksBodyDto(
     val tracks: List<SpotifyUriItemDto>,
 )
+
+@JsonClass(generateAdapter = true)
+data class SpotifyCursorsDto(
+    val after: String? = null,
+    val before: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyPlayHistoryItemDto(
+    val track: SpotifyTrackDto? = null,
+    @Json(name = "played_at") val playedAt: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyRecentlyPlayedResponseDto(
+    val items: List<SpotifyPlayHistoryItemDto>? = null,
+    val cursors: SpotifyCursorsDto? = null,
+    val next: String? = null,
+)
+
+data class RecentlyPlayedItem(
+    val track: NormalizedTrack,
+    val playedAtMs: Long,
+)
+
+data class RecentlyPlayedPage(
+    val items: List<RecentlyPlayedItem>,
+    val afterCursorMs: Long?,
+)
+

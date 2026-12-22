@@ -60,6 +60,33 @@ interface RankerDao {
     @Query("DELETE FROM playlist_snapshot")
     suspend fun clearSnapshots()
 
+    @Query("SELECT * FROM track_elo WHERE trackId = :trackId LIMIT 1")
+    suspend fun getTrackById(trackId: String): TrackEloEntity?
+
+    @Query("SELECT * FROM track_elo WHERE trackId IN (:trackIds)")
+    suspend fun getTracksByIds(trackIds: List<String>): List<TrackEloEntity>
+
+    @Query("SELECT * FROM play_event ORDER BY playedAt DESC")
+    fun observeAllPlayEvents(): Flow<List<PlayEventEntity>>
+
+    @Query("SELECT * FROM play_event WHERE sessionId = :sessionId ORDER BY playedAt ASC")
+    suspend fun getPlayEventsForSession(sessionId: String): List<PlayEventEntity>
+
+    @Query("SELECT * FROM ranking_session ORDER BY endedAt DESC")
+    fun observeAllSessions(): Flow<List<RankingSessionEntity>>
+
+    @Query("SELECT * FROM ranking_session WHERE sessionId = :sessionId LIMIT 1")
+    suspend fun getSessionById(sessionId: String): RankingSessionEntity?
+
+    @Query("SELECT * FROM comparison_log WHERE createdAt >= :sinceMs ORDER BY createdAt DESC")
+    suspend fun getComparisonLogsSince(sinceMs: Long): List<ComparisonLogEntity>
+
+    @Query("SELECT COUNT(*) FROM comparison_log")
+    fun observeComparisonCount(): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTrack(track: TrackEloEntity)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTracks(tracks: List<TrackEloEntity>)
 
@@ -67,10 +94,25 @@ interface RankerDao {
     suspend fun insertPlayEvents(events: List<PlayEventEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSession(session: RankingSessionEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSessions(sessions: List<RankingSessionEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertComparisonLog(log: ComparisonLogEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertComparisonLogs(logs: List<ComparisonLogEntity>)
+
+    @Query("DELETE FROM comparison_log WHERE id = :logId")
+    suspend fun deleteComparisonLogById(logId: Long)
+
+    @Query("UPDATE ranking_session SET status = :status, comparisonsDone = :comparisonsDone WHERE sessionId = :sessionId")
+    suspend fun updateSessionProgress(sessionId: String, status: String, comparisonsDone: Int)
+
+    @Query("UPDATE play_event SET isRanked = 1 WHERE sessionId = :sessionId")
+    suspend fun markSessionEventsRanked(sessionId: String)
 
     @Query("DELETE FROM track_elo")
     suspend fun clearTracks()
@@ -83,6 +125,61 @@ interface RankerDao {
 
     @Query("DELETE FROM comparison_log")
     suspend fun clearComparisonLogs()
+
+    @Transaction
+    suspend fun applyComparison(
+        updatedTrackA: TrackEloEntity,
+        updatedTrackB: TrackEloEntity,
+        log: ComparisonLogEntity,
+        sessionId: String? = null,
+        sessionComparisonsDone: Int? = null,
+        markSessionCompleted: Boolean = false,
+    ): Long {
+        upsertTrack(updatedTrackA)
+        upsertTrack(updatedTrackB)
+        val insertedId = insertComparisonLog(log)
+        if (sessionId != null && sessionComparisonsDone != null) {
+            val status = if (markSessionCompleted) {
+                RankingSessionEntity.STATUS_COMPLETED
+            } else {
+                RankingSessionEntity.STATUS_PENDING
+            }
+            updateSessionProgress(sessionId, status, sessionComparisonsDone)
+            if (markSessionCompleted) {
+                markSessionEventsRanked(sessionId)
+            }
+        }
+        return insertedId
+    }
+
+    @Transaction
+    suspend fun undoComparison(
+        restoredTrackA: TrackEloEntity,
+        restoredTrackB: TrackEloEntity,
+        logId: Long,
+        sessionId: String? = null,
+        revertedComparisonsDone: Int? = null,
+    ) {
+        upsertTrack(restoredTrackA)
+        upsertTrack(restoredTrackB)
+        deleteComparisonLogById(logId)
+        if (sessionId != null && revertedComparisonsDone != null) {
+            updateSessionProgress(sessionId, RankingSessionEntity.STATUS_PENDING, revertedComparisonsDone)
+        }
+    }
+
+    @Transaction
+    suspend fun applyBatchRanking(
+        updatedTracks: List<TrackEloEntity>,
+        logs: List<ComparisonLogEntity>,
+        sessionId: String,
+        comparisonsDone: Int,
+    ) {
+        if (updatedTracks.isNotEmpty()) upsertTracks(updatedTracks)
+        if (logs.isNotEmpty()) insertComparisonLogs(logs)
+        updateSessionProgress(sessionId, RankingSessionEntity.STATUS_COMPLETED, comparisonsDone)
+        markSessionEventsRanked(sessionId)
+    }
 
     @Transaction
     suspend fun replaceTracks(tracks: List<TrackEloEntity>, wipeHistory: Boolean) {
