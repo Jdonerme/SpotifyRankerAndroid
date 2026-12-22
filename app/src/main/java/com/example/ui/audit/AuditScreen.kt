@@ -105,7 +105,8 @@ fun AuditScreen(
                 item.track.name.lowercase(Locale.US).contains(query) ||
                 item.track.artists.lowercase(Locale.US).contains(query) ||
                 item.track.albumName.lowercase(Locale.US).contains(query) ||
-                item.cumulativeLabel.lowercase(Locale.US).contains(query)
+                item.cumulativeLabel.lowercase(Locale.US).contains(query) ||
+                item.existingOtherTiers.any { it.label.lowercase(Locale.US).contains(query) }
         }
     }
     val filteredDuplicates = remember(result, query) {
@@ -430,10 +431,9 @@ fun AuditScreen(
                         items(filteredExtra, key = { it.id }) { item ->
                             ExtraDiscrepancyCard(
                                 item = item,
-                                isPickerExpanded = state.expandedExtraId == item.id,
                                 busyActionKey = state.busyActionKey,
-                                onTogglePicker = { viewModel.toggleExtraTierPicker(item.id) },
                                 onAddToTier = { tier -> viewModel.fixAddExtraToTier(item, tier) },
+                                onMoveToTier = { tier -> viewModel.fixMoveExtraToTier(item, tier) },
                                 onRemove = { viewModel.fixRemoveExtra(item) },
                             )
                         }

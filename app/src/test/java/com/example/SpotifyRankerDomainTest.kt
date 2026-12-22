@@ -164,8 +164,17 @@ class SpotifyRankerDomainTest {
             // Intentional exact cross-tier duplicate (m_t1_10 in both Tier 1 and Tier 2)
             assertTrue(t1.any { it.id == "m_t1_10" } && t2.any { it.id == "m_t1_10" })
 
-            // Cumulative 1-2 has extra orphan track m_extra_01 and can be mutated + reset
+            // Cumulative 1-2 has orphan extra m_extra_01 AND misplaced Tier 3 track m_t3_05 (Lantern Glow)
             assertTrue(cum12.any { it.id == "m_extra_01" })
+            assertTrue(cum12.any { it.id == "m_t3_05" })
+            assertTrue(t3.any { it.id == "m_t3_05" })
+
+            // Cumulative 1-3 has orphan extra m_extra_03 AND misplaced Tier 4 track m_t4_01 (Distant Freight)
+            val cum13 = provider.getAuditPlaylist(PlaylistRole.CUMULATIVE_13).tracks
+            assertTrue(cum13.any { it.id == "m_extra_03" })
+            assertTrue(cum13.any { it.id == "m_t4_01" })
+            assertTrue(t4.any { it.id == "m_t4_01" })
+
             val extraTrack = cum12.first { it.id == "m_extra_01" }
             provider.removeTrackFromPlaylist(config.cumulative12Id, extraTrack, config)
             assertFalse(provider.getAuditPlaylist(PlaylistRole.CUMULATIVE_12).tracks.any { it.id == "m_extra_01" })
@@ -194,4 +203,35 @@ class SpotifyRankerDomainTest {
             val promote = provider.getPlaylistByConfiguredId(modifiers.promoteId, config, modifiers)
             assertTrue((promote?.tracks?.size ?: 0) >= 4)
         }
+
+    @Test
+    fun `extra discrepancy defaultTargetTier picks lowest applicable tier for cumulative playlist`() {
+        val t1 = TierOption("tier1", "Tier 1", "p1")
+        val t2 = TierOption("tier2", "Tier 2", "p2")
+        val t3 = TierOption("tier3", "Tier 3", "p3")
+        val track = NormalizedTrack(id = "trk1", name = "Song", artists = "Artist", uri = "spotify:track:trk1")
+
+        val extraCum12 = com.example.domain.ExtraTrackDiscrepancy(
+            id = "extra:cum12:trk1",
+            track = track,
+            cumulativeRoleKey = "cumulative12",
+            cumulativeLabel = "Cumulative 1-2",
+            cumulativePlaylistId = "c12",
+            eligibleTiers = listOf(t1, t2),
+            existingOtherTiers = listOf(t3),
+        )
+        assertEquals("tier2", extraCum12.defaultTargetTier?.key)
+        assertEquals(listOf(t3), extraCum12.existingOtherTiers)
+
+        val extraCum13 = com.example.domain.ExtraTrackDiscrepancy(
+            id = "extra:cum13:trk1",
+            track = track,
+            cumulativeRoleKey = "cumulative13",
+            cumulativeLabel = "Cumulative 1-3",
+            cumulativePlaylistId = "c13",
+            eligibleTiers = listOf(t1, t2, t3),
+        )
+        assertEquals("tier3", extraCum13.defaultTargetTier?.key)
+        assertTrue(extraCum13.existingOtherTiers.isEmpty())
+    }
 }

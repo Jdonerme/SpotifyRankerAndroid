@@ -205,28 +205,28 @@ class OfflineMockDataProvider {
             mockTrack("m_t4_06", "Last Ferry Home", "The Harborlines", "Midnight Pier", 246_000, "USMOCK000046"),
         )
 
-        // Extra orphan tracks sitting in Cumulative playlists (not in source tiers)
+        // Extra orphan tracks sitting in Cumulative playlists (not in any source tier)
         val extraTrack1 = mockTrack("m_extra_01", "Ghost Frequency", "Static Loom", "Lost Tape", 215_000, "USMOCK000091")
-        val extraTrack2 = mockTrack("m_extra_02", "Chrome Mirage", "Night Ferry", "Overdrive", 193_000, "USMOCK000092")
         val extraTrack3 = mockTrack("m_extra_03", "Old Cassette", "Analog Drift", "1998", 227_000, "USMOCK000093")
 
-        // Cumulative 1-2: missing t1Starlight & t2Quartz; has extraTrack1 & extraTrack2
+        // Cumulative 1-2: missing t1Starlight & t2Quartz; has orphan extraTrack1 + misplaced Tier 3 track t3Lantern
         cumulative12 = (tier1 + tier2)
             .distinctBy { it.id }
             .filterNot { it.id == t1Starlight.id || it.id == t2Quartz.id }
             .toMutableList()
             .apply {
                 add(extraTrack1)
-                add(extraTrack2)
+                add(t3Lantern) // Misplaced: in Cumulative 1-2 while living in Tier 3 (tests Move to Tier 2 vs Remove)
             }
 
-        // Cumulative 1-3: missing t2Quartz & t3Prism; has extraTrack3
+        // Cumulative 1-3: missing t2Quartz & t3Prism; has orphan extraTrack3 + misplaced Tier 4 track tier4[0]
         cumulative13 = (tier1 + tier2 + tier3)
             .distinctBy { it.id }
             .filterNot { it.id == t2Quartz.id || it.id == t3Prism.id }
             .toMutableList()
             .apply {
                 add(extraTrack3)
+                add(tier4.first()) // Misplaced: in Cumulative 1-3 while living in Tier 4 (tests Move to Tier 3 vs Remove)
             }
 
         // Liked Songs: missing t2Subway and t3SunburstLocal (tests disabled Add for local file!)

@@ -59,7 +59,12 @@ data class ExtraTrackDiscrepancy(
     val cumulativeLabel: String,
     val cumulativePlaylistId: String,
     val eligibleTiers: List<TierOption>,
-)
+    val existingOtherTiers: List<TierOption> = emptyList(),
+) {
+    /** Lowest applicable source tier for this cumulative playlist (e.g. Tier 2 for Cum 1-2, Tier 3 for Cum 1-3). */
+    val defaultTargetTier: TierOption?
+        get() = eligibleTiers.lastOrNull()
+}
 
 @JsonClass(generateAdapter = true)
 data class DuplicateTrackDiscrepancy(

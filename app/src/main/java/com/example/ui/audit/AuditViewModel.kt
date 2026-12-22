@@ -46,7 +46,6 @@ data class AuditUiState(
     val lastError: String? = null,
     val selectedTab: AuditFilterTab = AuditFilterTab.ALL,
     val searchQuery: String = "",
-    val expandedExtraId: String? = null,
     val busyActionKey: String? = null,
     val feedbackMessage: String? = null,
     val isFeedbackError: Boolean = false,
@@ -60,7 +59,6 @@ class AuditViewModel(
 
     private val selectedTab = MutableStateFlow(AuditFilterTab.ALL)
     private val searchQuery = MutableStateFlow("")
-    private val expandedExtraId = MutableStateFlow<String?>(null)
     private val busyActionKey = MutableStateFlow<String?>(null)
     private val feedbackState = MutableStateFlow<Pair<String?, Boolean>>(null to false)
     private val writeForbiddenFlag = MutableStateFlow(false)
@@ -80,7 +78,6 @@ class AuditViewModel(
     private data class LocalControls(
         val tab: AuditFilterTab,
         val query: String,
-        val expandedExtra: String?,
         val busyKey: String?,
         val feedback: Pair<String?, Boolean>,
         val writeForbidden: Boolean,
@@ -106,18 +103,16 @@ class AuditViewModel(
     private val localFlow = combine(
         selectedTab,
         searchQuery,
-        expandedExtraId,
         busyActionKey,
         feedbackState,
         writeForbiddenFlag,
-    ) { values ->
+    ) { tab, query, busyKey, feedback, writeForbidden ->
         LocalControls(
-            tab = values[0] as AuditFilterTab,
-            query = values[1] as String,
-            expandedExtra = values[2] as String?,
-            busyKey = values[3] as String?,
-            feedback = @Suppress("UNCHECKED_CAST") (values[4] as Pair<String?, Boolean>),
-            writeForbidden = values[5] as Boolean,
+            tab = tab,
+            query = query,
+            busyKey = busyKey,
+            feedback = feedback,
+            writeForbidden = writeForbidden,
         )
     }
 
@@ -150,7 +145,6 @@ class AuditViewModel(
             lastError = core.snapshotError,
             selectedTab = local.tab,
             searchQuery = local.query,
-            expandedExtraId = local.expandedExtra,
             busyActionKey = local.busyKey,
             feedbackMessage = local.feedback.first,
             isFeedbackError = local.feedback.second,
@@ -180,10 +174,6 @@ class AuditViewModel(
 
     fun updateSearchQuery(query: String) {
         searchQuery.value = query
-    }
-
-    fun toggleExtraTierPicker(extraId: String) {
-        expandedExtraId.value = if (expandedExtraId.value == extraId) null else extraId
     }
 
     fun dismissFeedback() {
@@ -242,7 +232,6 @@ class AuditViewModel(
                 )
                 container.snapshotCache.invalidate(tier.playlistId)
             }
-            expandedExtraId.value = null
             container.auditResultStore.updateResult { current ->
                 current.copy(
                     extraInCumulative = current.extraInCumulative.filterNot { extra ->
@@ -251,7 +240,61 @@ class AuditViewModel(
                 )
             }
             val mockTag = if (settings.mockDevModeEnabled) " (mock)" else ""
-            "Assigned \"${item.track.name}\" to ${tier.label}$mockTag"
+            "Added \"${item.track.name}\" to ${tier.label}$mockTag"
+        }
+    }
+
+    fun fixMoveExtraToTier(item: ExtraTrackDiscrepancy, targetTier: TierOption) {
+        executeFix(actionKey = "${item.id}:move:${targetTier.key}") { token, settings ->
+            val fromTiers = item.existingOtherTiers
+            if (settings.mockDevModeEnabled) {
+                container.mockDataProvider.addTrackToPlaylist(targetTier.playlistId, item.track, settings.playlistConfig)
+                for (sourceTier in fromTiers) {
+                    container.mockDataProvider.removeTrackFromPlaylist(
+                        sourceTier.playlistId,
+                        item.track,
+                        settings.playlistConfig,
+                    )
+                }
+            } else {
+                container.apiClient.addTrackToPlaylist(token!!, targetTier.playlistId, item.track)
+                container.cacheStore.appendTrack(
+                    container.cacheStore.playlistKey(targetTier.playlistId),
+                    item.track,
+                )
+                container.snapshotCache.invalidate(targetTier.playlistId)
+
+                for (sourceTier in fromTiers) {
+                    container.apiClient.removeTrackFromPlaylist(token, sourceTier.playlistId, item.track)
+                    container.cacheStore.removeTrack(
+                        container.cacheStore.playlistKey(sourceTier.playlistId),
+                        item.track,
+                    )
+                    container.snapshotCache.invalidate(sourceTier.playlistId)
+                }
+            }
+
+            val removedTierKeys = fromTiers.map { it.key }.toSet()
+            container.auditResultStore.updateResult { current ->
+                val remainingExtras = current.extraInCumulative.filterNot { extra ->
+                    extra.track.id == item.track.id && extra.eligibleTiers.any { it.key == targetTier.key }
+                }
+                val remainingDups = current.duplicateAcrossTiers.mapNotNull { dup ->
+                    if (dup.track.id != item.track.id) {
+                        dup
+                    } else {
+                        val kept = dup.tiers.filterNot { it.key in removedTierKeys }
+                        if (kept.size <= 1) null else dup.copy(tiers = kept)
+                    }
+                }
+                current.copy(
+                    extraInCumulative = remainingExtras,
+                    duplicateAcrossTiers = remainingDups,
+                )
+            }
+            val fromLabel = fromTiers.joinToString(", ") { it.label }
+            val mockTag = if (settings.mockDevModeEnabled) " (mock)" else ""
+            "Moved \"${item.track.name}\" from $fromLabel to ${targetTier.label}$mockTag"
         }
     }
 
@@ -271,7 +314,6 @@ class AuditViewModel(
                 )
                 container.snapshotCache.invalidate(item.cumulativePlaylistId)
             }
-            expandedExtraId.value = null
             container.auditResultStore.updateResult { current ->
                 current.copy(
                     extraInCumulative = current.extraInCumulative.filterNot { it.id == item.id },

@@ -387,6 +387,7 @@ class PlaylistAuditor(
         val tier1Ids = buildIdentitySet(tier1Tracks)
         val tier2Ids = buildIdentitySet(tier2Tracks)
         val tier3Ids = buildIdentitySet(tier3Tracks)
+        val tier4Ids = buildIdentitySet(tier4Tracks)
         val cum12Ids = buildIdentitySet(cum12Tracks)
         val cum13Ids = buildIdentitySet(cum13Tracks)
         val likedIds = buildIdentitySet(likedTracks)
@@ -426,6 +427,10 @@ class PlaylistAuditor(
             val seenExtra = mutableSetOf<String>()
             for (track in cum12Tracks) {
                 if (!matchesSet(track, union12) && seenExtra.add(track.id)) {
+                    val existingLowerTiers = buildList {
+                        if (matchesSet(track, tier3Ids)) add(tier3Opt)
+                        if (tier4Opt != null && matchesSet(track, tier4Ids)) add(tier4Opt)
+                    }
                     extraList.add(
                         ExtraTrackDiscrepancy(
                             id = "extra:cum12:${track.id}",
@@ -434,6 +439,7 @@ class PlaylistAuditor(
                             cumulativeLabel = labelFor(PlaylistRole.CUMULATIVE_12),
                             cumulativePlaylistId = config.cumulative12Id,
                             eligibleTiers = listOf(tier1Opt, tier2Opt),
+                            existingOtherTiers = existingLowerTiers,
                         ),
                     )
                 }
@@ -475,6 +481,9 @@ class PlaylistAuditor(
             val seenExtra = mutableSetOf<String>()
             for (track in cum13Tracks) {
                 if (!matchesSet(track, union13) && seenExtra.add(track.id)) {
+                    val existingLowerTiers = buildList {
+                        if (tier4Opt != null && matchesSet(track, tier4Ids)) add(tier4Opt)
+                    }
                     extraList.add(
                         ExtraTrackDiscrepancy(
                             id = "extra:cum13:${track.id}",
@@ -483,6 +492,7 @@ class PlaylistAuditor(
                             cumulativeLabel = labelFor(PlaylistRole.CUMULATIVE_13),
                             cumulativePlaylistId = config.cumulative13Id,
                             eligibleTiers = listOf(tier1Opt, tier2Opt, tier3Opt),
+                            existingOtherTiers = existingLowerTiers,
                         ),
                     )
                 }
@@ -708,7 +718,12 @@ class PlaylistAuditor(
                 if (result.extraInCumulative.isNotEmpty()) {
                     appendLine("## Extra in Cumulative Playlists (${result.extraInCumulative.size})")
                     for (item in result.extraInCumulative) {
-                        appendLine("- **${item.track.name}** — ${item.track.artists} (in ${item.cumulativeLabel})")
+                        val lowerTierInfo = if (item.existingOtherTiers.isNotEmpty()) {
+                            "; currently in ${item.existingOtherTiers.joinToString(", ") { it.label }}"
+                        } else {
+                            "; not in any source tier"
+                        }
+                        appendLine("- **${item.track.name}** — ${item.track.artists} (in ${item.cumulativeLabel}$lowerTierInfo)")
                     }
                     appendLine()
                 }

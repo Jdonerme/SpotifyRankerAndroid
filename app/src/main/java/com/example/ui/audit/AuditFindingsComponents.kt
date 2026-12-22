@@ -1,6 +1,5 @@
 package com.example.ui.audit
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,8 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -153,16 +151,28 @@ fun MissingDiscrepancyCard(
 @Composable
 fun ExtraDiscrepancyCard(
     item: ExtraTrackDiscrepancy,
-    isPickerExpanded: Boolean,
     busyActionKey: String?,
-    onTogglePicker: () -> Unit,
     onAddToTier: (TierOption) -> Unit,
+    onMoveToTier: (TierOption) -> Unit,
     onRemove: () -> Unit,
 ) {
     val studio = LocalStudioColors.current
     val context = LocalContext.current
     val anyBusy = busyActionKey != null
+    val targetTier = item.defaultTargetTier
+    val isInLowerTier = item.existingOtherTiers.isNotEmpty()
     val isRemoving = busyActionKey == "${item.id}:remove"
+    val isPrimaryBusy = targetTier != null && (
+        busyActionKey == "${item.id}:add:${targetTier.key}" ||
+            busyActionKey == "${item.id}:move:${targetTier.key}"
+        )
+
+    val shortTargetTierName = targetTier?.let { shortTierLabel(it) } ?: "Tier"
+    val shortCumName = when (item.cumulativeRoleKey) {
+        "cumulative12" -> "Cum. 1-2"
+        "cumulative13" -> "Cum. 1-3"
+        else -> "Cumulative"
+    }
 
     StudioCard(contentPadding = 12.dp) {
         Row(
@@ -191,7 +201,12 @@ fun ExtraDiscrepancyCard(
                 )
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
-                    text = "Extra in ${item.cumulativeLabel} · Not in source tiers",
+                    text = if (isInLowerTier) {
+                        val lowerLabels = item.existingOtherTiers.joinToString(", ") { it.label }
+                        "In ${item.cumulativeLabel} · Currently in $lowerLabels"
+                    } else {
+                        "Extra in ${item.cumulativeLabel} · Not in any source tier"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = studio.rose,
                     maxLines = 2,
@@ -211,27 +226,59 @@ fun ExtraDiscrepancyCard(
         }
 
         Spacer(modifier = Modifier.height(10.dp))
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            OutlinedButton(
-                onClick = onTogglePicker,
-                enabled = !item.track.isLocal && !anyBusy,
-                border = BorderStroke(1.dp, studio.emerald.copy(alpha = 0.5f)),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.emerald),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                modifier = Modifier.testTag("fix_extra_picker_${item.id}"),
-            ) {
-                Text("Add to Tier", style = MaterialTheme.typography.labelMedium)
-                Spacer(modifier = Modifier.width(4.dp))
-                Icon(
-                    imageVector = if (isPickerExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
+            if (targetTier != null) {
+                Button(
+                    onClick = {
+                        if (isInLowerTier) {
+                            onMoveToTier(targetTier)
+                        } else {
+                            onAddToTier(targetTier)
+                        }
+                    },
+                    enabled = !item.track.isLocal && !anyBusy,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = studio.emeraldContainer,
+                        contentColor = studio.emerald,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.testTag(
+                        if (isInLowerTier) {
+                            "fix_extra_move_${item.id}_${targetTier.key}"
+                        } else {
+                            "fix_extra_add_${item.id}_${targetTier.key}"
+                        },
+                    ),
+                ) {
+                    if (isPrimaryBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(15.dp),
+                            strokeWidth = 2.dp,
+                            color = studio.emerald,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (isInLowerTier) Icons.Rounded.DriveFileMove else Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (isInLowerTier) {
+                                "Move to $shortTargetTierName"
+                            } else {
+                                "Add to $shortTargetTierName"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
             }
+
             OutlinedButton(
                 onClick = onRemove,
                 enabled = !anyBusy,
@@ -253,52 +300,19 @@ fun ExtraDiscrepancyCard(
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Remove", style = MaterialTheme.typography.labelMedium)
-                }
-            }
-        }
-
-        AnimatedVisibility(visible = isPickerExpanded) {
-            Column(modifier = Modifier.padding(top = 10.dp)) {
-                HorizontalDivider(color = studio.border)
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "Assign to eligible tier:",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    for (tier in item.eligibleTiers) {
-                        val isAddingTier = busyActionKey == "${item.id}:add:${tier.key}"
-                        Button(
-                            onClick = { onAddToTier(tier) },
-                            enabled = !anyBusy,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = studio.emeraldContainer,
-                                contentColor = studio.emerald,
-                            ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            modifier = Modifier.testTag("fix_extra_assign_${item.id}_${tier.key}"),
-                        ) {
-                            if (isAddingTier) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp,
-                                    color = studio.emerald,
-                                )
-                            } else {
-                                Text(tier.label, style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                    }
+                    Text("Remove from $shortCumName", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
     }
+}
+
+private fun shortTierLabel(tier: TierOption): String = when (tier.key) {
+    "tier1" -> "Tier 1"
+    "tier2" -> "Tier 2"
+    "tier3" -> "Tier 3"
+    "tier4" -> "Tier 4"
+    else -> tier.label
 }
 
 @OptIn(ExperimentalLayoutApi::class)
