@@ -17,6 +17,7 @@ import com.example.data.store.Phase3TuningConfig
 import com.example.data.store.PlaylistConfig
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
+import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
@@ -73,30 +74,34 @@ class RankerBackupManager(
 ) {
     private val adapter = moshi.adapter(RankerBackupPayload::class.java)
 
+    suspend fun buildPayload(): RankerBackupPayload = withContext(Dispatchers.IO) {
+        val settings = settingsStore.current()
+        RankerBackupPayload(
+            schemaVersion = RankerBackupPayload.CURRENT_SCHEMA_VERSION,
+            exportedAtMs = System.currentTimeMillis(),
+            tierCount = settings.tierCount,
+            appMode = settings.appMode,
+            singlePlaylistId = settings.singlePlaylistId,
+            singlePlaylistSeedStyle = settings.singlePlaylistSeedStyle,
+            backgroundSyncMinutes = settings.backgroundSyncMinutes,
+            playlistConfig = settings.playlistConfig,
+            modifierConfig = settings.modifierConfig,
+            modifierRules = settings.modifierRules,
+            phase3Config = settings.phase3Config,
+            listenMoreConfig = settings.listenMoreConfig,
+            effectiveRotationConfig = settings.effectiveRotationConfig,
+            tracks = rankerDao.getAllTracksOnce(),
+            playEvents = rankerDao.getAllPlayEventsOnce(),
+            rankingSessions = rankerDao.getAllSessionsOnce(),
+            comparisonLogs = rankerDao.getAllComparisonLogsOnce(),
+            // Exclude replaceable playlist cache snapshots so exports stay lean at 12k+ tracks
+            playlistSnapshots = emptyList(),
+        )
+    }
+
     suspend fun exportToUri(contentResolver: ContentResolver, uri: Uri): RankerBackupPayload =
         withContext(Dispatchers.IO) {
-            val settings = settingsStore.current()
-            val payload = RankerBackupPayload(
-                schemaVersion = RankerBackupPayload.CURRENT_SCHEMA_VERSION,
-                exportedAtMs = System.currentTimeMillis(),
-                tierCount = settings.tierCount,
-                appMode = settings.appMode,
-                singlePlaylistId = settings.singlePlaylistId,
-                singlePlaylistSeedStyle = settings.singlePlaylistSeedStyle,
-                backgroundSyncMinutes = settings.backgroundSyncMinutes,
-                playlistConfig = settings.playlistConfig,
-                modifierConfig = settings.modifierConfig,
-                modifierRules = settings.modifierRules,
-                phase3Config = settings.phase3Config,
-                listenMoreConfig = settings.listenMoreConfig,
-                effectiveRotationConfig = settings.effectiveRotationConfig,
-                tracks = rankerDao.getAllTracksOnce(),
-                playEvents = rankerDao.getAllPlayEventsOnce(),
-                rankingSessions = rankerDao.getAllSessionsOnce(),
-                comparisonLogs = rankerDao.getAllComparisonLogsOnce(),
-                // Exclude replaceable playlist cache snapshots so exports stay lean at 12k+ tracks
-                playlistSnapshots = emptyList(),
-            )
+            val payload = buildPayload()
             val stream = contentResolver.openOutputStream(uri, "wt")
                 ?: throw IllegalStateException("Could not open output file for writing.")
             stream.sink().buffer().use { sink ->
@@ -106,12 +111,32 @@ class RankerBackupManager(
             payload
         }
 
+    /**
+     * Streams the backup JSON directly into a local staging file (for Google Drive upload) and
+     * returns the payload alongside its exact serialized byte length.
+     */
+    suspend fun exportToTempFile(destFile: File): Pair<RankerBackupPayload, Long> =
+        withContext(Dispatchers.IO) {
+            destFile.parentFile?.mkdirs()
+            val payload = buildPayload()
+            destFile.sink().buffer().use { sink ->
+                adapter.toJson(sink, payload)
+                sink.flush()
+            }
+            payload to destFile.length()
+        }
+
     suspend fun parseAndValidate(contentResolver: ContentResolver, uri: Uri): BackupPreview =
         withContext(Dispatchers.IO) {
             val stream = contentResolver.openInputStream(uri)
                 ?: throw IllegalStateException("Could not open selected backup file.")
+            stream.use { parseAndValidateStream(it) }
+        }
+
+    suspend fun parseAndValidateStream(inputStream: InputStream): BackupPreview =
+        withContext(Dispatchers.IO) {
             val payload = try {
-                BoundedInputStream(stream, MAX_BACKUP_BYTES).source().buffer().use { source ->
+                BoundedInputStream(inputStream, MAX_BACKUP_BYTES).source().buffer().use { source ->
                     adapter.fromJson(source)
                 }
             } catch (e: BackupTooLargeException) {

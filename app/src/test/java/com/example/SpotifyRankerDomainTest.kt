@@ -779,6 +779,136 @@ class SpotifyRankerDomainTest {
         )
     }
 
+    @Test
+    fun `driveBackupEngine retention planner keeps all under 30d and only first backup per older calendar month`() {
+        val utc = java.util.TimeZone.getTimeZone("UTC")
+        fun utcMs(year: Int, month: Int, day: Int, hour: Int = 12): Long =
+            java.util.Calendar.getInstance(utc).apply {
+                set(year, month - 1, day, hour, 0, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }.timeInMillis
+
+        val now = utcMs(2026, 6, 15, 12) // 30-day cutoff is 2026-05-16 12:00 UTC
+
+        val recent1 = com.example.data.drive.DriveBackupFile("r1", "spotify-ranker-20260614.json", utcMs(2026, 6, 14), 1000)
+        val recent2 = com.example.data.drive.DriveBackupFile("r2", "spotify-ranker-20260520.json", utcMs(2026, 5, 20), 1000)
+        // Older than 30 days in May 2026: May 2 (earliest -> keep) and May 10 (delete)
+        val mayFirst = com.example.data.drive.DriveBackupFile("may_02", "spotify-ranker-20260502.json", utcMs(2026, 5, 2), 1000)
+        val mayLater = com.example.data.drive.DriveBackupFile("may_10", "spotify-ranker-20260510.json", utcMs(2026, 5, 10), 1000)
+        // Older than 30 days in April 2026: Apr 1 (earliest -> keep), Apr 12 & Apr 28 (delete)
+        val aprFirst = com.example.data.drive.DriveBackupFile("apr_01", "spotify-ranker-20260401.json", utcMs(2026, 4, 1), 1000)
+        val aprMid = com.example.data.drive.DriveBackupFile("apr_12", "spotify-ranker-20260412.json", utcMs(2026, 4, 12), 1000)
+        val aprLate = com.example.data.drive.DriveBackupFile("apr_28", "spotify-ranker-20260428.json", utcMs(2026, 4, 28), 1000)
+
+        val plan = com.example.domain.DriveBackupEngine.planRetentionPruning(
+            files = listOf(recent1, recent2, mayLater, mayFirst, aprLate, aprFirst, aprMid),
+            nowMs = now,
+        )
+
+        assertEquals(setOf("r1", "r2", "may_02", "apr_01"), plan.keptFiles.map { it.id }.toSet())
+        assertEquals(setOf("may_10", "apr_12", "apr_28"), plan.filesToDelete.map { it.id }.toSet())
+        assertEquals(setOf("may_02", "apr_01"), plan.monthlyArchiveIds)
+        assertTrue(plan.keptFiles.first { it.id == "apr_01" }.isMonthlyArchive)
+        assertFalse(plan.keptFiles.first { it.id == "r1" }.isMonthlyArchive)
+    }
+
+    @Test
+    fun `driveBackupEngine daily auto-backup triggers once per day only when DB changed and config sanitizes defaults`() {
+        val utc = java.util.TimeZone.getTimeZone("UTC")
+        val day1 = 1_780_000_000_000L
+        val day2 = day1 + 86_400_000L
+        val day1Key = com.example.domain.DriveBackupEngine.formatDayKey(day1, utc)
+        val day2Key = com.example.domain.DriveBackupEngine.formatDayKey(day2, utc)
+
+        // Defaults & clamping
+        val defaultCfg = com.example.data.store.DriveBackupConfig()
+        assertEquals(5, defaultCfg.largeFilePromptMb)
+        assertEquals("Spotify Ranker Backups", com.example.data.store.DriveBackupConfig.BACKUP_FOLDER_NAME)
+        assertEquals(1, defaultCfg.copy(largeFilePromptMb = 0).sanitized().largeFilePromptMb)
+        assertEquals(50, defaultCfg.copy(largeFilePromptMb = 999).sanitized().largeFilePromptMb)
+
+        // Disconnected or empty DB -> never runs
+        assertFalse(
+            com.example.domain.DriveBackupEngine.shouldRunDailyAutoBackup(
+                config = defaultCfg,
+                trackCount = 100,
+                latestDataChangeMs = day1,
+                nowMs = day1,
+                timeZone = utc,
+            ),
+        )
+        val connected = defaultCfg.copy(isConnected = true, autoBackupEnabled = true)
+        assertFalse(
+            com.example.domain.DriveBackupEngine.shouldRunDailyAutoBackup(
+                config = connected,
+                trackCount = 0,
+                latestDataChangeMs = day1,
+                nowMs = day1,
+                timeZone = utc,
+            ),
+        )
+
+        // Connected with tracks and no prior backup -> runs
+        assertTrue(
+            com.example.domain.DriveBackupEngine.shouldRunDailyAutoBackup(
+                config = connected,
+                trackCount = 50,
+                latestDataChangeMs = day1 - 10_000L,
+                nowMs = day1,
+                timeZone = utc,
+            ),
+        )
+
+        // Already backed up today -> false even if DB changed
+        val backedUpDay1 = connected.copy(
+            lastBackupAtMs = day1,
+            lastBackedUpDataVersionMs = day1 - 1_000L,
+        )
+        assertFalse(
+            com.example.domain.DriveBackupEngine.shouldRunDailyAutoBackup(
+                config = backedUpDay1,
+                trackCount = 50,
+                latestDataChangeMs = day1 + 5_000L,
+                nowMs = day1 + 10_000L,
+                timeZone = utc,
+            ),
+        )
+
+        // Next day, DB UNCHANGED since last backup -> false
+        assertFalse(
+            com.example.domain.DriveBackupEngine.shouldRunDailyAutoBackup(
+                config = backedUpDay1,
+                trackCount = 50,
+                latestDataChangeMs = day1 - 1_000L,
+                nowMs = day2,
+                timeZone = utc,
+            ),
+        )
+
+        // Next day, DB CHANGED since last backup -> true
+        assertTrue(
+            com.example.domain.DriveBackupEngine.shouldRunDailyAutoBackup(
+                config = backedUpDay1,
+                trackCount = 50,
+                latestDataChangeMs = day2 - 60_000L,
+                nowMs = day2,
+                timeZone = utc,
+            ),
+        )
+
+        // Next day, already prompted & postponed today -> false
+        assertFalse(
+            com.example.domain.DriveBackupEngine.shouldRunDailyAutoBackup(
+                config = backedUpDay1.copy(lastPromptedDayKey = day2Key),
+                trackCount = 50,
+                latestDataChangeMs = day2 - 60_000L,
+                nowMs = day2,
+                timeZone = utc,
+            ),
+        )
+        assertTrue(day1Key != day2Key)
+    }
+
     private fun sampleTrackElo(
         id: String,
         title: String,

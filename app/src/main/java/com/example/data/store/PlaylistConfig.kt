@@ -177,6 +177,36 @@ data class EffectiveRotationConfig(
     }
 }
 
+/**
+ * Configuration and status for automatic Google Drive JSON cloud backups.
+ * Backups live in a visible `Spotify Ranker Backups` folder via least-privilege `drive.file` scope.
+ */
+data class DriveBackupConfig(
+    val isConnected: Boolean = false,
+    val connectedEmail: String? = null,
+    val folderId: String? = null,
+    val autoBackupEnabled: Boolean = true,
+    val warnOnCellular: Boolean = true,
+    val largeFilePromptMb: Int = DEFAULT_LARGE_FILE_PROMPT_MB,
+    val lastBackupAtMs: Long? = null,
+    val lastBackupSizeBytes: Long? = null,
+    val lastBackupFileName: String? = null,
+    val lastBackedUpDataVersionMs: Long? = null,
+    val lastPromptedDayKey: String? = null,
+    val lastAutoBackupNote: String? = null,
+) {
+    fun sanitized(): DriveBackupConfig = copy(
+        connectedEmail = connectedEmail?.trim()?.takeIf { it.isNotEmpty() },
+        folderId = folderId?.trim()?.takeIf { it.isNotEmpty() },
+        largeFilePromptMb = largeFilePromptMb.coerceIn(1, 50),
+    )
+
+    companion object {
+        const val DEFAULT_LARGE_FILE_PROMPT_MB = 5
+        const val BACKUP_FOLDER_NAME = "Spotify Ranker Backups"
+    }
+}
+
 private val SPOTIFY_PLAYLIST_URL_REGEX =
     Regex("""(?:open\.spotify\.com/(?:user/[^/]+/)?playlist/|spotify:playlist:)([A-Za-z0-9]+)""")
 private val RAW_ID_REGEX = Regex("""^[A-Za-z0-9_-]{10,40}$""")

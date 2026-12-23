@@ -314,6 +314,16 @@ fun SettingsScreen(
         )
     }
 
+    if (state.driveState.showRestorePicker) {
+        DriveRestorePickerDialog(
+            isLoading = state.driveState.isListingFiles,
+            files = state.driveState.remoteFiles,
+            onRefresh = { viewModel.openDriveRestorePicker(context) },
+            onSelectFile = { file -> viewModel.selectDriveBackupForRestore(context, file) },
+            onDismiss = { viewModel.closeDriveRestorePicker() },
+        )
+    }
+
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
@@ -1345,6 +1355,23 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+
+            // 8b. Google Drive Automatic Cloud Backups Card
+            item(key = "google_drive_backup_card") {
+                GoogleDriveBackupCard(
+                    config = state.settings.driveBackupConfig,
+                    driveState = state.driveState,
+                    isMockMode = state.settings.mockDevModeEnabled,
+                    recentSavedSection = recentSavedSection,
+                    onConnect = { viewModel.startDriveConnect(context) },
+                    onDisconnect = { viewModel.disconnectDrive(context) },
+                    onBackupNow = { viewModel.runManualDriveBackup(context) },
+                    onOpenRestorePicker = { viewModel.openDriveRestorePicker(context) },
+                    onSavePreferences = { autoBackup, warnCellular, largeMb ->
+                        viewModel.saveDriveBackupPreferences(autoBackup, warnCellular, largeMb)
+                    },
+                )
             }
 
             // 9. Developer Cache Mode Card (non-configurable internal snapshot_id cache hidden)

@@ -41,6 +41,24 @@ interface RankerDao {
     @Query("SELECT COUNT(*) FROM track_elo")
     fun observeTrackCount(): Flow<Int>
 
+    @Query("SELECT COUNT(*) FROM track_elo")
+    suspend fun getTrackCountOnce(): Int
+
+    @Query(
+        """
+        SELECT MAX(ts) FROM (
+            SELECT MAX(updatedAt) AS ts FROM track_elo
+            UNION ALL
+            SELECT MAX(playedAt) AS ts FROM play_event
+            UNION ALL
+            SELECT MAX(createdAt) AS ts FROM comparison_log
+            UNION ALL
+            SELECT MAX(endedAt) AS ts FROM ranking_session
+        )
+        """
+    )
+    suspend fun getLatestDataChangeTimestampMs(): Long?
+
     @Query("SELECT currentTier, COUNT(*) AS trackCount FROM track_elo GROUP BY currentTier")
     fun observeTierCounts(): Flow<List<TierCountRow>>
 

@@ -1,13 +1,18 @@
 package com.example.ui.settings
 
+import android.app.Activity
 import android.content.ContentResolver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentSender
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
 import com.example.data.auth.SpotifyAuthState
+import com.example.data.drive.DriveAuthOutcome
+import com.example.data.drive.DriveBackupFile
 import com.example.data.store.AppSettings
 import com.example.data.store.CacheSummary
 import com.example.data.store.EffectiveRotationConfig
@@ -16,7 +21,9 @@ import com.example.data.store.ListenMoreConfig
 import com.example.data.store.Phase3TuningConfig
 import com.example.data.store.PlaylistConfig
 import com.example.domain.BackupPreview
+import com.example.domain.DriveBackupEngine
 import com.example.domain.HistorySyncWorker
+import com.example.domain.StagedDriveBackup
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -32,6 +39,23 @@ data class SettingsStatusFeedback(
     val sectionKey: String? = null,
 )
 
+enum class PendingDriveAction {
+    CONNECT,
+    MANUAL_BACKUP,
+    AUTO_BACKUP,
+    LIST_RESTORE,
+}
+
+data class DriveBackupUiState(
+    val isWorking: Boolean = false,
+    val isListingFiles: Boolean = false,
+    val showRestorePicker: Boolean = false,
+    val remoteFiles: List<DriveBackupFile> = emptyList(),
+    val pendingGuardrailBackup: StagedDriveBackup? = null,
+    val pendingConsentIntent: IntentSender? = null,
+    val pendingConsentAction: PendingDriveAction? = null,
+)
+
 data class SettingsUiState(
     val authState: SpotifyAuthState = SpotifyAuthState(),
     val settings: AppSettings = AppSettings(),
@@ -40,6 +64,7 @@ data class SettingsUiState(
     val isBusy: Boolean = false,
     val pendingImportPreview: BackupPreview? = null,
     val statusFeedback: SettingsStatusFeedback? = null,
+    val driveState: DriveBackupUiState = DriveBackupUiState(),
 ) {
     val statusMessage: String?
         get() = statusFeedback?.message
@@ -56,6 +81,10 @@ class SettingsViewModel(
     private val isBusy = MutableStateFlow(false)
     private val pendingImportPreview = MutableStateFlow<BackupPreview?>(null)
     private val statusFeedback = MutableStateFlow<SettingsStatusFeedback?>(null)
+    private val driveUiState = MutableStateFlow(DriveBackupUiState())
+
+    private var stagedAwaitingConsent: StagedDriveBackup? = null
+    private var lastAutoCheckDayKey: String? = null
 
     private data class CoreSettings(
         val auth: SpotifyAuthState,
@@ -78,7 +107,8 @@ class SettingsViewModel(
         isBusy,
         pendingImportPreview,
         statusFeedback,
-    ) { core, busy, preview, feedback ->
+        driveUiState,
+    ) { core, busy, preview, feedback, drive ->
         SettingsUiState(
             authState = core.auth,
             settings = core.settings,
@@ -87,6 +117,7 @@ class SettingsViewModel(
             isBusy = busy,
             pendingImportPreview = preview,
             statusFeedback = feedback,
+            driveState = drive,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -365,6 +396,430 @@ class SettingsViewModel(
 
     fun dismissStatus() {
         statusFeedback.value = null
+    }
+
+    // ---- Google Drive Automatic Cloud Backups ----
+
+    fun startDriveConnect(context: Context) {
+        if (driveUiState.value.isWorking) return
+        viewModelScope.launch {
+            driveUiState.value = driveUiState.value.copy(isWorking = true)
+            try {
+                val settings = container.settingsStore.current()
+                when (val outcome = container.googleDriveAuthManager.authorize(context, settings.mockDevModeEnabled)) {
+                    is DriveAuthOutcome.Authorized -> {
+                        completeDriveConnect(outcome.accessToken, settings.mockDevModeEnabled)
+                    }
+                    is DriveAuthOutcome.NeedsConsent -> {
+                        driveUiState.value = driveUiState.value.copy(
+                            isWorking = false,
+                            pendingConsentIntent = outcome.intentSender,
+                            pendingConsentAction = PendingDriveAction.CONNECT,
+                        )
+                    }
+                    is DriveAuthOutcome.Error -> {
+                        driveUiState.value = driveUiState.value.copy(isWorking = false)
+                        emitStatus(outcome.message, isError = true)
+                    }
+                }
+            } catch (err: Exception) {
+                driveUiState.value = driveUiState.value.copy(isWorking = false)
+                emitStatus(err.message ?: "Unable to connect Google Drive.", isError = true)
+            }
+        }
+    }
+
+    fun onDriveConsentResult(context: Context, resultCode: Int, data: Intent?) {
+        val action = driveUiState.value.pendingConsentAction
+        driveUiState.value = driveUiState.value.copy(
+            pendingConsentIntent = null,
+            pendingConsentAction = null,
+        )
+        if (resultCode != Activity.RESULT_OK) {
+            container.driveBackupEngine.cleanupStagedFile(stagedAwaitingConsent)
+            stagedAwaitingConsent = null
+            val detailedError = if (data != null) {
+                (container.googleDriveAuthManager.parseConsentResult(context, data) as? DriveAuthOutcome.Error)?.message
+            } else {
+                null
+            }
+            emitStatus(
+                detailedError
+                    ?: "Google Drive sign-in was canceled or blocked. Make sure an Android OAuth 2.0 Client ID for com.aistudio.spotifyranker.k7m2px + your APK SHA-1 is created in Google Cloud Console.",
+                isError = true,
+            )
+            return
+        }
+
+        viewModelScope.launch {
+            val settings = container.settingsStore.current()
+            when (val outcome = container.googleDriveAuthManager.parseConsentResult(context, data)) {
+                is DriveAuthOutcome.Authorized -> {
+                    when (action) {
+                        PendingDriveAction.CONNECT -> {
+                            driveUiState.value = driveUiState.value.copy(isWorking = true)
+                            completeDriveConnect(outcome.accessToken, settings.mockDevModeEnabled)
+                        }
+                        PendingDriveAction.MANUAL_BACKUP, PendingDriveAction.AUTO_BACKUP -> {
+                            val staged = stagedAwaitingConsent
+                            stagedAwaitingConsent = null
+                            if (staged != null) {
+                                executeStagedUploadWithToken(staged, outcome.accessToken, settings.mockDevModeEnabled)
+                            }
+                        }
+                        PendingDriveAction.LIST_RESTORE -> {
+                            fetchRemoteBackupsWithToken(outcome.accessToken, settings.mockDevModeEnabled)
+                        }
+                        null -> Unit
+                    }
+                }
+                is DriveAuthOutcome.Error -> {
+                    container.driveBackupEngine.cleanupStagedFile(stagedAwaitingConsent)
+                    stagedAwaitingConsent = null
+                    emitStatus(outcome.message, isError = true)
+                }
+                is DriveAuthOutcome.NeedsConsent -> {
+                    container.driveBackupEngine.cleanupStagedFile(stagedAwaitingConsent)
+                    stagedAwaitingConsent = null
+                    emitStatus("Google Drive requires additional consent. Try connecting again.", isError = true)
+                }
+            }
+        }
+    }
+
+    fun disconnectDrive(context: Context) {
+        viewModelScope.launch {
+            container.googleDriveAuthManager.clearCachedToken(context)
+            container.settingsStore.updateDriveConnection(isConnected = false)
+            container.driveBackupEngine.cleanupStagedFile(driveUiState.value.pendingGuardrailBackup)
+            container.driveBackupEngine.cleanupStagedFile(stagedAwaitingConsent)
+            stagedAwaitingConsent = null
+            driveUiState.value = DriveBackupUiState()
+            emitStatus("Disconnected from Google Drive.")
+        }
+    }
+
+    fun saveDriveBackupPreferences(
+        autoBackupEnabled: Boolean,
+        warnOnCellular: Boolean,
+        largeFilePromptMb: Int,
+    ) {
+        viewModelScope.launch {
+            container.settingsStore.updateDriveBackupPreferences(
+                autoBackupEnabled = autoBackupEnabled,
+                warnOnCellular = warnOnCellular,
+                largeFilePromptMb = largeFilePromptMb,
+            )
+            emitStatus("Google Drive backup rules saved.", sectionKey = "drive_backup")
+        }
+    }
+
+    fun runManualDriveBackup(context: Context, bypassGuardrails: Boolean = false) {
+        if (driveUiState.value.isWorking || isBusy.value) return
+        viewModelScope.launch {
+            driveUiState.value = driveUiState.value.copy(isWorking = true)
+            try {
+                val trackCount = container.rankerDao.getTrackCountOnce()
+                if (trackCount <= 0) {
+                    driveUiState.value = driveUiState.value.copy(isWorking = false)
+                    emitStatus("Seed your Elo database before backing up to Google Drive.", isError = true)
+                    return@launch
+                }
+
+                val staged = container.driveBackupEngine.stageBackup(isAutoTrigger = false)
+                if (!staged.networkStatus.isOnline) {
+                    container.driveBackupEngine.cleanupStagedFile(staged)
+                    driveUiState.value = driveUiState.value.copy(isWorking = false)
+                    emitStatus("You appear to be offline. Connect to a network to back up to Google Drive.", isError = true)
+                    return@launch
+                }
+
+                if (!bypassGuardrails && staged.needsUserConfirmation) {
+                    driveUiState.value = driveUiState.value.copy(
+                        isWorking = false,
+                        pendingGuardrailBackup = staged,
+                    )
+                    return@launch
+                }
+
+                authorizeAndUploadStaged(context, staged, PendingDriveAction.MANUAL_BACKUP)
+            } catch (err: Exception) {
+                driveUiState.value = driveUiState.value.copy(isWorking = false)
+                emitStatus(err.message ?: "Google Drive backup failed.", isError = true)
+            }
+        }
+    }
+
+    /**
+     * Triggered once per calendar day when the app opens/resumes. Runs silently when on unmetered
+     * Wi-Fi and below the size threshold, or raises the Wi-Fi / large-file confirmation dialog.
+     */
+    fun checkAppOpenAutoBackup(context: Context) {
+        val todayKey = DriveBackupEngine.formatDayKey(System.currentTimeMillis())
+        if (lastAutoCheckDayKey == todayKey) return
+        if (driveUiState.value.isWorking || driveUiState.value.pendingGuardrailBackup != null) return
+
+        viewModelScope.launch {
+            val eligible = runCatching { container.driveBackupEngine.isEligibleForDailyAutoBackup() }
+                .getOrDefault(false)
+            if (!eligible) {
+                lastAutoCheckDayKey = todayKey
+                return@launch
+            }
+
+            val settings = container.settingsStore.current()
+            val net = container.driveBackupEngine.checkNetworkStatus()
+            if (!settings.mockDevModeEnabled && !net.isOnline) {
+                // Leave lastAutoCheckDayKey unset so it can retry once connectivity returns
+                return@launch
+            }
+
+            lastAutoCheckDayKey = todayKey
+            driveUiState.value = driveUiState.value.copy(isWorking = true)
+            try {
+                val staged = container.driveBackupEngine.stageBackup(isAutoTrigger = true)
+                if (staged.needsUserConfirmation) {
+                    driveUiState.value = driveUiState.value.copy(
+                        isWorking = false,
+                        pendingGuardrailBackup = staged,
+                    )
+                    return@launch
+                }
+
+                when (val outcome = container.googleDriveAuthManager.authorize(context, settings.mockDevModeEnabled)) {
+                    is DriveAuthOutcome.Authorized -> {
+                        executeStagedUploadWithToken(
+                            staged = staged,
+                            accessToken = outcome.accessToken,
+                            mockDevModeEnabled = settings.mockDevModeEnabled,
+                            silentOnSuccess = true,
+                        )
+                    }
+                    is DriveAuthOutcome.NeedsConsent -> {
+                        container.driveBackupEngine.cleanupStagedFile(staged)
+                        driveUiState.value = driveUiState.value.copy(isWorking = false)
+                        container.settingsStore.recordDrivePromptedDay(
+                            dayKey = todayKey,
+                            note = "Reconnect Google Drive in Settings to resume auto-backup",
+                        )
+                    }
+                    is DriveAuthOutcome.Error -> {
+                        container.driveBackupEngine.cleanupStagedFile(staged)
+                        driveUiState.value = driveUiState.value.copy(isWorking = false)
+                    }
+                }
+            } catch (_: Exception) {
+                driveUiState.value = driveUiState.value.copy(isWorking = false)
+            }
+        }
+    }
+
+    fun confirmPendingDriveBackup(context: Context) {
+        val staged = driveUiState.value.pendingGuardrailBackup ?: return
+        driveUiState.value = driveUiState.value.copy(
+            pendingGuardrailBackup = null,
+            isWorking = true,
+        )
+        viewModelScope.launch {
+            val action = if (staged.isAutoTrigger) {
+                PendingDriveAction.AUTO_BACKUP
+            } else {
+                PendingDriveAction.MANUAL_BACKUP
+            }
+            authorizeAndUploadStaged(context, staged, action)
+        }
+    }
+
+    fun dismissPendingDriveBackupForToday() {
+        val staged = driveUiState.value.pendingGuardrailBackup ?: return
+        container.driveBackupEngine.cleanupStagedFile(staged)
+        driveUiState.value = driveUiState.value.copy(pendingGuardrailBackup = null)
+        if (staged.isAutoTrigger) {
+            val todayKey = DriveBackupEngine.formatDayKey(System.currentTimeMillis())
+            val reason = when {
+                staged.triggersNonWifiPrompt && staged.triggersLargeFilePrompt -> "waiting for Wi-Fi / large file"
+                staged.triggersNonWifiPrompt -> "waiting for Wi-Fi"
+                else -> "skipped large backup today"
+            }
+            viewModelScope.launch {
+                container.settingsStore.recordDrivePromptedDay(
+                    dayKey = todayKey,
+                    note = "Auto-backup postponed ($reason)",
+                )
+            }
+        }
+    }
+
+    fun openDriveRestorePicker(context: Context) {
+        if (driveUiState.value.isWorking || driveUiState.value.isListingFiles) return
+        viewModelScope.launch {
+            driveUiState.value = driveUiState.value.copy(
+                showRestorePicker = true,
+                isListingFiles = true,
+            )
+            try {
+                val settings = container.settingsStore.current()
+                when (val outcome = container.googleDriveAuthManager.authorize(context, settings.mockDevModeEnabled)) {
+                    is DriveAuthOutcome.Authorized -> {
+                        fetchRemoteBackupsWithToken(outcome.accessToken, settings.mockDevModeEnabled)
+                    }
+                    is DriveAuthOutcome.NeedsConsent -> {
+                        driveUiState.value = driveUiState.value.copy(
+                            isListingFiles = false,
+                            showRestorePicker = false,
+                            pendingConsentIntent = outcome.intentSender,
+                            pendingConsentAction = PendingDriveAction.LIST_RESTORE,
+                        )
+                    }
+                    is DriveAuthOutcome.Error -> {
+                        driveUiState.value = driveUiState.value.copy(
+                            isListingFiles = false,
+                            showRestorePicker = false,
+                        )
+                        emitStatus(outcome.message, isError = true)
+                    }
+                }
+            } catch (err: Exception) {
+                driveUiState.value = driveUiState.value.copy(
+                    isListingFiles = false,
+                    showRestorePicker = false,
+                )
+                emitStatus(err.message ?: "Unable to load Google Drive backups.", isError = true)
+            }
+        }
+    }
+
+    fun closeDriveRestorePicker() {
+        driveUiState.value = driveUiState.value.copy(showRestorePicker = false)
+    }
+
+    fun selectDriveBackupForRestore(context: Context, file: DriveBackupFile) {
+        if (isBusy.value || driveUiState.value.isWorking) return
+        viewModelScope.launch {
+            driveUiState.value = driveUiState.value.copy(
+                showRestorePicker = false,
+                isWorking = true,
+            )
+            isBusy.value = true
+            try {
+                val settings = container.settingsStore.current()
+                when (val outcome = container.googleDriveAuthManager.authorize(context, settings.mockDevModeEnabled)) {
+                    is DriveAuthOutcome.Authorized -> {
+                        val preview = container.driveBackupEngine.downloadAndValidateBackup(
+                            accessToken = outcome.accessToken,
+                            file = file,
+                            mockDevModeEnabled = settings.mockDevModeEnabled,
+                        )
+                        pendingImportPreview.value = preview
+                    }
+                    is DriveAuthOutcome.NeedsConsent -> {
+                        emitStatus("Reconnect Google Drive in Settings before restoring.", isError = true)
+                    }
+                    is DriveAuthOutcome.Error -> {
+                        emitStatus(outcome.message, isError = true)
+                    }
+                }
+            } catch (err: Exception) {
+                emitStatus(err.message ?: "Failed to download or validate cloud backup.", isError = true)
+            } finally {
+                driveUiState.value = driveUiState.value.copy(isWorking = false)
+                isBusy.value = false
+            }
+        }
+    }
+
+    private suspend fun completeDriveConnect(accessToken: String, mockDevModeEnabled: Boolean) {
+        try {
+            val (email, _) = container.driveBackupEngine.verifyConnectionAndFolder(
+                accessToken = accessToken,
+                mockDevModeEnabled = mockDevModeEnabled,
+            )
+            driveUiState.value = driveUiState.value.copy(isWorking = false)
+            val who = email?.let { " ($it)" }.orEmpty()
+            emitStatus("Connected to Google Drive$who.")
+        } catch (err: Exception) {
+            driveUiState.value = driveUiState.value.copy(isWorking = false)
+            emitStatus(err.message ?: "Failed to initialize Spotify Ranker Backups folder.", isError = true)
+        }
+    }
+
+    private suspend fun authorizeAndUploadStaged(
+        context: Context,
+        staged: StagedDriveBackup,
+        action: PendingDriveAction,
+    ) {
+        val settings = container.settingsStore.current()
+        when (val outcome = container.googleDriveAuthManager.authorize(context, settings.mockDevModeEnabled)) {
+            is DriveAuthOutcome.Authorized -> {
+                executeStagedUploadWithToken(staged, outcome.accessToken, settings.mockDevModeEnabled)
+            }
+            is DriveAuthOutcome.NeedsConsent -> {
+                stagedAwaitingConsent = staged
+                driveUiState.value = driveUiState.value.copy(
+                    isWorking = false,
+                    pendingConsentIntent = outcome.intentSender,
+                    pendingConsentAction = action,
+                )
+            }
+            is DriveAuthOutcome.Error -> {
+                container.driveBackupEngine.cleanupStagedFile(staged)
+                driveUiState.value = driveUiState.value.copy(isWorking = false)
+                emitStatus(outcome.message, isError = true)
+            }
+        }
+    }
+
+    private suspend fun executeStagedUploadWithToken(
+        staged: StagedDriveBackup,
+        accessToken: String,
+        mockDevModeEnabled: Boolean,
+        silentOnSuccess: Boolean = false,
+    ) {
+        try {
+            val result = container.driveBackupEngine.uploadStagedBackup(
+                staged = staged,
+                accessToken = accessToken,
+                mockDevModeEnabled = mockDevModeEnabled,
+            )
+            driveUiState.value = driveUiState.value.copy(isWorking = false)
+            if (!silentOnSuccess) {
+                val sizeStr = DriveBackupEngine.formatFileSize(result.uploadedFile.sizeBytes)
+                val pruneStr = if (result.prunedOldCount > 0) {
+                    " · cleaned ${result.prunedOldCount} old backup(s)"
+                } else {
+                    ""
+                }
+                emitStatus("Backed up $sizeStr to Google Drive$pruneStr.")
+            }
+        } catch (err: Exception) {
+            driveUiState.value = driveUiState.value.copy(isWorking = false)
+            if (!silentOnSuccess) {
+                emitStatus(err.message ?: "Google Drive upload failed.", isError = true)
+            }
+        }
+    }
+
+    private suspend fun fetchRemoteBackupsWithToken(accessToken: String, mockDevModeEnabled: Boolean) {
+        driveUiState.value = driveUiState.value.copy(
+            showRestorePicker = true,
+            isListingFiles = true,
+        )
+        try {
+            val files = container.driveBackupEngine.listRemoteBackups(
+                accessToken = accessToken,
+                mockDevModeEnabled = mockDevModeEnabled,
+            )
+            driveUiState.value = driveUiState.value.copy(
+                isListingFiles = false,
+                remoteFiles = files,
+            )
+        } catch (err: Exception) {
+            driveUiState.value = driveUiState.value.copy(
+                isListingFiles = false,
+                showRestorePicker = false,
+            )
+            emitStatus(err.message ?: "Failed to list Google Drive backups.", isError = true)
+        }
     }
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {

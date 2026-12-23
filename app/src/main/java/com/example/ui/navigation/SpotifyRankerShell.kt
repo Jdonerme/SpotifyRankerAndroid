@@ -1,5 +1,9 @@
 package com.example.ui.navigation
 
+import android.app.Activity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +41,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +53,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -64,6 +73,7 @@ import com.example.ui.rankings.SuggestionsScreen
 import com.example.ui.rankings.SuggestionsSection
 import com.example.ui.sessions.SessionsScreen
 import com.example.ui.sessions.SessionsViewModel
+import com.example.ui.settings.DriveBackupGuardrailDialog
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.settings.SettingsViewModel
 import com.example.ui.theme.LocalStudioColors
@@ -88,6 +98,7 @@ fun SpotifyRankerShell(
     container: AppContainer,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val studio = LocalStudioColors.current
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -109,6 +120,43 @@ fun SpotifyRankerShell(
     val settings by container.settingsStore.settingsFlow.collectAsStateWithLifecycle(
         initialValue = com.example.data.store.AppSettings(),
     )
+    val settingsUiState by settingsViewModel.uiState.collectAsStateWithLifecycle()
+
+    val driveConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        settingsViewModel.onDriveConsentResult(context, result.resultCode, result.data)
+    }
+
+    LaunchedEffect(settingsUiState.driveState.pendingConsentIntent) {
+        val intentSender = settingsUiState.driveState.pendingConsentIntent ?: return@LaunchedEffect
+        runCatching {
+            driveConsentLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+        }.onFailure {
+            settingsViewModel.onDriveConsentResult(context, Activity.RESULT_CANCELED, null)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                settingsViewModel.checkAppOpenAutoBackup(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    val pendingGuardrail = settingsUiState.driveState.pendingGuardrailBackup
+    if (pendingGuardrail != null) {
+        DriveBackupGuardrailDialog(
+            staged = pendingGuardrail,
+            onBackupAnyway = { settingsViewModel.confirmPendingDriveBackup(context) },
+            onSkipOrWait = { settingsViewModel.dismissPendingDriveBackupForToday() },
+        )
+    }
 
     fun navigateToTab(tab: AppTab) {
         navController.navigate(tab.route) {

@@ -33,6 +33,7 @@ data class AppSettings(
     val phase3Config: Phase3TuningConfig = Phase3TuningConfig(),
     val listenMoreConfig: ListenMoreConfig = ListenMoreConfig(),
     val effectiveRotationConfig: EffectiveRotationConfig = EffectiveRotationConfig(),
+    val driveBackupConfig: DriveBackupConfig = DriveBackupConfig(),
     val cacheModeEnabled: Boolean = false,
     val mockDevModeEnabled: Boolean = false,
     val freezeLocalDb: Boolean = false,
@@ -115,6 +116,19 @@ class AppSettingsStore(
         val EFF_ROT_TARGET_PLAYLIST_ID = stringPreferencesKey("effective_rotation_target_playlist_id")
         val EFF_ROT_TOP_N = intPreferencesKey("effective_rotation_top_n")
 
+        val DRIVE_CONNECTED = booleanPreferencesKey("drive_backup_connected")
+        val DRIVE_EMAIL = stringPreferencesKey("drive_backup_email")
+        val DRIVE_FOLDER_ID = stringPreferencesKey("drive_backup_folder_id")
+        val DRIVE_AUTO_ENABLED = booleanPreferencesKey("drive_backup_auto_enabled")
+        val DRIVE_WARN_CELLULAR = booleanPreferencesKey("drive_backup_warn_cellular")
+        val DRIVE_LARGE_PROMPT_MB = intPreferencesKey("drive_backup_large_prompt_mb")
+        val DRIVE_LAST_BACKUP_MS = longPreferencesKey("drive_backup_last_at_ms")
+        val DRIVE_LAST_SIZE_BYTES = longPreferencesKey("drive_backup_last_size_bytes")
+        val DRIVE_LAST_FILE_NAME = stringPreferencesKey("drive_backup_last_file_name")
+        val DRIVE_LAST_DATA_VERSION_MS = longPreferencesKey("drive_backup_last_data_version_ms")
+        val DRIVE_LAST_PROMPTED_DAY = stringPreferencesKey("drive_backup_last_prompted_day")
+        val DRIVE_LAST_NOTE = stringPreferencesKey("drive_backup_last_note")
+
         val RECENTLY_PLAYED_AFTER_CURSOR = longPreferencesKey("recently_played_after_cursor")
         val LAST_HISTORY_SYNC_MS = longPreferencesKey("last_history_sync_ms")
     }
@@ -190,6 +204,21 @@ class AppSettingsStore(
                 targetPlaylistId = prefs[Keys.EFF_ROT_TARGET_PLAYLIST_ID]
                     ?: EffectiveRotationConfig.DEFAULT_TARGET_PLAYLIST_ID,
                 topN = prefs[Keys.EFF_ROT_TOP_N] ?: EffectiveRotationConfig.DEFAULT_TOP_N,
+            ),
+            driveBackupConfig = DriveBackupConfig(
+                isConnected = prefs[Keys.DRIVE_CONNECTED] ?: false,
+                connectedEmail = prefs[Keys.DRIVE_EMAIL],
+                folderId = prefs[Keys.DRIVE_FOLDER_ID],
+                autoBackupEnabled = prefs[Keys.DRIVE_AUTO_ENABLED] ?: true,
+                warnOnCellular = prefs[Keys.DRIVE_WARN_CELLULAR] ?: true,
+                largeFilePromptMb = (prefs[Keys.DRIVE_LARGE_PROMPT_MB] ?: DriveBackupConfig.DEFAULT_LARGE_FILE_PROMPT_MB)
+                    .coerceIn(1, 50),
+                lastBackupAtMs = prefs[Keys.DRIVE_LAST_BACKUP_MS],
+                lastBackupSizeBytes = prefs[Keys.DRIVE_LAST_SIZE_BYTES],
+                lastBackupFileName = prefs[Keys.DRIVE_LAST_FILE_NAME],
+                lastBackedUpDataVersionMs = prefs[Keys.DRIVE_LAST_DATA_VERSION_MS],
+                lastPromptedDayKey = prefs[Keys.DRIVE_LAST_PROMPTED_DAY],
+                lastAutoBackupNote = prefs[Keys.DRIVE_LAST_NOTE],
             ),
             cacheModeEnabled = prefs[Keys.CACHE_MODE_ENABLED] ?: false,
             mockDevModeEnabled = prefs[Keys.MOCK_DEV_MODE_ENABLED] ?: false,
@@ -343,6 +372,73 @@ class AppSettingsStore(
                 it[Keys.RECENTLY_PLAYED_AFTER_CURSOR] = afterCursorMs
             }
             it[Keys.LAST_HISTORY_SYNC_MS] = syncedAtMs
+        }
+    }
+
+    suspend fun updateDriveConnection(
+        isConnected: Boolean,
+        email: String? = null,
+        folderId: String? = null,
+    ) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.DRIVE_CONNECTED] = isConnected
+            if (!email.isNullOrBlank()) {
+                prefs[Keys.DRIVE_EMAIL] = email.trim()
+            } else if (!isConnected) {
+                prefs.remove(Keys.DRIVE_EMAIL)
+            }
+            if (!folderId.isNullOrBlank()) {
+                prefs[Keys.DRIVE_FOLDER_ID] = folderId.trim()
+            } else if (!isConnected) {
+                prefs.remove(Keys.DRIVE_FOLDER_ID)
+            }
+            if (!isConnected) {
+                prefs.remove(Keys.DRIVE_LAST_NOTE)
+            }
+        }
+    }
+
+    suspend fun updateDriveBackupPreferences(
+        autoBackupEnabled: Boolean,
+        warnOnCellular: Boolean,
+        largeFilePromptMb: Int,
+    ) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.DRIVE_AUTO_ENABLED] = autoBackupEnabled
+            prefs[Keys.DRIVE_WARN_CELLULAR] = warnOnCellular
+            prefs[Keys.DRIVE_LARGE_PROMPT_MB] = largeFilePromptMb.coerceIn(1, 50)
+        }
+    }
+
+    suspend fun recordDriveBackupResult(
+        folderId: String?,
+        backedUpAtMs: Long,
+        sizeBytes: Long,
+        fileName: String,
+        dataVersionMs: Long,
+        note: String?,
+        email: String? = null,
+    ) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.DRIVE_CONNECTED] = true
+            if (!folderId.isNullOrBlank()) prefs[Keys.DRIVE_FOLDER_ID] = folderId
+            if (!email.isNullOrBlank()) prefs[Keys.DRIVE_EMAIL] = email.trim()
+            prefs[Keys.DRIVE_LAST_BACKUP_MS] = backedUpAtMs
+            prefs[Keys.DRIVE_LAST_SIZE_BYTES] = sizeBytes
+            prefs[Keys.DRIVE_LAST_FILE_NAME] = fileName
+            prefs[Keys.DRIVE_LAST_DATA_VERSION_MS] = dataVersionMs
+            if (!note.isNullOrBlank()) {
+                prefs[Keys.DRIVE_LAST_NOTE] = note
+            }
+        }
+    }
+
+    suspend fun recordDrivePromptedDay(dayKey: String, note: String? = null) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.DRIVE_LAST_PROMPTED_DAY] = dayKey
+            if (!note.isNullOrBlank()) {
+                prefs[Keys.DRIVE_LAST_NOTE] = note
+            }
         }
     }
 }
