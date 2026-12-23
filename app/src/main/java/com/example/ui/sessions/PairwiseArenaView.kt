@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.outlined.Balance
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
@@ -158,8 +159,10 @@ fun PairwiseArenaView(
                         text = buildString {
                             if (fb.isTie) append("Tie · ")
                             append("${fb.trackATitle} ${formatSignedDelta(fb.deltaA)}")
+                            if (fb.trackALossShielded) append(" (shielded)")
                             append("  ·  ")
                             append("${fb.trackBTitle} ${formatSignedDelta(fb.deltaB)}")
+                            if (fb.trackBLossShielded) append(" (shielded)")
                         },
                         style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                         color = studio.emerald,
@@ -213,6 +216,9 @@ fun PairwiseArenaView(
                 MatchupTrackCard(
                     label = "OPTION A",
                     track = matchup.trackA,
+                    recentPlays = arena.trackARecentPlays,
+                    overplayThreshold = arena.overplayThreshold,
+                    overplayLossShieldPct = arena.overplayLossShieldPct,
                     onSelect = { onVote(ComparisonOutcome.WINNER_A) },
                     onOpenSpotify = { openTrackInSpotify(context, matchup.trackA) },
                     testTag = "arena_pick_track_a",
@@ -240,6 +246,9 @@ fun PairwiseArenaView(
                 MatchupTrackCard(
                     label = "OPTION B",
                     track = matchup.trackB,
+                    recentPlays = arena.trackBRecentPlays,
+                    overplayThreshold = arena.overplayThreshold,
+                    overplayLossShieldPct = arena.overplayLossShieldPct,
                     onSelect = { onVote(ComparisonOutcome.WINNER_B) },
                     onOpenSpotify = { openTrackInSpotify(context, matchup.trackB) },
                     testTag = "arena_pick_track_b",
@@ -321,11 +330,15 @@ fun PairwiseArenaView(
 private fun MatchupTrackCard(
     label: String,
     track: TrackEloEntity,
+    recentPlays: Int,
+    overplayThreshold: Int,
+    overplayLossShieldPct: Double,
     onSelect: () -> Unit,
     onOpenSpotify: () -> Unit,
     testTag: String,
 ) {
     val studio = LocalStudioColors.current
+    val isOverplayed = recentPlays > overplayThreshold && overplayLossShieldPct > 0.0
 
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -390,6 +403,38 @@ private fun MatchupTrackCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+            }
+
+            if (isOverplayed) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = studio.amberContainer,
+                    border = BorderStroke(1.dp, studio.amber.copy(alpha = 0.35f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Shield,
+                            contentDescription = "Overplay loss shield active",
+                            tint = studio.amber,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Played ${recentPlays}× recently · ${overplayLossShieldPct.roundToInt()}% loss shield active",
+                            style = MonoTabularStyle.copy(
+                                fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = studio.amber,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
@@ -474,7 +519,7 @@ private fun ArenaCompletionCard(
                     .height(48.dp)
                     .testTag("arena_done_view_rankings_button"),
             ) {
-                Text("View Updated Rankings", style = MaterialTheme.typography.labelLarge)
+                Text("View Leaderboard", style = MaterialTheme.typography.labelLarge)
             }
             Spacer(modifier = Modifier.height(8.dp))
             Row(
@@ -489,7 +534,7 @@ private fun ArenaCompletionCard(
                         .height(48.dp)
                         .testTag("arena_back_to_sessions_button"),
                 ) {
-                    Text("Back to Sessions", style = MaterialTheme.typography.labelLarge)
+                    Text("Back to Rank", style = MaterialTheme.typography.labelLarge)
                 }
                 if (canUndo) {
                     OutlinedButton(

@@ -14,12 +14,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.FactCheck
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.compose.material.icons.outlined.FactCheck
-import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Leaderboard
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.HorizontalDivider
@@ -71,8 +71,8 @@ enum class AppTab(
     val testTag: String,
 ) {
     AUDIT("audit", "Audit", Icons.Filled.FactCheck, Icons.Outlined.FactCheck, "nav_tab_audit"),
-    SESSIONS("sessions", "Sessions", Icons.Filled.History, Icons.Outlined.History, "nav_tab_sessions"),
-    RANKINGS("rankings", "Rankings", Icons.Filled.Leaderboard, Icons.Outlined.Leaderboard, "nav_tab_rankings"),
+    SESSIONS("sessions", "Rank", Icons.Filled.CompareArrows, Icons.Outlined.CompareArrows, "nav_tab_sessions"),
+    RANKINGS("rankings", "Leaderboard", Icons.Filled.Leaderboard, Icons.Outlined.Leaderboard, "nav_tab_rankings"),
     SETTINGS("settings", "Settings", Icons.Filled.Settings, Icons.Outlined.Settings, "nav_tab_settings"),
 }
 

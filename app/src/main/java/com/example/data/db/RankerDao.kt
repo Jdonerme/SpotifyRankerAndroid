@@ -20,6 +20,11 @@ data class SnapshotSummaryRow(
     val cachedAt: Long,
 )
 
+data class TrackRecentPlayRow(
+    val trackId: String,
+    val recentPlays: Int,
+)
+
 @Dao
 interface RankerDao {
     @Query(
@@ -53,6 +58,18 @@ interface RankerDao {
 
     @Query("SELECT COUNT(*) FROM play_event WHERE trackId = :trackId AND playedAt >= :sinceMs")
     suspend fun countRecentPlays(trackId: String, sinceMs: Long): Int
+
+    @Query("SELECT trackId, COUNT(*) AS recentPlays FROM play_event WHERE playedAt >= :sinceMs GROUP BY trackId")
+    fun observeRecentPlayCountsSince(sinceMs: Long): Flow<List<TrackRecentPlayRow>>
+
+    @Query("SELECT trackId, COUNT(*) AS recentPlays FROM play_event WHERE playedAt >= :sinceMs GROUP BY trackId")
+    suspend fun getRecentPlayCountsSinceOnce(sinceMs: Long): List<TrackRecentPlayRow>
+
+    @Query("UPDATE track_elo SET currentTier = :newTier, tier1Position = :tier1Position, updatedAt = :updatedAt WHERE trackId = :trackId")
+    suspend fun updateTrackTier(trackId: String, newTier: Int, tier1Position: Int?, updatedAt: Long)
+
+    @Query("UPDATE track_elo SET tier1Position = :position, updatedAt = :updatedAt WHERE trackId = :trackId")
+    suspend fun updateTier1Position(trackId: String, position: Int?, updatedAt: Long)
 
     // PlaylistSnapshot (snapshot_id caching — Phase 1A)
     @Query("SELECT * FROM playlist_snapshot WHERE playlistId = :playlistId LIMIT 1")

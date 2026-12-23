@@ -11,6 +11,7 @@ import com.example.data.auth.SpotifyAuthState
 import com.example.data.store.AppSettings
 import com.example.data.store.CacheSummary
 import com.example.data.store.ModifierPlaylistConfig
+import com.example.data.store.Phase3TuningConfig
 import com.example.data.store.PlaylistConfig
 import com.example.data.store.SnapshotCacheSummary
 import com.example.domain.BackupPreview
@@ -129,6 +130,30 @@ class SettingsViewModel(
         viewModelScope.launch {
             container.settingsStore.updateModifierConfig(ModifierPlaylistConfig())
             statusFeedback.value = "Modifier playlist IDs restored to defaults." to false
+        }
+    }
+
+    fun savePhase3Config(config: Phase3TuningConfig) {
+        viewModelScope.launch {
+            val sanitized = config.copy(
+                momentumWeightW1 = config.momentumWeightW1.coerceIn(0.0, 200.0),
+                overplayWeightW2 = 0.0,
+                rediscoveryBoostWeight = config.rediscoveryBoostWeight.coerceIn(0.0, 200.0),
+                overplayLossShieldPct = config.overplayLossShieldPct.coerceIn(0.0, 90.0),
+                overplayThresholdPlays = config.overplayThresholdPlays.coerceIn(1, 50),
+                recencyWindowDays = config.recencyWindowDays.coerceIn(1, 365),
+                hysteresisBufferElo = config.hysteresisBufferElo.coerceIn(0.0, 200.0),
+                minMatchesForTierMove = config.minMatchesForTierMove.coerceIn(1, 50),
+            )
+            container.settingsStore.updatePhase3Config(sanitized)
+            statusFeedback.value = "Ranking & Tier Sync tuning saved (applies immediately)." to false
+        }
+    }
+
+    fun resetPhase3Defaults() {
+        viewModelScope.launch {
+            container.settingsStore.updatePhase3Config(Phase3TuningConfig())
+            statusFeedback.value = "Ranking & Tier Sync tuning restored to defaults." to false
         }
     }
 

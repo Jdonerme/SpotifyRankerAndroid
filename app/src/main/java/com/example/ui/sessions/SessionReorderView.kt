@@ -156,7 +156,7 @@ fun SessionReorderView(
                                     .height(48.dp)
                                     .testTag("reorder_done_view_rankings_button"),
                             ) {
-                                Text("View Updated Rankings", style = MaterialTheme.typography.labelLarge)
+                                Text("View Leaderboard", style = MaterialTheme.typography.labelLarge)
                             }
                             Spacer(modifier = Modifier.height(8.dp))
                             OutlinedButton(
@@ -167,7 +167,7 @@ fun SessionReorderView(
                                     .height(48.dp)
                                     .testTag("reorder_done_back_button"),
                             ) {
-                                Text("Back to Sessions", style = MaterialTheme.typography.labelLarge)
+                                Text("Back to Rank", style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }

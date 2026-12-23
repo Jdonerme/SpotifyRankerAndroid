@@ -68,6 +68,8 @@ class SpotifyApiClient(
     private val deleteItemsAdapter = moshi.adapter(SpotifyDeleteItemsBodyDto::class.java)
     private val deleteTracksAdapter = moshi.adapter(SpotifyDeleteTracksBodyDto::class.java)
     private val recentlyPlayedAdapter = moshi.adapter(SpotifyRecentlyPlayedResponseDto::class.java)
+    private val reorderItemsAdapter = moshi.adapter(SpotifyReorderItemsBodyDto::class.java)
+    private val snapshotResponseAdapter = moshi.adapter(SpotifySnapshotResponseDto::class.java)
 
     suspend fun fetchCurrentUserDisplayName(accessToken: String): String? {
         return runCatching {
@@ -399,6 +401,51 @@ class SpotifyApiClient(
         }
     }
 
+    /**
+     * Phase 3: Reorders a playlist range in place WITHOUT passing `uris` (preserving `added_at`
+     * timestamps on every track) and returns the new chained `snapshot_id`.
+     */
+    suspend fun reorderPlaylistItems(
+        accessToken: String,
+        playlistId: String,
+        rangeStart: Int,
+        insertBefore: Int,
+        rangeLength: Int = 1,
+        snapshotId: String? = null,
+    ): String? {
+        val encodedId = encodePathSegment(playlistId)
+        val bodyJson = reorderItemsAdapter.toJson(
+            SpotifyReorderItemsBodyDto(
+                rangeStart = rangeStart,
+                insertBefore = insertBefore,
+                rangeLength = rangeLength,
+                snapshotId = snapshotId?.takeIf { it.isNotBlank() },
+            ),
+        )
+        val responseBody = try {
+            writeRequestForBody(
+                url = "$SPOTIFY_API_BASE/playlists/$encodedId/items",
+                method = "PUT",
+                accessToken = accessToken,
+                jsonBody = bodyJson,
+            )
+        } catch (err: SpotifyApiException) {
+            if (err.status == 404 || err.status == 405) {
+                writeRequestForBody(
+                    url = "$SPOTIFY_API_BASE/playlists/$encodedId/tracks",
+                    method = "PUT",
+                    accessToken = accessToken,
+                    jsonBody = bodyJson,
+                )
+            } else {
+                throw err
+            }
+        }
+        return runCatching { snapshotResponseAdapter.fromJson(responseBody)?.snapshotId }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+    }
+
     private suspend fun <T> fetchJson(
         url: String,
         accessToken: String,
@@ -465,6 +512,15 @@ class SpotifyApiClient(
         accessToken: String,
         jsonBody: String?,
     ) {
+        writeRequestForBody(url, method, accessToken, jsonBody)
+    }
+
+    private suspend fun writeRequestForBody(
+        url: String,
+        method: String,
+        accessToken: String,
+        jsonBody: String?,
+    ): String {
         validateSpotifyApiUrl(url)
         var attempt = 0
         while (true) {
@@ -522,7 +578,7 @@ class SpotifyApiClient(
             }
 
             throwIfErrorStatus(result, isWrite = true)
-            return
+            return result.body
         }
     }
 

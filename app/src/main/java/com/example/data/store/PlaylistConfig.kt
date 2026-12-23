@@ -58,7 +58,10 @@ data class ModifierPlaylistConfig(
 @JsonClass(generateAdapter = true)
 data class Phase3TuningConfig(
     val momentumWeightW1: Double = 15.0,
-    val overplayWeightW2: Double = 20.0,
+    val overplayWeightW2: Double = 0.0,
+    val rediscoveryBoostWeight: Double = 10.0,
+    val overplayLossShieldPct: Double = 50.0,
+    val overplayThresholdPlays: Int = 5,
     val recencyWindowDays: Int = 30,
     val tier1Boundary: Double = 1600.0,
     val tier2Boundary: Double = 1400.0,

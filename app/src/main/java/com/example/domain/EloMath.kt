@@ -18,6 +18,8 @@ data class ComparisonUpdateResult(
     val deltaB: Double,
     val effectiveK: Double,
     val log: ComparisonLogEntity,
+    val trackALossShielded: Boolean = false,
+    val trackBLossShielded: Boolean = false,
 )
 
 data class OrderedRankingResult(
@@ -27,11 +29,13 @@ data class OrderedRankingResult(
 )
 
 /**
- * Phase 2 Dynamic Chess Elo + Glicko-2-inspired Rating Deviation (RD) math engine:
+ * Dynamic Chess Elo + Glicko-2-inspired Rating Deviation (RD) math engine:
  * - Dynamic K-factors: K=40 (<10 matches), K=24 (10-25 matches), K=16 (>25 matches)
  * - Supports decisive wins (1.0 / 0.0) and Too Close to Call ties (0.5 / 0.5)
+ * - Asymmetric Overplay Loss Shield: when a track has been played heavily recently
+ *   (`recentPlays > overplayThreshold`), negative Elo deltas are dampened by
+ *   `overplayLossShieldPct` to protect against temporary ear fatigue while wins remain 100%
  * - Shrinks per-track ratingDeviation from 200.0 toward 45.0 with each comparison
- * - Never touches listening telemetry (playCount / lastPlayedAt)
  */
 object EloMath {
 
@@ -60,6 +64,10 @@ object EloMath {
         outcome: ComparisonOutcome,
         sessionId: String?,
         nowMs: Long = System.currentTimeMillis(),
+        recentPlaysA: Int = 0,
+        recentPlaysB: Int = 0,
+        overplayThreshold: Int = 5,
+        overplayLossShieldPct: Double = 0.0,
     ): ComparisonUpdateResult {
         val scoreA = when (outcome) {
             ComparisonOutcome.WINNER_A -> 1.0
@@ -74,8 +82,16 @@ object EloMath {
         val kA = kFactorFor(trackA.matchCount)
         val kB = kFactorFor(trackB.matchCount)
 
-        val deltaA = kA * (scoreA - expectedA)
-        val deltaB = kB * (scoreB - expectedB)
+        val rawDeltaA = kA * (scoreA - expectedA)
+        val rawDeltaB = kB * (scoreB - expectedB)
+
+        val clampedShield = overplayLossShieldPct.coerceIn(0.0, 90.0)
+        val shieldMultiplier = 1.0 - (clampedShield / 100.0)
+        val shieldActiveA = clampedShield > 0.0 && recentPlaysA > overplayThreshold && rawDeltaA < 0.0
+        val shieldActiveB = clampedShield > 0.0 && recentPlaysB > overplayThreshold && rawDeltaB < 0.0
+
+        val deltaA = if (shieldActiveA) rawDeltaA * shieldMultiplier else rawDeltaA
+        val deltaB = if (shieldActiveB) rawDeltaB * shieldMultiplier else rawDeltaB
 
         val updatedA = trackA.copy(
             elo = trackA.elo + deltaA,
@@ -127,11 +143,13 @@ object EloMath {
             deltaB = deltaB,
             effectiveK = effectiveK,
             log = log,
+            trackALossShielded = shieldActiveA,
+            trackBLossShielded = shieldActiveB,
         )
     }
 
     /**
-     * Converts a drag-and-drop ranked ordering of 3-7 tracks into balanced pairwise Elo updates.
+     * Converts a ranked ordering of 3-7 tracks into balanced pairwise Elo updates.
      * Scales each pairwise K-factor by 1/(n-1) so ordering a full session has the same rating
      * magnitude as a single high-signal comparison per track without over-inflating ratings.
      */
@@ -139,12 +157,17 @@ object EloMath {
         orderedTracks: List<TrackEloEntity>,
         sessionId: String,
         nowMs: Long = System.currentTimeMillis(),
+        recentPlaysByTrack: Map<String, Int> = emptyMap(),
+        overplayThreshold: Int = 5,
+        overplayLossShieldPct: Double = 0.0,
     ): OrderedRankingResult {
         val n = orderedTracks.size
         if (n < 2) {
             return OrderedRankingResult(orderedTracks, emptyMap(), emptyList())
         }
 
+        val clampedShield = overplayLossShieldPct.coerceIn(0.0, 90.0)
+        val shieldMultiplier = 1.0 - (clampedShield / 100.0)
         val scale = 1.0 / (n - 1).toDouble()
         val deltaAccum = orderedTracks.associate { it.trackId to 0.0 }.toMutableMap()
         val logs = mutableListOf<ComparisonLogEntity>()
@@ -159,7 +182,13 @@ object EloMath {
                 val kW = kFactorFor(winner.matchCount) * scale
                 val kL = kFactorFor(loser.matchCount) * scale
                 val dW = kW * (1.0 - expWinner)
-                val dL = kL * (0.0 - expLoser)
+                val rawDL = kL * (0.0 - expLoser)
+                val loserPlays = recentPlaysByTrack[loser.trackId] ?: 0
+                val dL = if (clampedShield > 0.0 && loserPlays > overplayThreshold && rawDL < 0.0) {
+                    rawDL * shieldMultiplier
+                } else {
+                    rawDL
+                }
 
                 deltaAccum[winner.trackId] = (deltaAccum[winner.trackId] ?: 0.0) + dW
                 deltaAccum[loser.trackId] = (deltaAccum[loser.trackId] ?: 0.0) + dL

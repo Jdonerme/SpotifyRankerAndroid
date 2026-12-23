@@ -60,9 +60,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.auth.SpotifyAuthManager
 import com.example.data.store.ModifierPlaylistConfig
+import com.example.data.store.Phase3TuningConfig
 import com.example.data.store.PlaylistConfig
 import com.example.data.store.isValidSpotifyClientId
 import com.example.data.store.sanitizeClientId
+import kotlin.math.roundToInt
 import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatTimestamp
@@ -98,6 +100,17 @@ fun SettingsScreen(
     var modListenMoreInput by remember { mutableStateOf(state.settings.modifierConfig.listenMoreId) }
     var modDemoteInput by remember { mutableStateOf(state.settings.modifierConfig.demoteId) }
 
+    var p3RecentBoostInput by remember { mutableStateOf(state.settings.phase3Config.momentumWeightW1.roundToInt().toString()) }
+    var p3RediscoveryInput by remember { mutableStateOf(state.settings.phase3Config.rediscoveryBoostWeight.roundToInt().toString()) }
+    var p3LossShieldInput by remember { mutableStateOf(state.settings.phase3Config.overplayLossShieldPct.roundToInt().toString()) }
+    var p3OverplayThresholdInput by remember { mutableStateOf(state.settings.phase3Config.overplayThresholdPlays.toString()) }
+    var p3WindowInput by remember { mutableStateOf(state.settings.phase3Config.recencyWindowDays.toString()) }
+    var p3T1Input by remember { mutableStateOf(state.settings.phase3Config.tier1Boundary.roundToInt().toString()) }
+    var p3T2Input by remember { mutableStateOf(state.settings.phase3Config.tier2Boundary.roundToInt().toString()) }
+    var p3T3Input by remember { mutableStateOf(state.settings.phase3Config.tier3Boundary.roundToInt().toString()) }
+    var p3BufferInput by remember { mutableStateOf(state.settings.phase3Config.hysteresisBufferElo.roundToInt().toString()) }
+    var p3MinMatchesInput by remember { mutableStateOf(state.settings.phase3Config.minMatchesForTierMove.toString()) }
+
     LaunchedEffect(state.settings.clientId) {
         clientIdInput = state.settings.clientId
     }
@@ -115,6 +128,19 @@ fun SettingsScreen(
         modHistoricInput = state.settings.modifierConfig.historicFavoritesId
         modListenMoreInput = state.settings.modifierConfig.listenMoreId
         modDemoteInput = state.settings.modifierConfig.demoteId
+    }
+    LaunchedEffect(state.settings.phase3Config) {
+        val p3 = state.settings.phase3Config
+        p3RecentBoostInput = p3.momentumWeightW1.roundToInt().toString()
+        p3RediscoveryInput = p3.rediscoveryBoostWeight.roundToInt().toString()
+        p3LossShieldInput = p3.overplayLossShieldPct.roundToInt().toString()
+        p3OverplayThresholdInput = p3.overplayThresholdPlays.toString()
+        p3WindowInput = p3.recencyWindowDays.toString()
+        p3T1Input = p3.tier1Boundary.roundToInt().toString()
+        p3T2Input = p3.tier2Boundary.roundToInt().toString()
+        p3T3Input = p3.tier3Boundary.roundToInt().toString()
+        p3BufferInput = p3.hysteresisBufferElo.roundToInt().toString()
+        p3MinMatchesInput = p3.minMatchesForTierMove.toString()
     }
 
     var showSeedConfirm by remember { mutableStateOf(false) }
@@ -756,6 +782,211 @@ fun SettingsScreen(
                 }
             }
 
+            // 3B. Ranking, Ear-Fatigue & Tier Sync Tuning Card
+            item(key = "phase3_tuning_card") {
+                StudioCard {
+                    Text(
+                        text = "Ranking & Tier Sync Tuning",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Adjust how recent plays lift your sort order, how overplayed songs are shielded from ear-fatigue losses, and when tier moves are suggested.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "EFFECTIVE SCORE BOOSTS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = studio.sky,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        StudioNumberField(
+                            label = "Recent Play Boost",
+                            value = p3RecentBoostInput,
+                            onValueChange = { p3RecentBoostInput = it },
+                            testTag = "input_p3_w1",
+                            modifier = Modifier.weight(1f),
+                        )
+                        StudioNumberField(
+                            label = "Rediscovery Boost",
+                            value = p3RediscoveryInput,
+                            onValueChange = { p3RediscoveryInput = it },
+                            testTag = "input_p3_rediscovery",
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Recent Play Boost lifts songs you're enjoying (caps at 6 plays, never penalizes). Rediscovery gently lifts favorites with 0 plays in the window.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = studio.muted,
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    HorizontalDivider(color = studio.border)
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Text(
+                        text = "EAR-FATIGUE PROTECTION",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = studio.amber,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        StudioNumberField(
+                            label = "Loss Shield (%)",
+                            value = p3LossShieldInput,
+                            onValueChange = { p3LossShieldInput = it },
+                            testTag = "input_p3_loss_shield",
+                            modifier = Modifier.weight(1f),
+                        )
+                        StudioNumberField(
+                            label = "After (plays)",
+                            value = p3OverplayThresholdInput,
+                            onValueChange = { p3OverplayThresholdInput = it },
+                            testTag = "input_p3_overplay_threshold",
+                            modifier = Modifier.weight(1f),
+                        )
+                        StudioNumberField(
+                            label = "Window (days)",
+                            value = p3WindowInput,
+                            onValueChange = { p3WindowInput = it },
+                            testTag = "input_p3_window",
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Songs played more than this count in the window get dampened Elo losses (wins stay 100%) and rest in Quick Compare.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = studio.muted,
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    HorizontalDivider(color = studio.border)
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Text(
+                        text = "TIER CUTOFFS & ANTI–FLIP-FLOP BUFFER",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = studio.emerald,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        StudioNumberField(
+                            label = "Tier 1 Cutoff",
+                            value = p3T1Input,
+                            onValueChange = { p3T1Input = it },
+                            testTag = "input_p3_t1",
+                            modifier = Modifier.weight(1f),
+                        )
+                        StudioNumberField(
+                            label = "Tier 2 Cutoff",
+                            value = p3T2Input,
+                            onValueChange = { p3T2Input = it },
+                            testTag = "input_p3_t2",
+                            modifier = Modifier.weight(1f),
+                        )
+                        StudioNumberField(
+                            label = "Tier 3 Cutoff",
+                            value = p3T3Input,
+                            onValueChange = { p3T3Input = it },
+                            testTag = "input_p3_t3",
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        StudioNumberField(
+                            label = "Tier Change Buffer (±Elo)",
+                            value = p3BufferInput,
+                            onValueChange = { p3BufferInput = it },
+                            testTag = "input_p3_hysteresis",
+                            modifier = Modifier.weight(1.25f),
+                        )
+                        StudioNumberField(
+                            label = "Min Comparisons",
+                            value = p3MinMatchesInput,
+                            onValueChange = { p3MinMatchesInput = it },
+                            testTag = "input_p3_min_matches",
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Extra Elo past a tier cutoff required before suggesting a promotion or demotion.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = studio.muted,
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                val fallback = state.settings.phase3Config
+                                viewModel.savePhase3Config(
+                                    Phase3TuningConfig(
+                                        momentumWeightW1 = p3RecentBoostInput.toDoubleOrNull() ?: fallback.momentumWeightW1,
+                                        overplayWeightW2 = 0.0,
+                                        rediscoveryBoostWeight = p3RediscoveryInput.toDoubleOrNull() ?: fallback.rediscoveryBoostWeight,
+                                        overplayLossShieldPct = p3LossShieldInput.toDoubleOrNull() ?: fallback.overplayLossShieldPct,
+                                        overplayThresholdPlays = p3OverplayThresholdInput.toIntOrNull() ?: fallback.overplayThresholdPlays,
+                                        recencyWindowDays = p3WindowInput.toIntOrNull() ?: fallback.recencyWindowDays,
+                                        tier1Boundary = p3T1Input.toDoubleOrNull() ?: fallback.tier1Boundary,
+                                        tier2Boundary = p3T2Input.toDoubleOrNull() ?: fallback.tier2Boundary,
+                                        tier3Boundary = p3T3Input.toDoubleOrNull() ?: fallback.tier3Boundary,
+                                        hysteresisBufferElo = p3BufferInput.toDoubleOrNull() ?: fallback.hysteresisBufferElo,
+                                        minMatchesForTierMove = p3MinMatchesInput.toIntOrNull() ?: fallback.minMatchesForTierMove,
+                                    ),
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = studio.emerald,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("save_phase3_tuning_button"),
+                        ) {
+                            Text("Save Tuning", style = MaterialTheme.typography.labelLarge)
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.resetPhase3Defaults() },
+                            border = BorderStroke(1.dp, studio.borderStrong),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("reset_phase3_tuning_button"),
+                        ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Defaults", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+
             // 4. Tier & Cumulative Playlist IDs Card
             item(key = "playlist_ids_card") {
                 StudioCard {
@@ -942,5 +1173,37 @@ private fun StudioIdTextField(
         modifier = Modifier
             .fillMaxWidth()
             .testTag(testTag),
+    )
+}
+
+@Composable
+private fun StudioNumberField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier,
+) {
+    val studio = LocalStudioColors.current
+    OutlinedTextField(
+        value = value,
+        onValueChange = { raw ->
+            onValueChange(raw.filter { it.isDigit() || it == '.' })
+        },
+        label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+        textStyle = MonoTabularStyle.copy(
+            fontSize = MaterialTheme.typography.bodySmall.fontSize,
+            color = MaterialTheme.colorScheme.onSurface,
+        ),
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        shape = MaterialTheme.shapes.small,
+        colors = OutlinedTextFieldDefaults.colors(
+            unfocusedBorderColor = studio.borderStrong,
+            focusedBorderColor = studio.emerald,
+            unfocusedContainerColor = MaterialTheme.colorScheme.background,
+            focusedContainerColor = MaterialTheme.colorScheme.background,
+        ),
+        modifier = modifier.testTag(testTag),
     )
 }

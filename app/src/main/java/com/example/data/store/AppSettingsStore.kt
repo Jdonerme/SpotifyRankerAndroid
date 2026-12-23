@@ -59,6 +59,9 @@ class AppSettingsStore(private val context: Context) {
 
         val P3_W1 = doublePreferencesKey("phase3_w1")
         val P3_W2 = doublePreferencesKey("phase3_w2")
+        val P3_REDISCOVERY_BOOST = doublePreferencesKey("phase3_rediscovery_boost")
+        val P3_LOSS_SHIELD_PCT = doublePreferencesKey("phase3_loss_shield_pct")
+        val P3_OVERPLAY_THRESHOLD = intPreferencesKey("phase3_overplay_threshold")
         val P3_RECENCY_DAYS = intPreferencesKey("phase3_recency_days")
         val P3_T1_BOUNDARY = doublePreferencesKey("phase3_t1_boundary")
         val P3_T2_BOUNDARY = doublePreferencesKey("phase3_t2_boundary")
@@ -92,7 +95,10 @@ class AppSettingsStore(private val context: Context) {
             ),
             phase3Config = Phase3TuningConfig(
                 momentumWeightW1 = prefs[Keys.P3_W1] ?: 15.0,
-                overplayWeightW2 = prefs[Keys.P3_W2] ?: 20.0,
+                overplayWeightW2 = prefs[Keys.P3_W2] ?: 0.0,
+                rediscoveryBoostWeight = prefs[Keys.P3_REDISCOVERY_BOOST] ?: 10.0,
+                overplayLossShieldPct = prefs[Keys.P3_LOSS_SHIELD_PCT] ?: 50.0,
+                overplayThresholdPlays = prefs[Keys.P3_OVERPLAY_THRESHOLD] ?: 5,
                 recencyWindowDays = prefs[Keys.P3_RECENCY_DAYS] ?: 30,
                 tier1Boundary = prefs[Keys.P3_T1_BOUNDARY] ?: 1600.0,
                 tier2Boundary = prefs[Keys.P3_T2_BOUNDARY] ?: 1400.0,
@@ -145,6 +151,9 @@ class AppSettingsStore(private val context: Context) {
         context.settingsDataStore.edit {
             it[Keys.P3_W1] = config.momentumWeightW1
             it[Keys.P3_W2] = config.overplayWeightW2
+            it[Keys.P3_REDISCOVERY_BOOST] = config.rediscoveryBoostWeight
+            it[Keys.P3_LOSS_SHIELD_PCT] = config.overplayLossShieldPct
+            it[Keys.P3_OVERPLAY_THRESHOLD] = config.overplayThresholdPlays
             it[Keys.P3_RECENCY_DAYS] = config.recencyWindowDays
             it[Keys.P3_T1_BOUNDARY] = config.tier1Boundary
             it[Keys.P3_T2_BOUNDARY] = config.tier2Boundary

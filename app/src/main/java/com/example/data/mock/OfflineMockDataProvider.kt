@@ -124,6 +124,35 @@ class OfflineMockDataProvider {
         target.removeAll { it.id == track.id || it.uri == track.uri }
     }
 
+    private var mockTier1SnapshotSeq: Int = 1
+
+    suspend fun getMockTier1SnapshotId(): String = mutex.withLock {
+        "mock_t1_snap_$mockTier1SnapshotSeq"
+    }
+
+    /**
+     * Phase 3 Offline Mock Dev Mode: Applies an exact Spotify-semantics in-place reorder
+     * (`range_start`, `range_length`, `insert_before`) to Tier 1 and returns the chained snapshot_id.
+     */
+    suspend fun reorderTier1Item(
+        rangeStart: Int,
+        insertBefore: Int,
+        rangeLength: Int = 1,
+    ): String = mutex.withLock {
+        if (rangeStart in tier1.indices && rangeLength > 0 && rangeStart + rangeLength <= tier1.size) {
+            val slice = tier1.subList(rangeStart, rangeStart + rangeLength).toList()
+            val adjustedInsert = if (insertBefore > rangeStart) {
+                (insertBefore - rangeLength).coerceIn(0, tier1.size - rangeLength)
+            } else {
+                insertBefore.coerceIn(0, tier1.size - rangeLength)
+            }
+            repeat(rangeLength) { tier1.removeAt(rangeStart) }
+            tier1.addAll(adjustedInsert, slice)
+        }
+        mockTier1SnapshotSeq += 1
+        "mock_t1_snap_$mockTier1SnapshotSeq"
+    }
+
     /**
      * Phase 2 Offline Mock Dev Mode: Generates two realistic listening sessions separated by
      * > 45 minutes (a 5-track recent mix + a 4-track earlier focus set) using seeded mock tracks
@@ -148,13 +177,23 @@ class OfflineMockDataProvider {
 
             val recentStart = nowMs - 24 * minute
             val earlierStart = nowMs - 140 * minute
+            val repeatedTrack = tier1.getOrNull(0) // Midnight Skyline: 6 recent plays -> triggers Overplay Loss Shield in Mock Mode
 
             buildList {
                 session1Tracks.forEachIndexed { idx, track ->
                     add(RecentlyPlayedItem(track = track, playedAtMs = recentStart + idx * 4 * minute))
                 }
+                if (repeatedTrack != null) {
+                    add(RecentlyPlayedItem(track = repeatedTrack, playedAtMs = recentStart + 18 * minute))
+                    add(RecentlyPlayedItem(track = repeatedTrack, playedAtMs = recentStart + 21 * minute))
+                }
                 session2Tracks.forEachIndexed { idx, track ->
                     add(RecentlyPlayedItem(track = track, playedAtMs = earlierStart + idx * 5 * minute))
+                }
+                if (repeatedTrack != null) {
+                    add(RecentlyPlayedItem(track = repeatedTrack, playedAtMs = earlierStart + 22 * minute))
+                    add(RecentlyPlayedItem(track = repeatedTrack, playedAtMs = earlierStart + 26 * minute))
+                    add(RecentlyPlayedItem(track = repeatedTrack, playedAtMs = earlierStart + 30 * minute))
                 }
             }.sortedByDescending { it.playedAtMs }
         }

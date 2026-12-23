@@ -353,6 +353,179 @@ class SpotifyRankerDomainTest {
         assertEquals(123L, parsedMillis!! - parsedSec!!)
     }
 
+    @Test
+    fun `effectiveScoreEngine caps recent play boost, never penalizes overplay, and adds rediscovery boost`() {
+        val tuning = com.example.data.store.Phase3TuningConfig(
+            momentumWeightW1 = 15.0,
+            rediscoveryBoostWeight = 12.0,
+            overplayThresholdPlays = 5,
+            tier2Boundary = 1400.0,
+        )
+        // High-Elo favorite with 0 recent plays receives Rediscovery Boost
+        val rediscover = com.example.domain.EffectiveScoreEngine.compute(1500.0, recentPlays = 0, tuning = tuning)
+        assertEquals(0.0, rediscover.momentumBoost, 0.001)
+        assertEquals(12.0, rediscover.rediscoveryBoost, 0.001)
+        assertEquals(1512.0, rediscover.effectiveScore, 0.001)
+        assertFalse(rediscover.isOverplayed)
+
+        // Lower-Elo track (< tier2Boundary) with 0 recent plays stays at pure Elo
+        val lowerZero = com.example.domain.EffectiveScoreEngine.compute(1200.0, recentPlays = 0, tuning = tuning)
+        assertEquals(0.0, lowerZero.rediscoveryBoost, 0.001)
+        assertEquals(1200.0, lowerZero.effectiveScore, 0.001)
+
+        // Moderate listening (3 plays): positive Recent Play Boost, no overplay flag
+        val warm = com.example.domain.EffectiveScoreEngine.compute(1500.0, recentPlays = 3, tuning = tuning)
+        assertTrue(warm.momentumBoost > 20.0)
+        assertEquals(0.0, warm.rediscoveryBoost, 0.001)
+        assertFalse(warm.isOverplayed)
+
+        // Heavy listening (20 plays): plateaus at cap (6 plays) with NO penalty lowering Effective Score
+        val cappedAt6 = com.example.domain.EffectiveScoreEngine.compute(1500.0, recentPlays = 6, tuning = tuning)
+        val overplayed = com.example.domain.EffectiveScoreEngine.compute(1500.0, recentPlays = 20, tuning = tuning)
+        assertEquals(cappedAt6.effectiveScore, overplayed.effectiveScore, 0.001)
+        assertTrue(overplayed.effectiveScore >= warm.effectiveScore)
+        assertTrue(overplayed.isOverplayed)
+        assertEquals(1500.0, overplayed.pureElo, 0.001)
+    }
+
+    @Test
+    fun `eloMath applies asymmetric overplay loss shield to losses while preserving 100pct win Elo`() {
+        val now = 1_700_000_000_000L
+        val overplayed = sampleTrackElo("hot", "Overplayed Favorite", tier = 1, elo = 1600.0, rd = 100.0, matches = 5)
+        val fresh = sampleTrackElo("fresh", "Fresh Challenger", tier = 1, elo = 1600.0, rd = 100.0, matches = 5)
+
+        // When the overplayed track LOSES (equal Elo, K=40 -> raw -20), 50% shield dampens loss to -10
+        val lossResult = com.example.domain.EloMath.evaluateMatchup(
+            trackA = overplayed,
+            trackB = fresh,
+            outcome = com.example.domain.ComparisonOutcome.WINNER_B,
+            sessionId = null,
+            nowMs = now,
+            recentPlaysA = 8,
+            recentPlaysB = 1,
+            overplayThreshold = 5,
+            overplayLossShieldPct = 50.0,
+        )
+        assertEquals(-10.0, lossResult.deltaA, 0.01)
+        assertEquals(20.0, lossResult.deltaB, 0.01)
+        assertTrue(lossResult.trackALossShielded)
+        assertFalse(lossResult.trackBLossShielded)
+
+        // When the overplayed track WINS, it gets full 100% +20 Elo (no dampening on wins!)
+        val winResult = com.example.domain.EloMath.evaluateMatchup(
+            trackA = overplayed,
+            trackB = fresh,
+            outcome = com.example.domain.ComparisonOutcome.WINNER_A,
+            sessionId = null,
+            nowMs = now,
+            recentPlaysA = 8,
+            recentPlaysB = 1,
+            overplayThreshold = 5,
+            overplayLossShieldPct = 50.0,
+        )
+        assertEquals(20.0, winResult.deltaA, 0.01)
+        assertEquals(-20.0, winResult.deltaB, 0.01)
+        assertFalse(winResult.trackALossShielded)
+        assertFalse(winResult.trackBLossShielded)
+    }
+
+    @Test
+    fun `pairwiseMatchmaker deprioritizes overplayed tracks in Quick Compare`() {
+        val pool = listOf(
+            // Highest RD (200) but heavily overplayed (9 plays > 5) -> should rest!
+            sampleTrackElo("fatigued", "Fatigued Song", tier = 1, elo = 1700.0, rd = 200.0, matches = 0),
+            // Lower RD (140, 130) and fresh (0-1 plays) -> should be picked ahead of fatigued song!
+            sampleTrackElo("fresh1", "Fresh One", tier = 1, elo = 1690.0, rd = 140.0, matches = 3),
+            sampleTrackElo("fresh2", "Fresh Two", tier = 1, elo = 1680.0, rd = 130.0, matches = 4),
+        )
+        val pick = com.example.domain.PairwiseMatchmaker.pickNextQuickCompareFromPool(
+            pool = pool,
+            cooldownPairKeys = emptySet(),
+            sessionSeenPairKeys = emptySet(),
+            slotIndex = 0,
+            recentPlaysByTrack = mapOf("fatigued" to 9, "fresh1" to 1, "fresh2" to 0),
+            overplayThreshold = 5,
+        )
+        assertTrue(pick != null)
+        val pickedIds = setOf(pick!!.trackA.trackId, pick.trackB.trackId)
+        assertEquals(setOf("fresh1", "fresh2"), pickedIds)
+    }
+
+    @Test
+    fun `tierSyncEngine enforces hysteresis buffer, confidence gate, and affected cumulative playlists`() {
+        val tuning = com.example.data.store.Phase3TuningConfig(
+            tier1Boundary = 1600.0,
+            tier2Boundary = 1400.0,
+            tier3Boundary = 1200.0,
+            hysteresisBufferElo = 30.0,
+            minMatchesForTierMove = 5,
+        )
+
+        val tracks = listOf(
+            // Inside hysteresis buffer (1620 < 1630) -> must NOT suggest move
+            sampleTrackElo("inside_buf", "Inside Buffer", tier = 2, elo = 1620.0, rd = 100.0, matches = 8),
+            // Past hysteresis (1650 >= 1630) but low confidence (matches=2, RD=180) -> must NOT suggest move
+            sampleTrackElo("low_conf", "Low Confidence", tier = 2, elo = 1650.0, rd = 180.0, matches = 2),
+            // Eligible Promote T2 -> T1 (no Cum 1-2 change since both T1 & T2 are in Cum 1-2)
+            sampleTrackElo("promo_t1", "Promote T1", tier = 2, elo = 1655.0, rd = 110.0, matches = 6),
+            // Eligible Promote T3 -> T2 (must add +Cum 1-2!)
+            sampleTrackElo("promo_t2", "Promote T2", tier = 3, elo = 1450.0, rd = 105.0, matches = 6),
+            // Eligible Demote T2 -> T3 (must remove -Cum 1-2!)
+            sampleTrackElo("demo_t3", "Demote T3", tier = 2, elo = 1350.0, rd = 95.0, matches = 7),
+            // Eligible Demote T3 -> T4 (must remove -Cum 1-3!)
+            sampleTrackElo("demo_t4", "Demote T4", tier = 3, elo = 1150.0, rd = 115.0, matches = 5),
+        )
+
+        val suggestions = com.example.domain.TierSyncEngine.evaluateSuggestions(
+            tracks = tracks,
+            tuning = tuning,
+            hasTier4Playlist = true,
+        )
+        val byId = suggestions.associateBy { it.track.trackId }
+
+        assertEquals(4, suggestions.size)
+        assertFalse("inside_buf" in byId)
+        assertFalse("low_conf" in byId)
+
+        assertEquals(1, byId["promo_t1"]?.toTier)
+        assertTrue(byId["promo_t1"]?.affectedCumulativeLabels.orEmpty().isEmpty())
+
+        assertEquals(2, byId["promo_t2"]?.toTier)
+        assertEquals(listOf("+Cum 1–2"), byId["promo_t2"]?.affectedCumulativeLabels)
+
+        assertEquals(3, byId["demo_t3"]?.toTier)
+        assertEquals(listOf("−Cum 1–2"), byId["demo_t3"]?.affectedCumulativeLabels)
+
+        assertEquals(4, byId["demo_t4"]?.toTier)
+        assertEquals(listOf("−Cum 1–3"), byId["demo_t4"]?.affectedCumulativeLabels)
+    }
+
+    @Test
+    fun `tier1ReorderEngine LIS planner computes minimal moves and reconstructs exact target order with duplicate URIs`() {
+        val current = listOf(
+            com.example.domain.IndexedPlaylistItem(0, "a", "spotify:track:a", "A", "Art", false),
+            com.example.domain.IndexedPlaylistItem(1, "b", "spotify:track:b", "B", "Art", false),
+            com.example.domain.IndexedPlaylistItem(2, "c", "spotify:track:c", "C", "Art", false),
+            com.example.domain.IndexedPlaylistItem(3, "dup1", "spotify:track:dup", "Dup 1", "Art", false),
+            com.example.domain.IndexedPlaylistItem(4, "e", "spotify:local:Art::Local:180", "Local", "Art", true),
+            com.example.domain.IndexedPlaylistItem(5, "dup2", "spotify:track:dup", "Dup 2", "Art", false),
+        )
+        // Target moves E to #1 and C to #6; A, B, Dup1, Dup2 stay in relative order (LIS = 4 -> only 2 moves!)
+        val target = listOf(current[4], current[0], current[1], current[3], current[5], current[2])
+
+        val (lisKept, moves) = com.example.domain.Tier1ReorderEngine.planMinimalMoves(current, target)
+        assertEquals(4, lisKept)
+        assertEquals(2, moves.size)
+
+        val simulated = com.example.domain.Tier1ReorderEngine.simulateMoves(current, moves)
+        assertEquals(target, simulated)
+
+        // Already sorted list yields 0 moves
+        val (alreadyLis, zeroMoves) = com.example.domain.Tier1ReorderEngine.planMinimalMoves(target, target)
+        assertEquals(target.size, alreadyLis)
+        assertTrue(zeroMoves.isEmpty())
+    }
+
     private fun sampleTrackElo(
         id: String,
         title: String,

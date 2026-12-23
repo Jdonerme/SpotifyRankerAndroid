@@ -25,6 +25,8 @@ import androidx.compose.material.icons.outlined.Leaderboard
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material.icons.outlined.SyncAlt
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Settings
@@ -86,6 +88,40 @@ fun RankingsScreen(
     val isDbFrozen = state.settings.freezeLocalDb
     val canSeed = isMockMode || state.authState.isConnected ||
         (state.settings.cacheModeEnabled && state.cacheSummary.playlistCount > 0)
+
+    when (state.subView) {
+        RankingsSubView.TIER_SYNC_QUEUE -> {
+            TierSyncQueueView(
+                state = state.tierSync,
+                tuning = state.settings.phase3Config,
+                isMockMode = isMockMode,
+                isDbFrozen = isDbFrozen,
+                onToggleSelect = { viewModel.toggleTierSyncSelection(it) },
+                onSelectAll = { viewModel.selectAllTierSync() },
+                onClearAll = { viewModel.clearAllTierSync() },
+                onApplySelected = { viewModel.applySelectedTierMoves() },
+                onSimulateMockMovers = { viewModel.simulateMockBoundaryMovers() },
+                onBack = { viewModel.closeSubView() },
+                modifier = modifier,
+            )
+            return
+        }
+        RankingsSubView.TIER1_AUTO_SORT -> {
+            Tier1AutoSortView(
+                state = state.tier1AutoSort,
+                isMockMode = isMockMode,
+                isDbFrozen = isDbFrozen,
+                onSelectSortBasis = { viewModel.refreshTier1Plan(useEffectiveScore = it) },
+                onRefreshPlan = { viewModel.refreshTier1Plan() },
+                onExecutePlan = { viewModel.executeTier1AutoSort() },
+                onSimulateMockMovers = { viewModel.simulateMockBoundaryMovers() },
+                onBack = { viewModel.closeSubView() },
+                modifier = modifier,
+            )
+            return
+        }
+        RankingsSubView.LEADERBOARD -> Unit
+    }
 
     if (showReseedDialog) {
         AlertDialog(
@@ -171,16 +207,16 @@ fun RankingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Elo Rankings",
+                            text = "Leaderboard",
                             style = MaterialTheme.typography.headlineSmall,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = if (state.allTrackCount > 0) {
-                                "${state.allTrackCount} ranked tracks · Taste decoupled from momentum"
+                                "${state.allTrackCount} ranked tracks · Pure Elo & Effective Score"
                             } else {
-                                "Phase 1 baseline seeding & leaderboard"
+                                "Baseline seeding & leaderboard"
                             },
                             style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -300,6 +336,86 @@ fun RankingsScreen(
 
             // Leaderboard Controls & Rows
             if (state.allTrackCount > 0) {
+                // Phase 3 Actions: One-Click Tier Sync Queue + Tier 1 LIS Auto-Sort
+                item(key = "phase3_actions") {
+                    val syncCount = state.tierSync.suggestions.size
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (syncCount > 0) {
+                            Button(
+                                onClick = { viewModel.openTierSyncQueue() },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = studio.emeraldContainer,
+                                    contentColor = studio.emerald,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("open_tier_sync_queue_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.SyncAlt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Tier Sync ($syncCount)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                )
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = { viewModel.openTierSyncQueue() },
+                                border = BorderStroke(1.dp, studio.borderStrong),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("open_tier_sync_queue_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.SyncAlt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Tier Sync (0)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = { viewModel.openTier1AutoSort() },
+                            border = BorderStroke(1.dp, studio.borderStrong),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("open_tier1_autosort_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.SwapVert,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Sort Tier 1",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+
                 item(key = "controls") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(
@@ -370,6 +486,38 @@ fun RankingsScreen(
                                 )
                             }
                         }
+                        // Phase 3 Sort Mode Toggle (Pure Elo vs Dynamic Effective Score)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            for (mode in RankingsSortMode.entries) {
+                                val label = if (mode == RankingsSortMode.EFFECTIVE_SCORE) {
+                                    val p3 = state.settings.phase3Config
+                                    "Effective Score (${p3.recencyWindowDays}d)"
+                                } else {
+                                    mode.label
+                                }
+                                FilterChip(
+                                    selected = state.sortMode == mode,
+                                    onClick = { viewModel.selectSortMode(mode) },
+                                    label = {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = studio.skyContainer,
+                                        selectedLabelColor = studio.sky,
+                                    ),
+                                    modifier = Modifier.testTag("rankings_sort_${mode.name.lowercase()}"),
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -389,7 +537,10 @@ fun RankingsScreen(
                         key = { it.entity.trackId },
                         contentType = { "ranking_track_row" },
                     ) { row ->
-                        RankingTrackItemRow(row = row)
+                        RankingTrackItemRow(
+                            row = row,
+                            sortMode = state.sortMode,
+                        )
                     }
                 }
             }
@@ -402,10 +553,16 @@ fun RankingsScreen(
 }
 
 @Composable
-private fun RankingTrackItemRow(row: RankedTrackRow) {
+private fun RankingTrackItemRow(
+    row: RankedTrackRow,
+    sortMode: RankingsSortMode,
+) {
     val studio = LocalStudioColors.current
     val entity = row.entity
+    val breakdown = row.scoreBreakdown
     val deltaRounded = entity.modifierDelta.roundToInt()
+    val dynamicDeltaRounded = breakdown.netDynamicDelta.roundToInt()
+    val showEffective = sortMode == RankingsSortMode.EFFECTIVE_SCORE
 
     StudioCard(contentPadding = 10.dp) {
         Row(
@@ -447,8 +604,16 @@ private fun RankingTrackItemRow(row: RankedTrackRow) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(modifier = Modifier.height(2.dp))
+                val playsText = when {
+                    showEffective && breakdown.isOverplayed ->
+                        "${breakdown.recentPlays} recent · shielded"
+                    showEffective && breakdown.recentPlays > 0 ->
+                        "${breakdown.recentPlays} recent · ${entity.playCount} total"
+                    else ->
+                        "${entity.playCount} plays"
+                }
                 Text(
-                    text = "Tier ${entity.currentTier} · RD ${entity.ratingDeviation.roundToInt()} · ${entity.matchCount} matches · ${entity.playCount} plays",
+                    text = "Tier ${entity.currentTier} · RD ${entity.ratingDeviation.roundToInt()} · ${entity.matchCount}m · $playsText",
                     style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                     color = studio.muted,
                     maxLines = 1,
@@ -458,14 +623,35 @@ private fun RankingTrackItemRow(row: RankedTrackRow) {
 
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    text = formatElo(entity.elo),
+                    text = formatElo(if (showEffective) breakdown.effectiveScore else entity.elo),
                     style = MonoTabularStyle.copy(
                         fontSize = MaterialTheme.typography.titleMedium.fontSize,
                         fontWeight = FontWeight.Bold,
                     ),
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = if (showEffective) studio.sky else MaterialTheme.colorScheme.onSurface,
                 )
-                if (deltaRounded != 0) {
+                if (showEffective) {
+                    val subLabel = when {
+                        breakdown.rediscoveryBoost.roundToInt() > 0 ->
+                            "Elo ${formatElo(entity.elo)} · +${breakdown.rediscoveryBoost.roundToInt()} rediscover"
+                        dynamicDeltaRounded > 0 ->
+                            "Elo ${formatElo(entity.elo)} · ${formatSignedDelta(breakdown.netDynamicDelta)}"
+                        else ->
+                            "Elo ${formatElo(entity.elo)}"
+                    }
+                    Text(
+                        text = subLabel,
+                        style = MonoTabularStyle.copy(
+                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = when {
+                            breakdown.rediscoveryBoost.roundToInt() > 0 -> studio.violet
+                            dynamicDeltaRounded > 0 -> studio.emerald
+                            else -> studio.muted
+                        },
+                    )
+                } else if (deltaRounded != 0) {
                     Text(
                         text = formatSignedDelta(entity.modifierDelta),
                         style = MonoTabularStyle.copy(

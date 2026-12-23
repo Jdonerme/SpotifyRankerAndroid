@@ -173,3 +173,17 @@ data class RecentlyPlayedPage(
     val afterCursorMs: Long?,
 )
 
+@JsonClass(generateAdapter = true)
+data class SpotifyReorderItemsBodyDto(
+    @Json(name = "range_start") val rangeStart: Int,
+    @Json(name = "insert_before") val insertBefore: Int,
+    @Json(name = "range_length") val rangeLength: Int = 1,
+    @Json(name = "snapshot_id") val snapshotId: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifySnapshotResponseDto(
+    @Json(name = "snapshot_id") val snapshotId: String? = null,
+)
+
+

@@ -13,6 +13,8 @@ import com.example.domain.EloSeedingEngine
 import com.example.domain.ListeningHistorySyncer
 import com.example.domain.PlaylistAuditor
 import com.example.domain.RankerBackupManager
+import com.example.domain.Tier1ReorderEngine
+import com.example.domain.TierSyncEngine
 import com.squareup.moshi.Moshi
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -93,5 +95,21 @@ class AppContainer(context: Context) {
         mockDataProvider = mockDataProvider,
         rankerDao = rankerDao,
         settingsStore = settingsStore,
+    )
+
+    val tierSyncEngine: TierSyncEngine = TierSyncEngine(
+        apiClient = apiClient,
+        cacheStore = cacheStore,
+        snapshotCache = snapshotCache,
+        mockDataProvider = mockDataProvider,
+        rankerDao = rankerDao,
+    )
+
+    val tier1ReorderEngine: Tier1ReorderEngine = Tier1ReorderEngine(
+        apiClient = apiClient,
+        cacheStore = cacheStore,
+        snapshotCache = snapshotCache,
+        mockDataProvider = mockDataProvider,
+        rankerDao = rankerDao,
     )
 }

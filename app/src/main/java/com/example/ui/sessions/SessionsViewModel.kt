@@ -12,6 +12,7 @@ import com.example.data.db.TierCountRow
 import com.example.data.db.TrackEloEntity
 import com.example.data.store.AppSettings
 import com.example.domain.ComparisonOutcome
+import com.example.domain.EffectiveScoreEngine
 import com.example.domain.EloMath
 import com.example.domain.HistorySyncWorker
 import com.example.domain.PairwiseMatchmaker
@@ -48,6 +49,8 @@ data class LastVoteFeedback(
     val trackBTitle: String,
     val deltaB: Double,
     val isTie: Boolean,
+    val trackALossShielded: Boolean = false,
+    val trackBLossShielded: Boolean = false,
 )
 
 data class ArenaCompletionSummary(
@@ -72,6 +75,10 @@ data class ArenaState(
     val activeSessionId: String? = null,
     val quickCompareTierFilter: Int? = null,
     val currentMatchup: PairwiseMatchup? = null,
+    val trackARecentPlays: Int = 0,
+    val trackBRecentPlays: Int = 0,
+    val overplayThreshold: Int = 5,
+    val overplayLossShieldPct: Double = 50.0,
     val sessionQueue: List<PairwiseMatchup> = emptyList(),
     val queueIndex: Int = 0,
     val comparisonsInRun: Int = 0,
@@ -112,10 +119,13 @@ class SessionsViewModel(
     private val quickSeenPairKeys = mutableSetOf<String>()
     private val runMovers = mutableMapOf<String, Pair<String, Double>>()
 
-    // Cached in-memory pool & cooldown set for the active Quick Compare run so consecutive taps
-    // never re-read 12,000 rows from SQLite.
+    // Cached in-memory pool, cooldown set, and recent play counts for the active ranking run
+    // so consecutive taps never re-read 12,000 rows from SQLite.
     private val quickPoolById = LinkedHashMap<String, TrackEloEntity>()
     private val quickCooldownKeys = mutableSetOf<String>()
+    private var activeRecentPlaysByTrack: Map<String, Int> = emptyMap()
+    private var activeOverplayThreshold: Int = 5
+    private var activeLossShieldPct: Double = 50.0
 
     private data class SummaryFlows(
         val auth: SpotifyAuthState,
@@ -272,6 +282,7 @@ class SessionsViewModel(
 
     fun startQuickCompare(tierFilter: Int? = selectedQuickTier.value) {
         viewModelScope.launch {
+            refreshActiveFatigueContext()
             val loaded = withContext(Dispatchers.IO) {
                 val allTracks = container.rankerDao.getAllTracksOnce()
                 val recentLogs = container.rankerDao.getComparisonLogsSince(
@@ -298,12 +309,16 @@ class SessionsViewModel(
             quickCooldownKeys.clear()
             quickCooldownKeys.addAll(PairwiseMatchmaker.buildCooldownSet(recentLogs))
 
+            val recentPlaysSnapshot = activeRecentPlaysByTrack
+            val overplayThreshold = activeOverplayThreshold
             val firstMatch = withContext(Dispatchers.Default) {
                 PairwiseMatchmaker.pickNextQuickCompareFromPool(
                     pool = quickPoolById.values.toList(),
                     cooldownPairKeys = quickCooldownKeys.toSet(),
                     sessionSeenPairKeys = quickSeenPairKeys.toSet(),
                     slotIndex = 0,
+                    recentPlaysByTrack = recentPlaysSnapshot,
+                    overplayThreshold = overplayThreshold,
                 )
             }
             if (firstMatch == null) {
@@ -316,6 +331,10 @@ class SessionsViewModel(
                 mode = ActiveRankingMode.QUICK_COMPARE,
                 quickCompareTierFilter = tierFilter,
                 currentMatchup = firstMatch,
+                trackARecentPlays = recentPlaysSnapshot[firstMatch.trackA.trackId] ?: 0,
+                trackBRecentPlays = recentPlaysSnapshot[firstMatch.trackB.trackId] ?: 0,
+                overplayThreshold = overplayThreshold,
+                overplayLossShieldPct = activeLossShieldPct,
                 comparisonsInRun = 0,
                 quickCompareRollIndex = 1,
                 canUndo = false,
@@ -327,6 +346,7 @@ class SessionsViewModel(
 
     fun startSessionBurst(sessionId: String) {
         viewModelScope.launch {
+            refreshActiveFatigueContext()
             val loaded = withContext(Dispatchers.IO) {
                 val allTracks = container.rankerDao.getAllTracksOnce()
                 val events = container.rankerDao.getPlayEventsForSession(sessionId)
@@ -337,7 +357,7 @@ class SessionsViewModel(
             }
             val (allTracks, events, recentLogs) = loaded
             if (allTracks.size < 2) {
-                statusFeedback.value = "Seed your Elo database in Rankings before ranking a session." to true
+                statusFeedback.value = "Seed your Elo database in Leaderboard before ranking a session." to true
                 return@launch
             }
 
@@ -364,11 +384,16 @@ class SessionsViewModel(
 
             undoStack.clear()
             runMovers.clear()
+            val first = burst.first()
 
             arenaState.value = ArenaState(
                 mode = ActiveRankingMode.SESSION_BURST,
                 activeSessionId = sessionId,
-                currentMatchup = burst.first(),
+                currentMatchup = first,
+                trackARecentPlays = activeRecentPlaysByTrack[first.trackA.trackId] ?: 0,
+                trackBRecentPlays = activeRecentPlaysByTrack[first.trackB.trackId] ?: 0,
+                overplayThreshold = activeOverplayThreshold,
+                overplayLossShieldPct = activeLossShieldPct,
                 sessionQueue = burst,
                 queueIndex = 0,
                 comparisonsInRun = 0,
@@ -381,6 +406,7 @@ class SessionsViewModel(
 
     fun startSessionReorder(sessionId: String) {
         viewModelScope.launch {
+            refreshActiveFatigueContext()
             val tracks = withContext(Dispatchers.IO) {
                 val events = container.rankerDao.getPlayEventsForSession(sessionId)
                 val ids = events.map { it.trackId }.distinct()
@@ -389,7 +415,7 @@ class SessionsViewModel(
             }
 
             if (tracks.size !in 3..7) {
-                statusFeedback.value = "Drag-and-drop list ranking is available for sessions with 3–7 tracks." to true
+                statusFeedback.value = "Ordered list ranking is available for sessions with 3–7 tracks." to true
                 return@launch
             }
 
@@ -400,6 +426,8 @@ class SessionsViewModel(
                 mode = ActiveRankingMode.SESSION_REORDER,
                 activeSessionId = sessionId,
                 reorderTracks = tracks,
+                overplayThreshold = activeOverplayThreshold,
+                overplayLossShieldPct = activeLossShieldPct,
                 completionSummary = null,
             )
         }
@@ -424,6 +452,9 @@ class SessionsViewModel(
             val result = EloMath.evaluateOrderedList(
                 orderedTracks = current.reorderTracks,
                 sessionId = sessionId,
+                recentPlaysByTrack = activeRecentPlaysByTrack,
+                overplayThreshold = activeOverplayThreshold,
+                overplayLossShieldPct = activeLossShieldPct,
             )
             withContext(Dispatchers.IO) {
                 container.rankerDao.applyBatchRanking(
@@ -473,6 +504,11 @@ class SessionsViewModel(
             val nextQueueIdx = current.queueIndex + 1
             val completedSession = isSessionBurst && nextQueueIdx >= current.sessionQueue.size
 
+            val recentPlaysA = activeRecentPlaysByTrack[matchup.trackA.trackId] ?: 0
+            val recentPlaysB = activeRecentPlaysByTrack[matchup.trackB.trackId] ?: 0
+            val threshold = activeOverplayThreshold
+            val shieldPct = activeLossShieldPct
+
             val dbResult = withContext(Dispatchers.IO) {
                 val freshA = container.rankerDao.getTrackById(matchup.trackA.trackId) ?: matchup.trackA
                 val freshB = container.rankerDao.getTrackById(matchup.trackB.trackId) ?: matchup.trackB
@@ -482,6 +518,10 @@ class SessionsViewModel(
                     trackB = freshB,
                     outcome = outcome,
                     sessionId = current.activeSessionId,
+                    recentPlaysA = recentPlaysA,
+                    recentPlaysB = recentPlaysB,
+                    overplayThreshold = threshold,
+                    overplayLossShieldPct = shieldPct,
                 )
 
                 val existingSessionDone = current.activeSessionId?.let {
@@ -532,6 +572,8 @@ class SessionsViewModel(
                 trackBTitle = freshB.title,
                 deltaB = eval.deltaB,
                 isTie = outcome == ComparisonOutcome.TIE,
+                trackALossShielded = eval.trackALossShielded,
+                trackBLossShielded = eval.trackBLossShielded,
             )
 
             if (isSessionBurst) {
@@ -539,6 +581,8 @@ class SessionsViewModel(
                     val top = runMovers.values.maxByOrNull { abs(it.second) }
                     arenaState.value = current.copy(
                         currentMatchup = null,
+                        trackARecentPlays = 0,
+                        trackBRecentPlays = 0,
                         queueIndex = nextQueueIdx,
                         comparisonsInRun = nextComparisonsInRun,
                         canUndo = undoStack.isNotEmpty(),
@@ -554,6 +598,8 @@ class SessionsViewModel(
                     val hydratedNext = hydrateMatchup(current.sessionQueue[nextQueueIdx])
                     arenaState.value = current.copy(
                         currentMatchup = hydratedNext,
+                        trackARecentPlays = activeRecentPlaysByTrack[hydratedNext.trackA.trackId] ?: 0,
+                        trackBRecentPlays = activeRecentPlaysByTrack[hydratedNext.trackB.trackId] ?: 0,
                         queueIndex = nextQueueIdx,
                         comparisonsInRun = nextComparisonsInRun,
                         canUndo = undoStack.isNotEmpty(),
@@ -565,12 +611,15 @@ class SessionsViewModel(
                 val poolSnapshot = quickPoolById.values.toList()
                 val cooldownSnapshot = quickCooldownKeys.toSet()
                 val seenSnapshot = quickSeenPairKeys.toSet()
+                val recentPlaysSnapshot = activeRecentPlaysByTrack
                 val nextQuick = withContext(Dispatchers.Default) {
                     PairwiseMatchmaker.pickNextQuickCompareFromPool(
                         pool = poolSnapshot,
                         cooldownPairKeys = cooldownSnapshot,
                         sessionSeenPairKeys = seenSnapshot,
                         slotIndex = current.quickCompareRollIndex,
+                        recentPlaysByTrack = recentPlaysSnapshot,
+                        overplayThreshold = threshold,
                     )
                 }
                 if (nextQuick != null) {
@@ -578,6 +627,8 @@ class SessionsViewModel(
                 }
                 arenaState.value = current.copy(
                     currentMatchup = nextQuick,
+                    trackARecentPlays = nextQuick?.let { recentPlaysSnapshot[it.trackA.trackId] ?: 0 } ?: 0,
+                    trackBRecentPlays = nextQuick?.let { recentPlaysSnapshot[it.trackB.trackId] ?: 0 } ?: 0,
                     comparisonsInRun = nextComparisonsInRun,
                     quickCompareRollIndex = current.quickCompareRollIndex + 1,
                     canUndo = undoStack.isNotEmpty(),
@@ -610,6 +661,8 @@ class SessionsViewModel(
                     val top = runMovers.values.maxByOrNull { abs(it.second) }
                     arenaState.value = current.copy(
                         currentMatchup = null,
+                        trackARecentPlays = 0,
+                        trackBRecentPlays = 0,
                         queueIndex = nextIdx,
                         completionSummary = ArenaCompletionSummary(
                             modeLabel = "Listening Session Complete",
@@ -622,6 +675,8 @@ class SessionsViewModel(
                     val hydratedNext = hydrateMatchup(current.sessionQueue[nextIdx])
                     arenaState.value = current.copy(
                         currentMatchup = hydratedNext,
+                        trackARecentPlays = activeRecentPlaysByTrack[hydratedNext.trackA.trackId] ?: 0,
+                        trackBRecentPlays = activeRecentPlaysByTrack[hydratedNext.trackB.trackId] ?: 0,
                         queueIndex = nextIdx,
                     )
                 }
@@ -629,12 +684,16 @@ class SessionsViewModel(
                 val poolSnapshot = quickPoolById.values.toList()
                 val cooldownSnapshot = quickCooldownKeys.toSet()
                 val seenSnapshot = quickSeenPairKeys.toSet()
+                val recentPlaysSnapshot = activeRecentPlaysByTrack
+                val threshold = activeOverplayThreshold
                 val nextQuick = withContext(Dispatchers.Default) {
                     PairwiseMatchmaker.pickNextQuickCompareFromPool(
                         pool = poolSnapshot,
                         cooldownPairKeys = cooldownSnapshot,
                         sessionSeenPairKeys = seenSnapshot,
                         slotIndex = current.quickCompareRollIndex,
+                        recentPlaysByTrack = recentPlaysSnapshot,
+                        overplayThreshold = threshold,
                     )
                 }
                 if (nextQuick != null) {
@@ -642,6 +701,8 @@ class SessionsViewModel(
                 }
                 arenaState.value = current.copy(
                     currentMatchup = nextQuick,
+                    trackARecentPlays = nextQuick?.let { recentPlaysSnapshot[it.trackA.trackId] ?: 0 } ?: 0,
+                    trackBRecentPlays = nextQuick?.let { recentPlaysSnapshot[it.trackB.trackId] ?: 0 } ?: 0,
                     quickCompareRollIndex = current.quickCompareRollIndex + 1,
                 )
             }
@@ -675,6 +736,8 @@ class SessionsViewModel(
 
             arenaState.value = current.copy(
                 currentMatchup = last.matchup,
+                trackARecentPlays = activeRecentPlaysByTrack[last.matchup.trackA.trackId] ?: 0,
+                trackBRecentPlays = activeRecentPlaysByTrack[last.matchup.trackB.trackId] ?: 0,
                 queueIndex = last.previousQueueIndex,
                 comparisonsInRun = (current.comparisonsInRun - 1).coerceAtLeast(0),
                 canUndo = undoStack.isNotEmpty(),
@@ -690,7 +753,20 @@ class SessionsViewModel(
         runMovers.clear()
         quickPoolById.clear()
         quickCooldownKeys.clear()
+        activeRecentPlaysByTrack = emptyMap()
         arenaState.value = ArenaState()
+    }
+
+    private suspend fun refreshActiveFatigueContext() {
+        val tuning = container.settingsStore.current().phase3Config
+        val sinceMs = EffectiveScoreEngine.windowStartMs(tuning.recencyWindowDays)
+        val counts = withContext(Dispatchers.IO) {
+            container.rankerDao.getRecentPlayCountsSinceOnce(sinceMs)
+                .associate { it.trackId to it.recentPlays }
+        }
+        activeRecentPlaysByTrack = counts
+        activeOverplayThreshold = tuning.overplayThresholdPlays
+        activeLossShieldPct = tuning.overplayLossShieldPct
     }
 
     private suspend fun hydrateMatchup(raw: PairwiseMatchup): PairwiseMatchup =

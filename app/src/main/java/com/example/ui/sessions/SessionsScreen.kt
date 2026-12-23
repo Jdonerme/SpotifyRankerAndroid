@@ -124,13 +124,13 @@ fun SessionsScreen(
             item(key = "header") {
                 Column {
                     Text(
-                        text = "Sessions & Quick Compare",
+                        text = "Rank",
                         style = MaterialTheme.typography.headlineSmall,
                         color = MaterialTheme.colorScheme.onBackground,
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "${state.totalComparisonsCount} lifetime comparisons · 70/20/10 RD matchmaking · K=40/24/16",
+                        text = "${state.totalComparisonsCount} lifetime comparisons · Quick Compare & listening sessions",
                         style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -196,7 +196,7 @@ fun SessionsScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Quick Compare and Listening Sessions rank tracks from your local Room Elo database. Open Rankings to seed (works offline in Mock Dev Mode).",
+                            text = "Quick Compare and Listening Sessions rank tracks from your local Elo database. Open Leaderboard to seed (works offline in Mock Dev Mode).",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -212,7 +212,7 @@ fun SessionsScreen(
                                 .height(48.dp)
                                 .testTag("sessions_go_seed_button"),
                         ) {
-                            Text("Open Rankings to Seed", style = MaterialTheme.typography.labelLarge)
+                            Text("Open Leaderboard to Seed", style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
@@ -235,12 +235,12 @@ fun SessionsScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Quick Compare (Free-Play)",
+                                    text = "Quick Compare",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    text = "Zero Spotify API calls · 70% high-RD local · 20% cross-cluster bridges · 10% anchors",
+                                    text = "Zero Spotify API calls · Prioritizes uncertain tracks & lets overplayed songs rest",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
