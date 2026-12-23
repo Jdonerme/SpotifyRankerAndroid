@@ -91,12 +91,20 @@ fun Tier1AutoSortView(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isSinglePlaylistMode) "Sort Playlist" else "Sort Tier 1 Playlist",
+                            text = if (isSinglePlaylistMode) {
+                                "Sort Playlist"
+                            } else {
+                                "Sort Tier 1 (Pure Elo)"
+                            },
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                         Text(
-                            text = "Minimal in-place moves · Keeps Spotify Date Added",
+                            text = if (isSinglePlaylistMode) {
+                                "Minimal in-place moves · Keeps Spotify Date Added"
+                            } else {
+                                "Pure Elo · Canonical Tier 1 order · Keeps Spotify Date Added"
+                            },
                             style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -114,34 +122,37 @@ fun Tier1AutoSortView(
                 }
             }
 
-            // Sort Basis Selector (Effective Score vs Pure Elo)
-            item(key = "sort_basis") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilterChip(
-                        selected = state.useEffectiveScore,
-                        onClick = { onSelectSortBasis(true) },
-                        enabled = !state.isExecuting,
-                        label = { Text("Sort by Effective Score", style = MaterialTheme.typography.labelMedium) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = studio.emeraldContainer,
-                            selectedLabelColor = studio.emerald,
-                        ),
-                        modifier = Modifier.testTag("tier1_sort_effective_chip"),
-                    )
-                    FilterChip(
-                        selected = !state.useEffectiveScore,
-                        onClick = { onSelectSortBasis(false) },
-                        enabled = !state.isExecuting,
-                        label = { Text("Sort by Pure Elo", style = MaterialTheme.typography.labelMedium) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = studio.emeraldContainer,
-                            selectedLabelColor = studio.emerald,
-                        ),
-                        modifier = Modifier.testTag("tier1_sort_pure_elo_chip"),
-                    )
+            // Sort Basis Selector: retained for Single-Playlist Mode only.
+            // Multi-tier Tier 1 sorts strictly by Pure Elo; Effective Score Rotation manages the dynamic playlist.
+            if (isSinglePlaylistMode) {
+                item(key = "sort_basis") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = state.useEffectiveScore,
+                            onClick = { onSelectSortBasis(true) },
+                            enabled = !state.isExecuting,
+                            label = { Text("Sort by Effective Score", style = MaterialTheme.typography.labelMedium) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = studio.emeraldContainer,
+                                selectedLabelColor = studio.emerald,
+                            ),
+                            modifier = Modifier.testTag("tier1_sort_effective_chip"),
+                        )
+                        FilterChip(
+                            selected = !state.useEffectiveScore,
+                            onClick = { onSelectSortBasis(false) },
+                            enabled = !state.isExecuting,
+                            label = { Text("Sort by Pure Elo", style = MaterialTheme.typography.labelMedium) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = studio.emeraldContainer,
+                                selectedLabelColor = studio.emerald,
+                            ),
+                            modifier = Modifier.testTag("tier1_sort_pure_elo_chip"),
+                        )
+                    }
                 }
             }
 

@@ -679,6 +679,106 @@ class SpotifyRankerDomainTest {
         assertEquals(1800.0, com.example.domain.EloSeedingEngine.computeSinglePlaylistBaseElo(0, 1, false), 0.001)
     }
 
+    @Test
+    fun `effectiveRotationConfig defaults to playlist 1mOPWtsgLUKYJiLUI866Ep and Top 1000 with safe sanitization`() {
+        val defaults = com.example.data.store.EffectiveRotationConfig()
+        assertEquals("1mOPWtsgLUKYJiLUI866Ep", defaults.targetPlaylistId)
+        assertEquals(1000, defaults.topN)
+
+        val sanitizedUrl = com.example.data.store.EffectiveRotationConfig(
+            targetPlaylistId = "https://open.spotify.com/playlist/1mOPWtsgLUKYJiLUI866Ep?si=d0f9e658d4a449fc",
+            topN = 50_000,
+        ).sanitized()
+        assertEquals("1mOPWtsgLUKYJiLUI866Ep", sanitizedUrl.targetPlaylistId)
+        assertEquals(10_000, sanitizedUrl.topN)
+
+        val clampedLow = com.example.data.store.EffectiveRotationConfig(topN = 2).sanitized()
+        assertEquals(10, clampedLow.topN)
+    }
+
+    @Test
+    fun `effectiveRotationSyncEngine ranks across all tiers by Effective Score, zero-moves empty playlists, and preserves Date Added via LIS`() {
+        val tuning = com.example.data.store.Phase3TuningConfig(
+            momentumWeightW1 = 20.0, // 6 recent plays => +20 * ln(7) ≈ +38.92 pts
+        )
+        // Build 12 tracks spanning Tiers 1-3 where a surging Tier 2 track beats a cold Tier 1 track
+        val t1Cold = sampleTrackElo("t1_cold", "Cold Tier 1", tier = 1, elo = 1650.0, rd = 100.0, matches = 6)
+        val t2Hot = sampleTrackElo("t2_hot", "Surging Tier 2", tier = 2, elo = 1630.0, rd = 100.0, matches = 6) // +38.9 => 1668.9!
+        val t1Top = sampleTrackElo("t1_top", "Top Tier 1", tier = 1, elo = 1780.0, rd = 100.0, matches = 8)
+        val extraLow = (1..9).map { i ->
+            sampleTrackElo("low_$i", "Low Track $i", tier = 3, elo = 1300.0 - i * 10.0, rd = 120.0, matches = 2)
+        }
+        val localTrack = sampleTrackElo("local_1", "Local File", tier = 1, elo = 2000.0, rd = 100.0, matches = 5)
+            .copy(uri = "spotify:local:Art::Local:180")
+        val allTracks = listOf(t1Cold, t2Hot, t1Top, localTrack) + extraLow
+        val recentPlays = mapOf("t2_hot" to 6)
+
+        val config = com.example.data.store.EffectiveRotationConfig(
+            targetPlaylistId = "1mOPWtsgLUKYJiLUI866Ep",
+            topN = 10,
+        )
+
+        // 1. Empty playlist -> all 10 tracks added in exact target order, ZERO LIS moves!
+        val emptyPlan = com.example.domain.EffectiveRotationSyncEngine.computePlan(
+            allTracks = allTracks,
+            recentPlaysByTrack = recentPlays,
+            currentPlaylistTracks = emptyList(),
+            config = config,
+            tuning = tuning,
+        )
+        assertEquals(10, emptyPlan.targetCount)
+        assertEquals(10, emptyPlan.additions.size)
+        assertTrue(emptyPlan.removals.isEmpty())
+        assertTrue(emptyPlan.reorderMoves.isEmpty())
+        // Surging Tier 2 track (1668.9 Effective) must rank #2 ahead of Cold Tier 1 (1650.0)!
+        assertEquals(listOf("t1_top", "t2_hot", "t1_cold"), emptyPlan.targetTopTracks.take(3).map { it.entity.trackId })
+        // Local file must be excluded
+        assertFalse(emptyPlan.targetTopTracks.any { it.entity.trackId == "local_1" })
+
+        // 2. Partially populated playlist with 1 extra out-of-Top-N track and out-of-order retained tracks
+        val currentPlaylist = listOf(
+            NormalizedTrack(id = "t1_cold", name = "Cold Tier 1", artists = "Test Artist", uri = "spotify:track:t1_cold"),
+            NormalizedTrack(id = "out_old", name = "Old Extra", artists = "Test Artist", uri = "spotify:track:out_old"),
+            NormalizedTrack(id = "t1_top", name = "Top Tier 1", artists = "Test Artist", uri = "spotify:track:t1_top"),
+            NormalizedTrack(id = "low_1", name = "Low Track 1", artists = "Test Artist", uri = "spotify:track:low_1"),
+        )
+        val partialPlan = com.example.domain.EffectiveRotationSyncEngine.computePlan(
+            allTracks = allTracks,
+            recentPlaysByTrack = recentPlays,
+            currentPlaylistTracks = currentPlaylist,
+            config = config,
+            tuning = tuning,
+        )
+        assertEquals(listOf("out_old"), partialPlan.removals.map { it.trackId })
+        assertEquals(7, partialPlan.additions.size) // 10 target - 3 retained = 7 additions
+        assertTrue(partialPlan.reorderMoves.isNotEmpty())
+
+        // Simulating removals -> appended additions -> LIS moves must produce the exact target order
+        val postRem = currentPlaylist.filterNot { it.uri in partialPlan.removalUris }
+        val postAdd = buildList {
+            postRem.forEachIndexed { idx, t ->
+                add(com.example.domain.IndexedPlaylistItem(idx, t.id, t.uri, t.name, t.artists, false))
+            }
+            partialPlan.additions.forEachIndexed { off, a ->
+                add(
+                    com.example.domain.IndexedPlaylistItem(
+                        postRem.size + off,
+                        a.entity.trackId,
+                        a.entity.uri,
+                        a.entity.title,
+                        a.entity.artist,
+                        false,
+                    ),
+                )
+            }
+        }
+        val finalOrder = com.example.domain.Tier1ReorderEngine.simulateMoves(postAdd, partialPlan.reorderMoves)
+        assertEquals(
+            partialPlan.targetTopTracks.map { it.entity.trackId },
+            finalOrder.map { it.trackId },
+        )
+    }
+
     private fun sampleTrackElo(
         id: String,
         title: String,

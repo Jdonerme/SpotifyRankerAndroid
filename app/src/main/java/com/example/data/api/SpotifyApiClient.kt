@@ -402,6 +402,90 @@ class SpotifyApiClient(
     }
 
     /**
+     * Adds up to 100 non-local track URIs to a playlist in a single Spotify API call and returns
+     * the resulting `snapshot_id`.
+     */
+    suspend fun addTracksToPlaylistBatch(
+        accessToken: String,
+        playlistId: String,
+        uris: List<String>,
+    ): String? {
+        val validUris = uris.filter { it.isNotBlank() && !it.startsWith("spotify:local:") }
+        if (validUris.isEmpty()) return null
+        require(validUris.size <= MAX_BATCH_TRACK_URIS) {
+            "Spotify allows at most $MAX_BATCH_TRACK_URIS URIs per batch add."
+        }
+
+        val encodedId = encodePathSegment(playlistId)
+        val bodyJson = urisBodyAdapter.toJson(SpotifyUrisBodyDto(validUris))
+        val responseBody = try {
+            writeRequestForBody(
+                url = "$SPOTIFY_API_BASE/playlists/$encodedId/items",
+                method = "POST",
+                accessToken = accessToken,
+                jsonBody = bodyJson,
+            )
+        } catch (err: SpotifyApiException) {
+            if (err.status == 404 || err.status == 405) {
+                writeRequestForBody(
+                    url = "$SPOTIFY_API_BASE/playlists/$encodedId/tracks",
+                    method = "POST",
+                    accessToken = accessToken,
+                    jsonBody = bodyJson,
+                )
+            } else {
+                throw err
+            }
+        }
+        return runCatching { snapshotResponseAdapter.fromJson(responseBody)?.snapshotId }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Removes up to 100 track URIs from a playlist in a single Spotify API call and returns
+     * the resulting `snapshot_id`.
+     */
+    suspend fun removeTracksFromPlaylistBatch(
+        accessToken: String,
+        playlistId: String,
+        uris: List<String>,
+    ): String? {
+        val validUris = uris.filter { it.isNotBlank() && !it.startsWith("spotify:local:") }
+        if (validUris.isEmpty()) return null
+        require(validUris.size <= MAX_BATCH_TRACK_URIS) {
+            "Spotify allows at most $MAX_BATCH_TRACK_URIS URIs per batch remove."
+        }
+
+        val encodedId = encodePathSegment(playlistId)
+        val uriItems = validUris.map { SpotifyUriItemDto(it) }
+        val itemsJson = deleteItemsAdapter.toJson(SpotifyDeleteItemsBodyDto(uriItems))
+        val responseBody = try {
+            writeRequestForBody(
+                url = "$SPOTIFY_API_BASE/playlists/$encodedId/items",
+                method = "DELETE",
+                accessToken = accessToken,
+                jsonBody = itemsJson,
+            )
+        } catch (err: SpotifyApiException) {
+            if (err.status == 400 || err.status == 404 || err.status == 405) {
+                val tracksJson = deleteTracksAdapter.toJson(SpotifyDeleteTracksBodyDto(uriItems))
+                writeRequestForBody(
+                    url = "$SPOTIFY_API_BASE/playlists/$encodedId/tracks",
+                    method = "DELETE",
+                    accessToken = accessToken,
+                    jsonBody = tracksJson,
+                )
+            } else {
+                throw err
+            }
+        }
+        return runCatching { snapshotResponseAdapter.fromJson(responseBody)?.snapshotId }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    /**
      * Phase 3: Reorders a playlist range in place WITHOUT passing `uris` (preserving `added_at`
      * timestamps on every track) and returns the new chained `snapshot_id`.
      */
@@ -813,5 +897,7 @@ class SpotifyApiClient(
                 retryAfterSeconds = retryAfterSeconds,
             )
         }
+
+        const val MAX_BATCH_TRACK_URIS = 100
     }
 }

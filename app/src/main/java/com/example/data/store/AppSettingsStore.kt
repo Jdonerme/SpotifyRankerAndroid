@@ -32,6 +32,7 @@ data class AppSettings(
     val modifierRules: List<EloModifierRule> = EloModifierRule.defaultRules(),
     val phase3Config: Phase3TuningConfig = Phase3TuningConfig(),
     val listenMoreConfig: ListenMoreConfig = ListenMoreConfig(),
+    val effectiveRotationConfig: EffectiveRotationConfig = EffectiveRotationConfig(),
     val cacheModeEnabled: Boolean = false,
     val mockDevModeEnabled: Boolean = false,
     val freezeLocalDb: Boolean = false,
@@ -111,6 +112,9 @@ class AppSettingsStore(
         val LM_NEGLECTED_DAYS = intPreferencesKey("listen_more_neglected_days")
         val LM_GRADUATE_PLAYS = intPreferencesKey("listen_more_graduate_plays")
 
+        val EFF_ROT_TARGET_PLAYLIST_ID = stringPreferencesKey("effective_rotation_target_playlist_id")
+        val EFF_ROT_TOP_N = intPreferencesKey("effective_rotation_top_n")
+
         val RECENTLY_PLAYED_AFTER_CURSOR = longPreferencesKey("recently_played_after_cursor")
         val LAST_HISTORY_SYNC_MS = longPreferencesKey("last_history_sync_ms")
     }
@@ -181,6 +185,11 @@ class AppSettingsStore(
                 minEloThreshold = prefs[Keys.LM_MIN_ELO] ?: 1400.0,
                 neglectedDays = prefs[Keys.LM_NEGLECTED_DAYS] ?: ListenMoreConfig.DEFAULT_LOOKBACK_DAYS,
                 graduateAfterPlays = prefs[Keys.LM_GRADUATE_PLAYS] ?: 5,
+            ),
+            effectiveRotationConfig = EffectiveRotationConfig(
+                targetPlaylistId = prefs[Keys.EFF_ROT_TARGET_PLAYLIST_ID]
+                    ?: EffectiveRotationConfig.DEFAULT_TARGET_PLAYLIST_ID,
+                topN = prefs[Keys.EFF_ROT_TOP_N] ?: EffectiveRotationConfig.DEFAULT_TOP_N,
             ),
             cacheModeEnabled = prefs[Keys.CACHE_MODE_ENABLED] ?: false,
             mockDevModeEnabled = prefs[Keys.MOCK_DEV_MODE_ENABLED] ?: false,
@@ -305,6 +314,14 @@ class AppSettingsStore(
             it[Keys.LM_MIN_ELO] = clean.minEloThreshold
             it[Keys.LM_NEGLECTED_DAYS] = clean.neglectedDays
             it[Keys.LM_GRADUATE_PLAYS] = clean.graduateAfterPlays
+        }
+    }
+
+    suspend fun updateEffectiveRotationConfig(config: EffectiveRotationConfig) {
+        val clean = config.sanitized()
+        context.settingsDataStore.edit {
+            it[Keys.EFF_ROT_TARGET_PLAYLIST_ID] = clean.targetPlaylistId
+            it[Keys.EFF_ROT_TOP_N] = clean.topN
         }
     }
 

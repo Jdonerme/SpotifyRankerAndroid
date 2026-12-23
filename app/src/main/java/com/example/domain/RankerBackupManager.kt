@@ -10,6 +10,7 @@ import com.example.data.db.RankingSessionEntity
 import com.example.data.db.TrackEloEntity
 import com.example.data.store.AppSettings
 import com.example.data.store.AppSettingsStore
+import com.example.data.store.EffectiveRotationConfig
 import com.example.data.store.ListenMoreConfig
 import com.example.data.store.ModifierPlaylistConfig
 import com.example.data.store.Phase3TuningConfig
@@ -38,6 +39,7 @@ data class RankerBackupPayload(
     val modifierRules: List<com.example.data.store.EloModifierRule>? = null,
     val phase3Config: Phase3TuningConfig = Phase3TuningConfig(),
     val listenMoreConfig: ListenMoreConfig = ListenMoreConfig(),
+    val effectiveRotationConfig: EffectiveRotationConfig? = null,
     val tracks: List<TrackEloEntity>,
     val playEvents: List<PlayEventEntity>,
     val rankingSessions: List<RankingSessionEntity>,
@@ -87,6 +89,7 @@ class RankerBackupManager(
                 modifierRules = settings.modifierRules,
                 phase3Config = settings.phase3Config,
                 listenMoreConfig = settings.listenMoreConfig,
+                effectiveRotationConfig = settings.effectiveRotationConfig,
                 tracks = rankerDao.getAllTracksOnce(),
                 playEvents = rankerDao.getAllPlayEventsOnce(),
                 rankingSessions = rankerDao.getAllSessionsOnce(),
@@ -172,6 +175,7 @@ class RankerBackupManager(
         )
         settingsStore.updatePhase3Config(payload.phase3Config)
         settingsStore.updateListenMoreConfig(payload.listenMoreConfig)
+        payload.effectiveRotationConfig?.let { settingsStore.updateEffectiveRotationConfig(it) }
     }
 
     private class BackupTooLargeException(message: String) : RuntimeException(message)

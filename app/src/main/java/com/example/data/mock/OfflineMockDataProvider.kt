@@ -36,6 +36,7 @@ class OfflineMockDataProvider {
     private var modHistoric: List<NormalizedTrack> = emptyList()
     private var modListenMore: MutableList<NormalizedTrack> = mutableListOf()
     private var modDemote: List<NormalizedTrack> = emptyList()
+    private var effectiveRotation: MutableList<NormalizedTrack> = mutableListOf()
 
     init {
         resetSync()
@@ -169,6 +170,51 @@ class OfflineMockDataProvider {
         }
         mockTier1SnapshotSeq += 1
         "mock_t1_snap_$mockTier1SnapshotSeq"
+    }
+
+    private var mockEffectiveRotationSnapshotSeq: Int = 1
+
+    suspend fun getEffectiveRotationTracks(): List<NormalizedTrack> = mutex.withLock {
+        effectiveRotation.toList()
+    }
+
+    suspend fun getMockEffectiveRotationSnapshotId(): String = mutex.withLock {
+        "mock_eff_rot_snap_$mockEffectiveRotationSnapshotSeq"
+    }
+
+    suspend fun addTracksToEffectiveRotation(tracks: List<NormalizedTrack>): String = mutex.withLock {
+        for (track in tracks) {
+            if (effectiveRotation.none { it.id == track.id || it.uri == track.uri }) {
+                effectiveRotation.add(track)
+            }
+        }
+        mockEffectiveRotationSnapshotSeq += 1
+        "mock_eff_rot_snap_$mockEffectiveRotationSnapshotSeq"
+    }
+
+    suspend fun removeTracksFromEffectiveRotation(uris: Set<String>): String = mutex.withLock {
+        effectiveRotation.removeAll { it.uri in uris }
+        mockEffectiveRotationSnapshotSeq += 1
+        "mock_eff_rot_snap_$mockEffectiveRotationSnapshotSeq"
+    }
+
+    suspend fun reorderEffectiveRotationItem(
+        rangeStart: Int,
+        insertBefore: Int,
+        rangeLength: Int = 1,
+    ): String = mutex.withLock {
+        if (rangeStart in effectiveRotation.indices && rangeLength > 0 && rangeStart + rangeLength <= effectiveRotation.size) {
+            val slice = effectiveRotation.subList(rangeStart, rangeStart + rangeLength).toList()
+            val adjustedInsert = if (insertBefore > rangeStart) {
+                (insertBefore - rangeLength).coerceIn(0, effectiveRotation.size - rangeLength)
+            } else {
+                insertBefore.coerceIn(0, effectiveRotation.size - rangeLength)
+            }
+            repeat(rangeLength) { effectiveRotation.removeAt(rangeStart) }
+            effectiveRotation.addAll(adjustedInsert, slice)
+        }
+        mockEffectiveRotationSnapshotSeq += 1
+        "mock_eff_rot_snap_$mockEffectiveRotationSnapshotSeq"
     }
 
     /**
@@ -364,6 +410,23 @@ class OfflineMockDataProvider {
             ).toMutableList()
         modDemote = listOf(t1Cinder, t2Monochrome, t3Harbor) +
             generatedTier1.drop(80).take(6) + generatedTier2.drop(200).take(10)
+
+        // Effective Score Rotation mock playlist: starts partially populated & slightly out-of-order
+        // plus 2 un-tiered extras so Mock Dev Mode exercises removals, batch additions, and LIS moves.
+        effectiveRotation = mutableListOf(
+            t1Obsidian,
+            t1Midnight,
+            unTieredTrack1,
+            t1Emerald,
+            t1Velvet,
+            t2Neon,
+            t1PaperPlanes,
+            t1Golden,
+            unTieredTrack2,
+        ).apply {
+            addAll(generatedTier1.take(20))
+            addAll(generatedTier2.take(15))
+        }
     }
 
     private fun generateSyntheticTracks(

@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.auth.SpotifyAuthManager
 import com.example.data.store.AppSettings
+import com.example.data.store.EffectiveRotationConfig
 import com.example.data.store.ListenMoreConfig
 import com.example.data.store.Phase3TuningConfig
 import com.example.data.store.PlaylistConfig
@@ -124,6 +125,9 @@ fun SettingsScreen(
     var lmLookbackDaysInput by remember { mutableStateOf(state.settings.listenMoreConfig.neglectedDays.toString()) }
     var lmRemovePlaysInput by remember { mutableStateOf(state.settings.listenMoreConfig.graduateAfterPlays.toString()) }
 
+    var effRotPlaylistInput by remember { mutableStateOf(state.settings.effectiveRotationConfig.targetPlaylistId) }
+    var effRotTopNInput by remember { mutableStateOf(state.settings.effectiveRotationConfig.topN.toString()) }
+
     LaunchedEffect(state.settings.clientId) {
         clientIdInput = state.settings.clientId
     }
@@ -137,6 +141,11 @@ fun SettingsScreen(
         lmMinEloInput = lm.minEloThreshold.roundToInt().toString()
         lmLookbackDaysInput = lm.neglectedDays.toString()
         lmRemovePlaysInput = lm.graduateAfterPlays.toString()
+    }
+    LaunchedEffect(state.settings.effectiveRotationConfig) {
+        val er = state.settings.effectiveRotationConfig
+        effRotPlaylistInput = er.targetPlaylistId
+        effRotTopNInput = er.topN.toString()
     }
     LaunchedEffect(state.settings.playlistConfig) {
         tier1Input = state.settings.playlistConfig.tier1Id
@@ -1027,6 +1036,88 @@ fun SettingsScreen(
                             Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Defaults", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+
+            // 5b. Effective Score Rotation Playlist Card (Multi-Tier Mode)
+            if (!isSinglePlaylist) {
+                item(key = "effective_rotation_card") {
+                    StudioCard {
+                        Text(
+                            text = "Effective Score Rotation Playlist",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Auto-manages a dedicated playlist with your Top N songs across all tiers ranked by Effective Score. Canonical Tier 1 stays strictly sorted by Pure Elo.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        StudioIdTextField(
+                            label = "Target Effective Rotation Playlist ID",
+                            value = effRotPlaylistInput,
+                            onValueChange = { effRotPlaylistInput = it },
+                            placeholder = "Paste existing Spotify playlist ID or share link",
+                            testTag = "input_eff_rot_playlist_id",
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LabeledNumberSetting(
+                            label = "Top Tracks Limit (Top N)",
+                            value = effRotTopNInput,
+                            onValueChange = { effRotTopNInput = it },
+                            helper = "Number of top tracks across all tiers to keep in this playlist by Effective Score (10–10,000). Defaults to 1000.",
+                            testTag = "input_eff_rot_top_n",
+                        )
+
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Button(
+                                onClick = {
+                                    val fallback = state.settings.effectiveRotationConfig
+                                    viewModel.saveEffectiveRotationConfig(
+                                        EffectiveRotationConfig(
+                                            targetPlaylistId = effRotPlaylistInput,
+                                            topN = effRotTopNInput.toIntOrNull() ?: fallback.topN,
+                                        ),
+                                    )
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (recentSavedSection == "effective_rotation") studio.emerald else studio.sky,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("save_effective_rotation_button"),
+                            ) {
+                                if (recentSavedSection == "effective_rotation") {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Saved Rotation Rules", style = MaterialTheme.typography.labelLarge)
+                                } else {
+                                    Text("Save Rotation Rules", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.resetEffectiveRotationDefaults() },
+                                border = BorderStroke(1.dp, studio.borderStrong),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("reset_effective_rotation_button"),
+                            ) {
+                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Defaults", style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
                 }

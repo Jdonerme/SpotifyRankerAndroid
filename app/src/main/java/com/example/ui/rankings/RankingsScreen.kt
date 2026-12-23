@@ -107,6 +107,22 @@ fun RankingsScreen(
             )
             return
         }
+        RankingsSubView.EFFECTIVE_ROTATION -> {
+            EffectiveRotationView(
+                state = state.effectiveRotation,
+                isDbFrozen = isDbFrozen,
+                recencyWindowDays = state.settings.phase3Config.recencyWindowDays,
+                onRefreshPlan = { viewModel.refreshEffectiveRotationPlan() },
+                onExecuteSync = { viewModel.executeEffectiveRotationSync() },
+                onOpenSettings = {
+                    viewModel.closeSubView()
+                    onNavigateToSettings()
+                },
+                onBack = { viewModel.closeSubView() },
+                modifier = modifier,
+            )
+            return
+        }
         RankingsSubView.LEADERBOARD -> Unit
     }
 
@@ -408,11 +424,34 @@ fun RankingsScreen(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "Sort Tier 1",
+                                        text = "Sort Tier 1 (Elo)",
                                         style = MaterialTheme.typography.labelMedium,
                                         maxLines = 1,
                                     )
                                 }
+                            }
+
+                            OutlinedButton(
+                                onClick = { viewModel.openEffectiveRotation() },
+                                border = BorderStroke(1.dp, studio.sky.copy(alpha = 0.55f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.sky),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("open_effective_rotation_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Bolt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Effective Score Rotation · Top ${state.settings.effectiveRotationConfig.topN}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                )
                             }
                         } else {
                             OutlinedButton(

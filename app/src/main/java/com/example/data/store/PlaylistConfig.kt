@@ -156,6 +156,27 @@ data class ListenMoreConfig(
     }
 }
 
+/**
+ * Configuration for the auto-managed Effective Score Rotation playlist.
+ * Tracks are chosen across all tiers by Effective Score descending (up to `topN`),
+ * keeping canonical Tier 1 strictly Pure Elo sorted.
+ */
+@JsonClass(generateAdapter = true)
+data class EffectiveRotationConfig(
+    val targetPlaylistId: String = DEFAULT_TARGET_PLAYLIST_ID,
+    val topN: Int = DEFAULT_TOP_N,
+) {
+    fun sanitized(): EffectiveRotationConfig = copy(
+        targetPlaylistId = sanitizePlaylistId(targetPlaylistId),
+        topN = topN.coerceIn(10, 10_000),
+    )
+
+    companion object {
+        const val DEFAULT_TARGET_PLAYLIST_ID = "1mOPWtsgLUKYJiLUI866Ep"
+        const val DEFAULT_TOP_N = 1000
+    }
+}
+
 private val SPOTIFY_PLAYLIST_URL_REGEX =
     Regex("""(?:open\.spotify\.com/(?:user/[^/]+/)?playlist/|spotify:playlist:)([A-Za-z0-9]+)""")
 private val RAW_ID_REGEX = Regex("""^[A-Za-z0-9_-]{10,40}$""")

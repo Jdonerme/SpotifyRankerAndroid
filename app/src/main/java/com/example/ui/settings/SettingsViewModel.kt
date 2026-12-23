@@ -10,6 +10,7 @@ import com.example.AppContainer
 import com.example.data.auth.SpotifyAuthState
 import com.example.data.store.AppSettings
 import com.example.data.store.CacheSummary
+import com.example.data.store.EffectiveRotationConfig
 import com.example.data.store.EloModifierRule
 import com.example.data.store.ListenMoreConfig
 import com.example.data.store.Phase3TuningConfig
@@ -240,6 +241,21 @@ class SettingsViewModel(
         viewModelScope.launch {
             container.settingsStore.updateListenMoreConfig(ListenMoreConfig())
             emitStatus("Discovery Queue rules restored to defaults.")
+        }
+    }
+
+    fun saveEffectiveRotationConfig(config: EffectiveRotationConfig) {
+        viewModelScope.launch {
+            val clean = config.sanitized()
+            container.settingsStore.updateEffectiveRotationConfig(clean)
+            emitStatus("Effective Score Rotation playlist & Top ${clean.topN} saved.", sectionKey = "effective_rotation")
+        }
+    }
+
+    fun resetEffectiveRotationDefaults() {
+        viewModelScope.launch {
+            container.settingsStore.updateEffectiveRotationConfig(EffectiveRotationConfig())
+            emitStatus("Effective Score Rotation restored to defaults.")
         }
     }
 

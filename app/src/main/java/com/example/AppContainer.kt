@@ -9,6 +9,7 @@ import com.example.data.store.AppSettingsStore
 import com.example.data.store.AuditResultStore
 import com.example.data.store.PlaylistCacheStore
 import com.example.data.store.PlaylistSnapshotCache
+import com.example.domain.EffectiveRotationSyncEngine
 import com.example.domain.EloSeedingEngine
 import com.example.domain.ListenMoreSyncEngine
 import com.example.domain.ListeningHistorySyncer
@@ -115,6 +116,14 @@ class AppContainer(context: Context) {
     )
 
     val listenMoreSyncEngine: ListenMoreSyncEngine = ListenMoreSyncEngine(
+        apiClient = apiClient,
+        cacheStore = cacheStore,
+        snapshotCache = snapshotCache,
+        mockDataProvider = mockDataProvider,
+        rankerDao = rankerDao,
+    )
+
+    val effectiveRotationSyncEngine: EffectiveRotationSyncEngine = EffectiveRotationSyncEngine(
         apiClient = apiClient,
         cacheStore = cacheStore,
         snapshotCache = snapshotCache,

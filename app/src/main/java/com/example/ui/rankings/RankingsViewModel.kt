@@ -8,6 +8,9 @@ import com.example.data.auth.SpotifyAuthState
 import com.example.data.db.TrackEloEntity
 import com.example.data.store.AppSettings
 import com.example.data.store.CacheSummary
+import com.example.domain.EffectiveRotationExecutionResult
+import com.example.domain.EffectiveRotationPlan
+import com.example.domain.EffectiveRotationProgress
 import com.example.domain.EffectiveScoreBreakdown
 import com.example.domain.EffectiveScoreEngine
 import com.example.domain.ListenMoreCandidate
@@ -59,6 +62,7 @@ enum class RankingsSortMode(val label: String) {
 enum class RankingsSubView {
     LEADERBOARD,
     TIER1_AUTO_SORT,
+    EFFECTIVE_ROTATION,
 }
 
 enum class SuggestionsSection(val label: String) {
@@ -106,12 +110,21 @@ data class TierSyncUiState(
 }
 
 data class Tier1AutoSortUiState(
-    val useEffectiveScore: Boolean = true,
+    val useEffectiveScore: Boolean = false,
     val isPlanning: Boolean = false,
     val plan: Tier1ReorderPlan? = null,
     val isExecuting: Boolean = false,
     val progress: Tier1ReorderProgress? = null,
     val lastResult: Tier1ReorderExecutionResult? = null,
+    val errorMessage: String? = null,
+)
+
+data class EffectiveRotationUiState(
+    val isPlanning: Boolean = false,
+    val plan: EffectiveRotationPlan? = null,
+    val isExecuting: Boolean = false,
+    val progress: EffectiveRotationProgress? = null,
+    val lastResult: EffectiveRotationExecutionResult? = null,
     val errorMessage: String? = null,
 )
 
@@ -150,6 +163,7 @@ data class RankingsUiState(
     val seedError: String? = null,
     val tierSync: TierSyncUiState = TierSyncUiState(),
     val tier1AutoSort: Tier1AutoSortUiState = Tier1AutoSortUiState(),
+    val effectiveRotation: EffectiveRotationUiState = EffectiveRotationUiState(),
     val listenMore: ListenMoreUiState = ListenMoreUiState(),
 )
 
@@ -172,6 +186,7 @@ class RankingsViewModel(
 
     private val tierSyncControlState = MutableStateFlow(TierSyncUiState())
     private val tier1AutoSortState = MutableStateFlow(Tier1AutoSortUiState())
+    private val effectiveRotationState = MutableStateFlow(EffectiveRotationUiState())
     private val listenMoreState = MutableStateFlow(ListenMoreUiState())
 
     private data class BaseData(
@@ -249,10 +264,11 @@ class RankingsViewModel(
     private val subViewStatesFlow = combine(
         tierSyncControlState,
         tier1AutoSortState,
+        effectiveRotationState,
         listenMoreState,
         suggestionsSection,
-    ) { syncCtrl, t1State, lmState, activeSection ->
-        Quad(syncCtrl, t1State, lmState, activeSection)
+    ) { syncCtrl, t1State, effRotState, lmState, activeSection ->
+        SubViewBundle(syncCtrl, t1State, effRotState, lmState, activeSection)
     }
 
     val uiState: StateFlow<RankingsUiState> = combine(
@@ -260,7 +276,7 @@ class RankingsViewModel(
         seedingFlow,
         subViewStatesFlow,
     ) { base, seed, subStates ->
-        val (syncCtrl, t1State, lmState, activeSection) = subStates
+        val (syncCtrl, t1State, effRotState, lmState, activeSection) = subStates
         val tuning = base.settings.phase3Config
         val isSinglePlaylist = base.settings.isSinglePlaylistMode
         val query = seed.query.trim().lowercase(Locale.US)
@@ -361,6 +377,7 @@ class RankingsViewModel(
             seedError = seed.error,
             tierSync = syncCtrl.copy(suggestions = suggestions),
             tier1AutoSort = t1State,
+            effectiveRotation = effRotState,
             listenMore = lmState,
         )
     }.flowOn(Dispatchers.Default)
@@ -403,8 +420,14 @@ class RankingsViewModel(
 
     fun openTier1AutoSort() {
         subView.value = RankingsSubView.TIER1_AUTO_SORT
-        val preferEffective = sortMode.value == RankingsSortMode.EFFECTIVE_SCORE
+        val isSingle = uiState.value.settings.isSinglePlaylistMode
+        val preferEffective = if (isSingle) sortMode.value == RankingsSortMode.EFFECTIVE_SCORE else false
         refreshTier1Plan(useEffectiveScore = preferEffective)
+    }
+
+    fun openEffectiveRotation() {
+        subView.value = RankingsSubView.EFFECTIVE_ROTATION
+        refreshEffectiveRotationPlan()
     }
 
     fun closeSubView() {
@@ -551,13 +574,16 @@ class RankingsViewModel(
         if (tier1AutoSortState.value.isExecuting) return
         viewModelScope.launch {
             tier1AutoSortState.value = tier1AutoSortState.value.copy(
-                useEffectiveScore = useEffectiveScore,
                 isPlanning = true,
                 errorMessage = null,
                 lastResult = null,
             )
             try {
                 val settings = container.settingsStore.current()
+                val effectiveBasis = if (settings.isSinglePlaylistMode) useEffectiveScore else false
+                tier1AutoSortState.value = tier1AutoSortState.value.copy(
+                    useEffectiveScore = effectiveBasis,
+                )
                 val token = if (!settings.mockDevModeEnabled && container.authManager.authState.value.isConnected) {
                     container.authManager.getValidAccessToken(settings.clientId)
                 } else {
@@ -569,7 +595,7 @@ class RankingsViewModel(
                         accessToken = token,
                         playlistConfig = settings.playlistConfig,
                         tuning = settings.phase3Config,
-                        useEffectiveScore = useEffectiveScore,
+                        useEffectiveScore = effectiveBasis,
                         mockDevModeEnabled = settings.mockDevModeEnabled,
                         overridePlaylistId = overrideId,
                     )
@@ -602,6 +628,7 @@ class RankingsViewModel(
             )
             try {
                 val settings = container.settingsStore.current()
+                val effectiveBasis = if (settings.isSinglePlaylistMode) current.useEffectiveScore else false
                 val token = if (!plan.usedMockData && container.authManager.authState.value.isConnected) {
                     container.authManager.getValidAccessToken(settings.clientId)
                 } else {
@@ -621,7 +648,7 @@ class RankingsViewModel(
                             accessToken = token,
                             playlistConfig = settings.playlistConfig,
                             tuning = settings.phase3Config,
-                            useEffectiveScore = current.useEffectiveScore,
+                            useEffectiveScore = effectiveBasis,
                             mockDevModeEnabled = settings.mockDevModeEnabled,
                             overridePlaylistId = overrideId,
                         )
@@ -639,6 +666,98 @@ class RankingsViewModel(
                     isExecuting = false,
                     progress = null,
                     errorMessage = err.message ?: "Playlist auto-sort failed.",
+                )
+            }
+        }
+    }
+
+    // ---- Effective Score Rotation Playlist Controls ----
+
+    fun refreshEffectiveRotationPlan() {
+        if (effectiveRotationState.value.isExecuting) return
+        viewModelScope.launch {
+            effectiveRotationState.value = effectiveRotationState.value.copy(
+                isPlanning = true,
+                errorMessage = null,
+                lastResult = null,
+            )
+            try {
+                val settings = container.settingsStore.current()
+                val token = if (!settings.mockDevModeEnabled && container.authManager.authState.value.isConnected) {
+                    container.authManager.getValidAccessToken(settings.clientId)
+                } else {
+                    null
+                }
+                val plan = withContext(Dispatchers.Default) {
+                    container.effectiveRotationSyncEngine.buildPlan(
+                        accessToken = token,
+                        config = settings.effectiveRotationConfig,
+                        tuning = settings.phase3Config,
+                        mockDevModeEnabled = settings.mockDevModeEnabled,
+                    )
+                }
+                effectiveRotationState.value = effectiveRotationState.value.copy(
+                    isPlanning = false,
+                    plan = plan,
+                )
+            } catch (err: Exception) {
+                effectiveRotationState.value = effectiveRotationState.value.copy(
+                    isPlanning = false,
+                    plan = null,
+                    errorMessage = err.message ?: "Failed to build Effective Score Rotation plan.",
+                )
+            }
+        }
+    }
+
+    fun executeEffectiveRotationSync() {
+        val current = effectiveRotationState.value
+        val plan = current.plan ?: return
+        if (current.isExecuting || current.isPlanning) return
+
+        viewModelScope.launch {
+            effectiveRotationState.value = current.copy(
+                isExecuting = true,
+                progress = null,
+                lastResult = null,
+                errorMessage = null,
+            )
+            try {
+                val settings = container.settingsStore.current()
+                val token = if (!plan.usedMockData && container.authManager.authState.value.isConnected) {
+                    container.authManager.getValidAccessToken(settings.clientId)
+                } else {
+                    null
+                }
+                val result = container.effectiveRotationSyncEngine.executePlan(
+                    plan = plan,
+                    accessToken = token,
+                    onProgress = { progress ->
+                        effectiveRotationState.value = effectiveRotationState.value.copy(progress = progress)
+                    },
+                )
+                val refreshedPlan = runCatching {
+                    withContext(Dispatchers.Default) {
+                        container.effectiveRotationSyncEngine.buildPlan(
+                            accessToken = token,
+                            config = settings.effectiveRotationConfig,
+                            tuning = settings.phase3Config,
+                            mockDevModeEnabled = settings.mockDevModeEnabled,
+                        )
+                    }
+                }.getOrNull()
+
+                effectiveRotationState.value = effectiveRotationState.value.copy(
+                    isExecuting = false,
+                    progress = null,
+                    lastResult = result,
+                    plan = refreshedPlan ?: plan,
+                )
+            } catch (err: Exception) {
+                effectiveRotationState.value = effectiveRotationState.value.copy(
+                    isExecuting = false,
+                    progress = null,
+                    errorMessage = err.message ?: "Effective Score Rotation sync failed.",
                 )
             }
         }
@@ -832,6 +951,14 @@ class RankingsViewModel(
         val second: B,
         val third: C,
         val fourth: D,
+    )
+
+    private data class SubViewBundle(
+        val tierSync: TierSyncUiState,
+        val tier1AutoSort: Tier1AutoSortUiState,
+        val effectiveRotation: EffectiveRotationUiState,
+        val listenMore: ListenMoreUiState,
+        val suggestionsSection: SuggestionsSection,
     )
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
