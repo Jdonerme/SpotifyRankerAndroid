@@ -66,6 +66,7 @@ import kotlin.math.roundToInt
 @Composable
 fun PairwiseArenaView(
     arena: ArenaState,
+    tierDisplayLabels: Map<Int, String> = emptyMap(),
     onVote: (ComparisonOutcome) -> Unit,
     onSkip: () -> Unit,
     onUndo: () -> Unit,
@@ -101,7 +102,9 @@ fun PairwiseArenaView(
                 Column(modifier = Modifier.weight(1f)) {
                     val modeTitle = when (arena.mode) {
                         ActiveRankingMode.QUICK_COMPARE -> {
-                            val tierSuffix = arena.quickCompareTierFilter?.let { " · Tier $it" } ?: " · All Tiers"
+                            val tierSuffix = arena.quickCompareTierFilter?.let { tier ->
+                                " · ${tierDisplayLabels[tier] ?: "Tier $tier"}"
+                            } ?: " · All Tiers"
                             "Quick Compare$tierSuffix"
                         }
                         ActiveRankingMode.SESSION_BURST -> {
@@ -115,6 +118,8 @@ fun PairwiseArenaView(
                         text = modeTitle,
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = "${arena.comparisonsInRun} votes recorded · Tap your preferred track",
@@ -215,6 +220,7 @@ fun PairwiseArenaView(
                 // Track A Card
                 MatchupTrackCard(
                     label = "OPTION A",
+                    tierLabel = tierDisplayLabels[matchup.trackA.currentTier] ?: "Tier ${matchup.trackA.currentTier}",
                     track = matchup.trackA,
                     recentPlays = arena.trackARecentPlays,
                     overplayThreshold = arena.overplayThreshold,
@@ -245,6 +251,7 @@ fun PairwiseArenaView(
                 // Track B Card
                 MatchupTrackCard(
                     label = "OPTION B",
+                    tierLabel = tierDisplayLabels[matchup.trackB.currentTier] ?: "Tier ${matchup.trackB.currentTier}",
                     track = matchup.trackB,
                     recentPlays = arena.trackBRecentPlays,
                     overplayThreshold = arena.overplayThreshold,
@@ -329,6 +336,7 @@ fun PairwiseArenaView(
 @Composable
 private fun MatchupTrackCard(
     label: String,
+    tierLabel: String,
     track: TrackEloEntity,
     recentPlays: Int,
     overplayThreshold: Int,
@@ -356,12 +364,15 @@ private fun MatchupTrackCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "$label · TIER ${track.currentTier}",
+                    text = "$label · $tierLabel",
                     style = MonoTabularStyle.copy(
                         fontSize = MaterialTheme.typography.labelSmall.fontSize,
                         fontWeight = FontWeight.Bold,
                     ),
                     color = studio.emerald,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
                 IconButton(
                     onClick = onOpenSpotify,

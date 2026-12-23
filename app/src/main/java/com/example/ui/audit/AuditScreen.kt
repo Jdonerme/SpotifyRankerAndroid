@@ -155,7 +155,7 @@ fun AuditScreen(
                         text = if (state.settings.isSinglePlaylistMode) {
                             "Single-Playlist Mode · select 2–4 tiers in Settings to audit"
                         } else {
-                            "${state.settings.tierCount}-tier hierarchy · relink-aware · background WorkManager"
+                            "${state.settings.tierCount}-tier playlist hierarchy"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -555,7 +555,7 @@ fun AuditScreen(
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Run an audit to compare Tiers 1–4 against Cumulative 1–2, Cumulative 1–3, and Liked Songs. Audits run via WorkManager so they complete reliably even if your screen locks.",
+                                text = "Run an audit to compare Tiers 1–4 against Cumulative 1–2, Cumulative 1–3, and Liked Songs. Audits run in the background so they complete reliably even if your screen locks.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

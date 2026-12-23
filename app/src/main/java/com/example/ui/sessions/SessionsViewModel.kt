@@ -8,6 +8,7 @@ import com.example.AppContainer
 import com.example.data.auth.SpotifyAuthState
 import com.example.data.db.PlayEventEntity
 import com.example.data.db.RankingSessionEntity
+import com.example.data.db.SnapshotSummaryRow
 import com.example.data.db.TierCountRow
 import com.example.data.db.TrackEloEntity
 import com.example.data.store.AppSettings
@@ -17,6 +18,8 @@ import com.example.domain.EloMath
 import com.example.domain.HistorySyncWorker
 import com.example.domain.PairwiseMatchmaker
 import com.example.domain.PairwiseMatchup
+import com.example.domain.PlaylistAuditor
+import com.example.domain.PlaylistRole
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -95,6 +98,7 @@ data class SessionsUiState(
     val seededTrackCount: Int = 0,
     val totalComparisonsCount: Int = 0,
     val tierCounts: Map<Int, Int> = emptyMap(),
+    val tierDisplayLabels: Map<Int, String> = emptyMap(),
     val pendingSessions: List<SessionCardItem> = emptyList(),
     val pastSessions: List<SessionCardItem> = emptyList(),
     val selectedQuickCompareTier: Int? = null,
@@ -102,7 +106,9 @@ data class SessionsUiState(
     val statusMessage: String? = null,
     val isStatusError: Boolean = false,
     val arena: ArenaState = ArenaState(),
-)
+) {
+    fun tierDisplayLabel(tier: Int): String = tierDisplayLabels[tier] ?: "Tier $tier"
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SessionsViewModel(
@@ -204,11 +210,25 @@ class SessionsViewModel(
         UiControls(quickTier, syncing, feedback, arena)
     }
 
+    private val tierLabelsFlow = combine(
+        container.settingsStore.settingsFlow,
+        container.rankerDao.observeSnapshotSummaries(),
+        container.cacheStore.summary,
+        container.auditResultStore.snapshot,
+    ) { settings, snapshots, _, auditSnapshot ->
+        Triple(settings, snapshots, auditSnapshot.result?.manifest.orEmpty())
+    }.mapLatest { (settings, snapshots, manifest) ->
+        withContext(Dispatchers.IO) {
+            resolveTierDisplayLabels(settings, snapshots, manifest)
+        }
+    }
+
     val uiState: StateFlow<SessionsUiState> = combine(
         summaryFlow,
         sessionsDataFlow,
         controlsFlow,
-    ) { summary, sessionData, ctrl ->
+        tierLabelsFlow,
+    ) { summary, sessionData, ctrl, tierLabels ->
         val countsByTier = summary.tierCountRows.associate { it.currentTier to it.trackCount }
         val tierCounts = mapOf(
             1 to (countsByTier[1] ?: 0),
@@ -223,6 +243,7 @@ class SessionsViewModel(
             seededTrackCount = summary.trackCount,
             totalComparisonsCount = summary.comparisonCount,
             tierCounts = tierCounts,
+            tierDisplayLabels = tierLabels,
             pendingSessions = sessionData.pending,
             pastSessions = sessionData.past,
             selectedQuickCompareTier = ctrl.quickTier,
@@ -779,6 +800,58 @@ class SessionsViewModel(
             val freshB = container.rankerDao.getTrackById(raw.trackB.trackId) ?: raw.trackB
             raw.copy(trackA = freshA, trackB = freshB)
         }
+
+    private suspend fun resolveTierDisplayLabels(
+        settings: AppSettings,
+        snapshots: List<SnapshotSummaryRow>,
+        manifest: List<com.example.domain.PlaylistManifestEntry>,
+    ): Map<Int, String> {
+        val roleByTier = mapOf(
+            1 to PlaylistRole.TIER_1,
+            2 to PlaylistRole.TIER_2,
+            3 to PlaylistRole.TIER_3,
+            4 to PlaylistRole.TIER_4,
+        )
+        if (settings.mockDevModeEnabled) {
+            return roleByTier.mapValues { (_, role) ->
+                val mockName = container.mockDataProvider.getAuditPlaylist(role).displayName
+                PlaylistAuditor.formatRoleLabel(role, mockName)
+            }
+        }
+
+        val clean = settings.playlistConfig.sanitized()
+        val idByTier = mapOf(
+            1 to if (settings.isSinglePlaylistMode) {
+                settings.effectiveSinglePlaylistId
+            } else {
+                clean.tier1Id
+            },
+            2 to clean.tier2Id,
+            3 to clean.tier3Id,
+            4 to clean.tier4Id,
+        )
+        val snapshotNameById = snapshots
+            .filter { !it.playlistName.isNullOrBlank() }
+            .associate { it.playlistId to it.playlistName!!.trim() }
+        val manifestByRole = manifest.associateBy { it.roleKey }
+
+        return roleByTier.mapValues { (tier, role) ->
+            val playlistId = idByTier[tier].orEmpty()
+            val nameFromSnapshot = playlistId.takeIf { it.isNotBlank() }?.let { snapshotNameById[it] }
+            val nameFromCache = if (nameFromSnapshot.isNullOrBlank() && playlistId.isNotBlank()) {
+                container.cacheStore.get(container.cacheStore.playlistKey(playlistId))?.playlistName?.trim()
+            } else {
+                null
+            }
+            val resolvedName = nameFromSnapshot ?: nameFromCache
+            if (!resolvedName.isNullOrBlank()) {
+                PlaylistAuditor.formatRoleLabel(role, resolvedName)
+            } else {
+                val manifestLabel = manifestByRole[role.key]?.displayLabel?.trim()
+                if (!manifestLabel.isNullOrBlank()) manifestLabel else role.displayRole
+            }
+        }
+    }
 
     private suspend fun loadTracksByIdsChunked(ids: List<String>): Map<String, TrackEloEntity> {
         if (ids.isEmpty()) return emptyMap()

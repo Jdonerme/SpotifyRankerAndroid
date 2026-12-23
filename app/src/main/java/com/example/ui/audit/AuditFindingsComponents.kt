@@ -109,14 +109,19 @@ fun MissingDiscrepancyCard(
         Spacer(modifier = Modifier.height(10.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = if (isLocal) Arrangement.SpaceBetween else Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = if (isLocal) "Local file · add manually in Spotify" else "One-click Spotify sync",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (isLocal) {
+                Text(
+                    text = "Local file · add manually in Spotify",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
+                )
+            }
             Button(
                 onClick = onAdd,
                 enabled = !isLocal && !anyBusy,
@@ -140,7 +145,12 @@ fun MissingDiscrepancyCard(
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Add", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = "Add to ${item.targetLabel}",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -167,12 +177,7 @@ fun ExtraDiscrepancyCard(
             busyActionKey == "${item.id}:move:${targetTier.key}"
         )
 
-    val shortTargetTierName = targetTier?.let { shortTierLabel(it) } ?: "Tier"
-    val shortCumName = when (item.cumulativeRoleKey) {
-        "cumulative12" -> "Cum. 1-2"
-        "cumulative13" -> "Cum. 1-3"
-        else -> "Cumulative"
-    }
+    val targetTierLabel = targetTier?.label ?: "Tier"
 
     StudioCard(contentPadding = 12.dp) {
         Row(
@@ -269,11 +274,13 @@ fun ExtraDiscrepancyCard(
                         Spacer(modifier = Modifier.width(5.dp))
                         Text(
                             text = if (isInLowerTier) {
-                                "Move to $shortTargetTierName"
+                                "Move to $targetTierLabel"
                             } else {
-                                "Add to $shortTargetTierName"
+                                "Add to $targetTierLabel"
                             },
                             style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -300,19 +307,16 @@ fun ExtraDiscrepancyCard(
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Remove from $shortCumName", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        text = "Remove from ${item.cumulativeLabel}",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
     }
-}
-
-private fun shortTierLabel(tier: TierOption): String = when (tier.key) {
-    "tier1" -> "Tier 1"
-    "tier2" -> "Tier 2"
-    "tier3" -> "Tier 3"
-    "tier4" -> "Tier 4"
-    else -> tier.label
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -394,7 +398,12 @@ fun DuplicateDiscrepancyCard(
                             color = studio.sky,
                         )
                     } else {
-                        Text("Remove from ${tier.label}", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            text = "Remove from ${tier.label}",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }

@@ -74,6 +74,7 @@ fun SessionsScreen(
         ActiveRankingMode.QUICK_COMPARE, ActiveRankingMode.SESSION_BURST -> {
             PairwiseArenaView(
                 arena = state.arena,
+                tierDisplayLabels = state.tierDisplayLabels,
                 onVote = { viewModel.recordComparison(it) },
                 onSkip = { viewModel.skipCurrentMatchup() },
                 onUndo = { viewModel.undoLastComparison() },
@@ -259,7 +260,7 @@ fun SessionsScreen(
                                 val tierOptions = buildList {
                                     add(null to "All · ${state.seededTrackCount}")
                                     for (tier in 1..state.settings.tierCount.coerceIn(1, 4)) {
-                                        add(tier to "Tier $tier · ${state.tierCounts[tier] ?: 0}")
+                                        add(tier to "${state.tierDisplayLabel(tier)} · ${state.tierCounts[tier] ?: 0}")
                                     }
                                 }
                                 for ((tierNum, label) in tierOptions) {
