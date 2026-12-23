@@ -3,6 +3,7 @@ package com.example.ui.sessions
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +29,8 @@ import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -67,6 +70,10 @@ import kotlin.math.roundToInt
 fun PairwiseArenaView(
     arena: ArenaState,
     tierDisplayLabels: Map<Int, String> = emptyMap(),
+    tierCounts: Map<Int, Int> = emptyMap(),
+    tierCount: Int = 4,
+    isSinglePlaylistMode: Boolean = false,
+    onSwitchQuickCompareScope: (QuickCompareScope) -> Unit = {},
     onVote: (ComparisonOutcome) -> Unit,
     onSkip: () -> Unit,
     onUndo: () -> Unit,
@@ -102,10 +109,13 @@ fun PairwiseArenaView(
                 Column(modifier = Modifier.weight(1f)) {
                     val modeTitle = when (arena.mode) {
                         ActiveRankingMode.QUICK_COMPARE -> {
-                            val tierSuffix = arena.quickCompareTierFilter?.let { tier ->
-                                " · ${tierDisplayLabels[tier] ?: "Tier $tier"}"
-                            } ?: " · All Tiers"
-                            "Quick Compare$tierSuffix"
+                            val scopeSuffix = when (val scope = arena.quickCompareScope) {
+                                QuickCompareScope.AllTiers -> " · All Tiers"
+                                QuickCompareScope.SameTierOnly -> " · Within Same Tier"
+                                is QuickCompareScope.SpecificTier ->
+                                    " · ${tierDisplayLabels[scope.tier] ?: "Tier ${scope.tier}"}"
+                            }
+                            "Quick Compare$scopeSuffix"
                         }
                         ActiveRankingMode.SESSION_BURST -> {
                             val total = arena.sessionQueue.size.coerceAtLeast(1)
@@ -137,6 +147,58 @@ fun PairwiseArenaView(
                         contentDescription = "Exit comparison arena",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+
+            // In-Arena Quick Compare Scope Switcher (switch between All / Same-Tier / Tier 1..4 on the fly)
+            if (arena.mode == ActiveRankingMode.QUICK_COMPARE && !isSinglePlaylistMode) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = arena.quickCompareScope == QuickCompareScope.AllTiers,
+                        onClick = { onSwitchQuickCompareScope(QuickCompareScope.AllTiers) },
+                        label = { Text("All Tiers", style = MaterialTheme.typography.labelMedium) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = studio.emeraldContainer,
+                            selectedLabelColor = studio.emerald,
+                        ),
+                        modifier = Modifier.testTag("arena_scope_all"),
+                    )
+                    FilterChip(
+                        selected = arena.quickCompareScope == QuickCompareScope.SameTierOnly,
+                        onClick = { onSwitchQuickCompareScope(QuickCompareScope.SameTierOnly) },
+                        label = { Text("Same Tier Only", style = MaterialTheme.typography.labelMedium) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = studio.skyContainer,
+                            selectedLabelColor = studio.sky,
+                        ),
+                        modifier = Modifier.testTag("arena_scope_same_tier"),
+                    )
+                    for (tier in 1..tierCount.coerceIn(1, 4)) {
+                        if ((tierCounts[tier] ?: 0) < 2) continue
+                        val targetScope = QuickCompareScope.SpecificTier(tier)
+                        FilterChip(
+                            selected = arena.quickCompareScope == targetScope,
+                            onClick = { onSwitchQuickCompareScope(targetScope) },
+                            label = {
+                                Text(
+                                    tierDisplayLabels[tier] ?: "Tier $tier",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = studio.emeraldContainer,
+                                selectedLabelColor = studio.emerald,
+                            ),
+                            modifier = Modifier.testTag("arena_scope_tier_$tier"),
+                        )
+                    }
                 }
             }
 
@@ -197,7 +259,7 @@ fun PairwiseArenaView(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val bucketColor = when (matchup.bucket) {
-                        MatchupBucket.CROSS_CLUSTER_BRIDGE -> studio.violet
+                        MatchupBucket.CROSS_CLUSTER_BRIDGE, MatchupBucket.WITHIN_TIER_SPREAD -> studio.violet
                         MatchupBucket.ANCHOR_CALIBRATION, MatchupBucket.LIBRARY_ANCHOR -> studio.sky
                         MatchupBucket.IN_SESSION_WIDENED -> studio.amber
                         else -> studio.emerald

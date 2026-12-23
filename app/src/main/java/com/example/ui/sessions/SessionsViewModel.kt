@@ -40,6 +40,18 @@ enum class ActiveRankingMode {
     SESSION_REORDER,
 }
 
+sealed class QuickCompareScope {
+    data object AllTiers : QuickCompareScope()
+    data object SameTierOnly : QuickCompareScope()
+    data class SpecificTier(val tier: Int) : QuickCompareScope()
+
+    val tierFilter: Int?
+        get() = (this as? SpecificTier)?.tier
+
+    val sameTierOnly: Boolean
+        get() = this is SameTierOnly || this is SpecificTier
+}
+
 data class SessionCardItem(
     val session: RankingSessionEntity,
     val previewTracks: List<TrackEloEntity>,
@@ -76,7 +88,7 @@ private data class UndoRecord(
 data class ArenaState(
     val mode: ActiveRankingMode = ActiveRankingMode.HUB,
     val activeSessionId: String? = null,
-    val quickCompareTierFilter: Int? = null,
+    val quickCompareScope: QuickCompareScope = QuickCompareScope.AllTiers,
     val currentMatchup: PairwiseMatchup? = null,
     val trackARecentPlays: Int = 0,
     val trackBRecentPlays: Int = 0,
@@ -101,7 +113,7 @@ data class SessionsUiState(
     val tierDisplayLabels: Map<Int, String> = emptyMap(),
     val pendingSessions: List<SessionCardItem> = emptyList(),
     val pastSessions: List<SessionCardItem> = emptyList(),
-    val selectedQuickCompareTier: Int? = null,
+    val selectedQuickCompareScope: QuickCompareScope = QuickCompareScope.AllTiers,
     val isSyncing: Boolean = false,
     val statusMessage: String? = null,
     val isStatusError: Boolean = false,
@@ -116,7 +128,7 @@ class SessionsViewModel(
     private val container: AppContainer,
 ) : ViewModel() {
 
-    private val selectedQuickTier = MutableStateFlow<Int?>(null)
+    private val selectedQuickScope = MutableStateFlow<QuickCompareScope>(QuickCompareScope.AllTiers)
     private val isSyncing = MutableStateFlow(false)
     private val statusFeedback = MutableStateFlow<Pair<String?, Boolean>>(null to false)
     private val arenaState = MutableStateFlow(ArenaState())
@@ -147,7 +159,7 @@ class SessionsViewModel(
     )
 
     private data class UiControls(
-        val quickTier: Int?,
+        val quickScope: QuickCompareScope,
         val syncing: Boolean,
         val feedback: Pair<String?, Boolean>,
         val arena: ArenaState,
@@ -202,12 +214,12 @@ class SessionsViewModel(
     }
 
     private val controlsFlow = combine(
-        selectedQuickTier,
+        selectedQuickScope,
         isSyncing,
         statusFeedback,
         arenaState,
-    ) { quickTier, syncing, feedback, arena ->
-        UiControls(quickTier, syncing, feedback, arena)
+    ) { quickScope, syncing, feedback, arena ->
+        UiControls(quickScope, syncing, feedback, arena)
     }
 
     private val tierLabelsFlow = combine(
@@ -246,7 +258,7 @@ class SessionsViewModel(
             tierDisplayLabels = tierLabels,
             pendingSessions = sessionData.pending,
             pastSessions = sessionData.past,
-            selectedQuickCompareTier = ctrl.quickTier,
+            selectedQuickCompareScope = ctrl.quickScope,
             isSyncing = ctrl.syncing,
             statusMessage = ctrl.feedback.first,
             isStatusError = ctrl.feedback.second,
@@ -267,8 +279,15 @@ class SessionsViewModel(
         }
     }
 
-    fun selectQuickCompareTier(tier: Int?) {
-        selectedQuickTier.value = tier
+    fun selectQuickCompareScope(scope: QuickCompareScope) {
+        selectedQuickScope.value = scope
+    }
+
+    fun switchQuickCompareScopeInArena(scope: QuickCompareScope) {
+        selectedQuickScope.value = scope
+        if (arenaState.value.mode == ActiveRankingMode.QUICK_COMPARE) {
+            startQuickCompare(scope, preserveRunCount = true)
+        }
     }
 
     fun dismissStatus() {
@@ -305,9 +324,14 @@ class SessionsViewModel(
         }
     }
 
-    fun startQuickCompare(tierFilter: Int? = selectedQuickTier.value) {
+    fun startQuickCompare(
+        scope: QuickCompareScope = selectedQuickScope.value,
+        preserveRunCount: Boolean = false,
+    ) {
         viewModelScope.launch {
             refreshActiveFatigueContext()
+            val tierFilter = scope.tierFilter
+            val sameTierOnly = scope.sameTierOnly
             val loaded = withContext(Dispatchers.IO) {
                 val allTracks = container.rankerDao.getAllTracksOnce()
                 val recentLogs = container.rankerDao.getComparisonLogsSince(
@@ -321,14 +345,21 @@ class SessionsViewModel(
                     .distinctBy { it.trackId }
                     .filter { tierFilter == null || it.currentTier == tierFilter }
             }
-            if (pool.size < 2) {
+            val hasValidPair = if (sameTierOnly) {
+                pool.groupingBy { it.currentTier }.eachCount().values.any { it >= 2 }
+            } else {
+                pool.size >= 2
+            }
+            if (!hasValidPair) {
                 statusFeedback.value = "Need at least 2 seeded tracks in the selected tier to start Quick Compare." to true
                 return@launch
             }
 
-            undoStack.clear()
+            if (!preserveRunCount) {
+                undoStack.clear()
+                runMovers.clear()
+            }
             quickSeenPairKeys.clear()
-            runMovers.clear()
             quickPoolById.clear()
             pool.forEach { quickPoolById[it.trackId] = it }
             quickCooldownKeys.clear()
@@ -344,6 +375,7 @@ class SessionsViewModel(
                     slotIndex = 0,
                     recentPlaysByTrack = recentPlaysSnapshot,
                     overplayThreshold = overplayThreshold,
+                    sameTierOnly = sameTierOnly,
                 )
             }
             if (firstMatch == null) {
@@ -352,18 +384,19 @@ class SessionsViewModel(
             }
             quickSeenPairKeys.add(firstMatch.pairKey)
 
+            val prevComparisons = if (preserveRunCount) arenaState.value.comparisonsInRun else 0
             arenaState.value = ArenaState(
                 mode = ActiveRankingMode.QUICK_COMPARE,
-                quickCompareTierFilter = tierFilter,
+                quickCompareScope = scope,
                 currentMatchup = firstMatch,
                 trackARecentPlays = recentPlaysSnapshot[firstMatch.trackA.trackId] ?: 0,
                 trackBRecentPlays = recentPlaysSnapshot[firstMatch.trackB.trackId] ?: 0,
                 overplayThreshold = overplayThreshold,
                 overplayLossShieldPct = activeLossShieldPct,
-                comparisonsInRun = 0,
+                comparisonsInRun = prevComparisons,
                 quickCompareRollIndex = 1,
-                canUndo = false,
-                lastVoteFeedback = null,
+                canUndo = undoStack.isNotEmpty(),
+                lastVoteFeedback = if (preserveRunCount) arenaState.value.lastVoteFeedback else null,
                 completionSummary = null,
             )
         }
@@ -645,6 +678,7 @@ class SessionsViewModel(
                         slotIndex = current.quickCompareRollIndex,
                         recentPlaysByTrack = recentPlaysSnapshot,
                         overplayThreshold = threshold,
+                        sameTierOnly = current.quickCompareScope.sameTierOnly,
                     )
                 }
                 if (nextQuick != null) {
@@ -719,6 +753,7 @@ class SessionsViewModel(
                         slotIndex = current.quickCompareRollIndex,
                         recentPlaysByTrack = recentPlaysSnapshot,
                         overplayThreshold = threshold,
+                        sameTierOnly = current.quickCompareScope.sameTierOnly,
                     )
                 }
                 if (nextQuick != null) {

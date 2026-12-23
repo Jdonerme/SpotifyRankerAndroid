@@ -10,6 +10,7 @@ enum class MatchupBucket(val label: String) {
     IN_SESSION_WIDENED("Upset Check"),
     HIGH_RD_LOCAL("Close Match"),
     CROSS_CLUSTER_BRIDGE("Cross-Tier Bridge"),
+    WITHIN_TIER_SPREAD("Within-Tier Spread"),
     ANCHOR_CALIBRATION("Anchor Check"),
 }
 
@@ -220,6 +221,7 @@ object PairwiseMatchmaker {
         nowMs: Long = System.currentTimeMillis(),
         recentPlaysByTrack: Map<String, Int> = emptyMap(),
         overplayThreshold: Int = 5,
+        sameTierOnly: Boolean = false,
     ): PairwiseMatchup? {
         val pool = allTracks
             .distinctBy { it.trackId }
@@ -234,6 +236,7 @@ object PairwiseMatchmaker {
             slotIndex = slotIndex,
             recentPlaysByTrack = recentPlaysByTrack,
             overplayThreshold = overplayThreshold,
+            sameTierOnly = sameTierOnly || tierFilter != null,
         )
     }
 
@@ -252,14 +255,34 @@ object PairwiseMatchmaker {
         slotIndex: Int,
         recentPlaysByTrack: Map<String, Int> = emptyMap(),
         overplayThreshold: Int = 5,
+        sameTierOnly: Boolean = false,
     ): PairwiseMatchup? {
         if (pool.size < 2) return null
+
+        val tierCountsInPool = if (sameTierOnly) {
+            pool.groupingBy { it.currentTier }.eachCount()
+        } else {
+            emptyMap()
+        }
+        val effectivePool = if (sameTierOnly) {
+            pool.filter { (tierCountsInPool[it.currentTier] ?: 0) >= 2 }
+        } else {
+            pool
+        }
+        if (effectivePool.size < 2) return null
+
+        val isSingleTierPool = sameTierOnly || effectivePool.all { it.currentTier == effectivePool.first().currentTier }
 
         fun isFatigued(track: TrackEloEntity): Boolean =
             (recentPlaysByTrack[track.trackId] ?: 0) > overplayThreshold
 
-        val bucket = bucketForQuickCompareSlot(slotIndex)
-        val uncertainOrdered = pool.sortedWith(
+        val rawBucket = bucketForQuickCompareSlot(slotIndex)
+        val bucket = if (isSingleTierPool && rawBucket == MatchupBucket.CROSS_CLUSTER_BRIDGE) {
+            MatchupBucket.WITHIN_TIER_SPREAD
+        } else {
+            rawBucket
+        }
+        val uncertainOrdered = effectivePool.sortedWith(
             compareBy<TrackEloEntity> { isFatigued(it) }
                 .thenByDescending { it.ratingDeviation }
                 .thenBy { it.matchCount }
@@ -288,6 +311,7 @@ object PairwiseMatchmaker {
 
         fun isFresh(a: TrackEloEntity, b: TrackEloEntity, enforceCooldown: Boolean): Boolean {
             if (a.trackId == b.trackId) return false
+            if (sameTierOnly && a.currentTier != b.currentTier) return false
             val key = canonicalPairKey(a.trackId, b.trackId)
             if (key in sessionSeenPairKeys) return false
             if (enforceCooldown && key in cooldownPairKeys) return false
@@ -296,8 +320,8 @@ object PairwiseMatchmaker {
 
         // Only compute anchor candidates on the 10% ANCHOR_CALIBRATION slots
         val anchorCandidates: List<TrackEloEntity> by lazy {
-            val anchorCount = (pool.size / 3).coerceIn(2, 400)
-            pool.sortedWith(
+            val anchorCount = (effectivePool.size / 3).coerceIn(2, 400)
+            effectivePool.sortedWith(
                 compareBy<TrackEloEntity> { isFatigued(it) }
                     .thenBy { it.ratingDeviation }
                     .thenByDescending { it.matchCount }
@@ -314,7 +338,7 @@ object PairwiseMatchmaker {
                             .thenBy { abs(it.elo - primary.elo) }
                             .thenByDescending { it.ratingDeviation }
 
-                        val opponent = pool
+                        val opponent = effectivePool
                             .asSequence()
                             .filter { isFresh(primary, it, enforceCooldown) }
                             .minWithOrNull(opponentComparator)
@@ -325,32 +349,32 @@ object PairwiseMatchmaker {
                     null
                 }
 
-                MatchupBucket.CROSS_CLUSTER_BRIDGE -> {
+                MatchupBucket.CROSS_CLUSTER_BRIDGE, MatchupBucket.WITHIN_TIER_SPREAD -> {
                     for (primary in primarySequence()) {
                         val bridgeComparator = compareBy<TrackEloEntity> { isFatigued(it) }
                             .thenByDescending { it.currentTier != primary.currentTier }
                             .thenByDescending { it.ratingDeviation }
                             .thenBy { abs(abs(it.elo - primary.elo) - 280.0) }
 
-                        val inBridgeRange = pool
+                        val inBridgeRange = effectivePool
                             .asSequence()
                             .filter { isFresh(primary, it, enforceCooldown) }
                             .filter { abs(it.elo - primary.elo) in BRIDGE_MIN_ELO..BRIDGE_MAX_ELO }
                             .minWithOrNull(bridgeComparator)
                         if (inBridgeRange != null) {
-                            return PairwiseMatchup(primary, inBridgeRange, MatchupBucket.CROSS_CLUSTER_BRIDGE)
+                            return PairwiseMatchup(primary, inBridgeRange, bucket)
                         }
                     }
                     // Fallback when filtered to a single narrow tier: pick largest available Elo gap
                     for (primary in primarySequence()) {
                         val widestComparator = compareBy<TrackEloEntity> { isFatigued(it) }
                             .thenByDescending { abs(it.elo - primary.elo) }
-                        val widest = pool
+                        val widest = effectivePool
                             .asSequence()
                             .filter { isFresh(primary, it, enforceCooldown) }
                             .minWithOrNull(widestComparator)
                         if (widest != null) {
-                            return PairwiseMatchup(primary, widest, MatchupBucket.CROSS_CLUSTER_BRIDGE)
+                            return PairwiseMatchup(primary, widest, bucket)
                         }
                     }
                     null
@@ -372,6 +396,22 @@ object PairwiseMatchmaker {
                             return PairwiseMatchup(primary, anchor, MatchupBucket.ANCHOR_CALIBRATION)
                         }
                     }
+                    // If top anchors didn't contain a same-tier partner, fall back to lowest-RD track in same tier
+                    if (sameTierOnly) {
+                        for (primary in primarySequence()) {
+                            val fallbackComparator = compareBy<TrackEloEntity> { isFatigued(it) }
+                                .thenBy { it.ratingDeviation }
+                                .thenByDescending { it.matchCount }
+                                .thenBy { abs(it.elo - primary.elo) }
+                            val anchor = effectivePool
+                                .asSequence()
+                                .filter { isFresh(primary, it, enforceCooldown) }
+                                .minWithOrNull(fallbackComparator)
+                            if (anchor != null) {
+                                return PairwiseMatchup(primary, anchor, MatchupBucket.ANCHOR_CALIBRATION)
+                            }
+                        }
+                    }
                     null
                 }
 
@@ -381,8 +421,15 @@ object PairwiseMatchmaker {
 
         // First try enforcing both session uniqueness & 7-day cooldown; then relax 7-day cooldown;
         // finally allow repeating an earlier session pair so Quick Compare never dead-ends.
+        val fallbackPair = if (sameTierOnly) {
+            val firstTrack = effectivePool.first()
+            val mate = effectivePool.firstOrNull { it.trackId != firstTrack.trackId && it.currentTier == firstTrack.currentTier }
+            if (mate != null) PairwiseMatchup(firstTrack, mate, bucket) else null
+        } else {
+            PairwiseMatchup(effectivePool[0], effectivePool[1], bucket)
+        }
         return pickFor(enforceCooldown = true)
             ?: pickFor(enforceCooldown = false)
-            ?: PairwiseMatchup(pool[0], pool[1], bucket)
+            ?: fallbackPair
     }
 }

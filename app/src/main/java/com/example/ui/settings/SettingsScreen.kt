@@ -1390,7 +1390,7 @@ fun SettingsScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Cache playlists locally with write-through updates so repeated audits & seeds use zero API calls.",
+                                text = "Cache playlists locally so repeated audits & seeds use zero API calls, and stage Audit edits for batched bulk commits to Spotify.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

@@ -368,6 +368,42 @@ class SpotifyApiClient(
         }
     }
 
+    /**
+     * Saves up to 40 non-local tracks to the user's Liked Songs in a single Spotify API call.
+     */
+    suspend fun addTracksToLikedSongsBatch(
+        accessToken: String,
+        tracks: List<NormalizedTrack>,
+    ) {
+        val validTracks = tracks.filter { !it.isLocal && it.uri.isNotBlank() && !it.uri.startsWith("spotify:local:") }
+        if (validTracks.isEmpty()) return
+        require(validTracks.size <= MAX_BATCH_LIKED_URIS) {
+            "Spotify allows at most $MAX_BATCH_LIKED_URIS tracks per Liked Songs batch save."
+        }
+
+        val encodedUris = validTracks.joinToString(",") { URLEncoder.encode(it.uri, Charsets.UTF_8.name()) }
+        try {
+            writeRequest(
+                url = "$SPOTIFY_API_BASE/me/library?uris=$encodedUris",
+                method = "PUT",
+                accessToken = accessToken,
+                jsonBody = "",
+            )
+        } catch (err: SpotifyApiException) {
+            if (err.status == 400 || err.status == 404 || err.status == 405) {
+                val idsJson = idsBodyAdapter.toJson(SpotifyIdsBodyDto(validTracks.map { it.id }))
+                writeRequest(
+                    url = "$SPOTIFY_API_BASE/me/tracks",
+                    method = "PUT",
+                    accessToken = accessToken,
+                    jsonBody = idsJson,
+                )
+            } else {
+                throw err
+            }
+        }
+    }
+
     suspend fun removeTrackFromPlaylist(
         accessToken: String,
         playlistId: String,
@@ -899,5 +935,6 @@ class SpotifyApiClient(
         }
 
         const val MAX_BATCH_TRACK_URIS = 100
+        const val MAX_BATCH_LIKED_URIS = 40
     }
 }

@@ -11,6 +11,9 @@ import com.example.data.api.SpotifyApiException
 import com.example.data.auth.SpotifyAuthState
 import com.example.data.store.AppSettings
 import com.example.data.store.CacheSummary
+import com.example.data.store.StagedAuditAction
+import com.example.data.store.StagedEditOp
+import com.example.data.store.StagedTrackOp
 import com.example.domain.AuditProgress
 import com.example.domain.AuditResult
 import com.example.domain.AuditWorker
@@ -18,9 +21,13 @@ import com.example.domain.DuplicateTrackDiscrepancy
 import com.example.domain.ExtraTrackDiscrepancy
 import com.example.domain.MissingTrackDiscrepancy
 import com.example.domain.PlaylistAuditor
+import com.example.domain.StagedAuditCommitEngine
+import com.example.domain.StagedCommitPlan
+import com.example.domain.StagedCommitProgress
 import com.example.domain.TierOption
 import com.example.domain.VersionDuplicateGroup
 import com.example.domain.VersionDuplicateOccurrence
+import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -50,6 +57,10 @@ data class AuditUiState(
     val feedbackMessage: String? = null,
     val isFeedbackError: Boolean = false,
     val needsWriteReconnect: Boolean = false,
+    val stagedActions: List<StagedAuditAction> = emptyList(),
+    val stagedCommitPlan: StagedCommitPlan = StagedAuditCommitEngine.buildCommitPlan(emptyList()),
+    val isCommittingStaged: Boolean = false,
+    val commitProgress: StagedCommitProgress = StagedCommitProgress(),
 )
 
 class AuditViewModel(
@@ -62,6 +73,8 @@ class AuditViewModel(
     private val busyActionKey = MutableStateFlow<String?>(null)
     private val feedbackState = MutableStateFlow<Pair<String?, Boolean>>(null to false)
     private val writeForbiddenFlag = MutableStateFlow(false)
+    private val isCommittingStaged = MutableStateFlow(false)
+    private val commitProgressState = MutableStateFlow(StagedCommitProgress())
 
     private val workInfoFlow = WorkManager.getInstance(appContext)
         .getWorkInfosForUniqueWorkFlow(AuditWorker.UNIQUE_WORK_NAME)
@@ -81,6 +94,12 @@ class AuditViewModel(
         val busyKey: String?,
         val feedback: Pair<String?, Boolean>,
         val writeForbidden: Boolean,
+    )
+
+    private data class StagedControls(
+        val actions: List<StagedAuditAction>,
+        val isCommitting: Boolean,
+        val progress: StagedCommitProgress,
     )
 
     private val coreFlow = combine(
@@ -116,7 +135,19 @@ class AuditViewModel(
         )
     }
 
-    val uiState: StateFlow<AuditUiState> = combine(coreFlow, localFlow) { core, local ->
+    private val stagedFlow = combine(
+        container.stagedAuditCommitStore.actions,
+        isCommittingStaged,
+        commitProgressState,
+    ) { actions, committing, progress ->
+        StagedControls(
+            actions = actions,
+            isCommitting = committing,
+            progress = progress,
+        )
+    }
+
+    val uiState: StateFlow<AuditUiState> = combine(coreFlow, localFlow, stagedFlow) { core, local, staged ->
         val activeWork = core.workInfos.firstOrNull {
             it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED
         }
@@ -149,6 +180,10 @@ class AuditViewModel(
             feedbackMessage = local.feedback.first,
             isFeedbackError = local.feedback.second,
             needsWriteReconnect = local.writeForbidden || (core.auth.isConnected && !core.auth.hasWriteScopes),
+            stagedActions = staged.actions,
+            stagedCommitPlan = StagedAuditCommitEngine.buildCommitPlan(staged.actions),
+            isCommittingStaged = staged.isCommitting,
+            commitProgress = staged.progress,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -187,27 +222,58 @@ class AuditViewModel(
 
     fun fixAddMissing(item: MissingTrackDiscrepancy) {
         executeFix(actionKey = item.id) { token, settings ->
-            if (settings.mockDevModeEnabled) {
-                if (item.targetPlaylistId == null) {
-                    container.mockDataProvider.addTrackToLikedSongs(item.track)
-                } else {
-                    container.mockDataProvider.addTrackToPlaylist(
-                        item.targetPlaylistId,
-                        item.track,
-                        settings.playlistConfig,
+            val summary = "Add \"${item.track.name}\" to ${item.targetLabel}"
+            when {
+                settings.mockDevModeEnabled -> {
+                    if (item.targetPlaylistId == null) {
+                        container.mockDataProvider.addTrackToLikedSongs(item.track)
+                    } else {
+                        container.mockDataProvider.addTrackToPlaylist(
+                            item.targetPlaylistId,
+                            item.track,
+                            settings.playlistConfig,
+                        )
+                    }
+                }
+                settings.cacheModeEnabled -> {
+                    if (item.targetPlaylistId == null) {
+                        container.cacheStore.appendTrack(container.cacheStore.likedKey(), item.track)
+                    } else {
+                        container.cacheStore.appendTrack(
+                            container.cacheStore.playlistKey(item.targetPlaylistId),
+                            item.track,
+                        )
+                    }
+                    val stagedOp = StagedTrackOp(
+                        op = if (item.targetPlaylistId == null) {
+                            StagedEditOp.ADD_TO_LIKED_SONGS
+                        } else {
+                            StagedEditOp.ADD_TO_PLAYLIST
+                        },
+                        targetPlaylistId = item.targetPlaylistId,
+                        targetLabel = item.targetLabel,
+                        track = item.track,
+                    )
+                    container.stagedAuditCommitStore.enqueue(
+                        StagedAuditAction(
+                            id = UUID.randomUUID().toString(),
+                            summary = summary,
+                            operations = listOf(stagedOp),
+                        ),
                     )
                 }
-            } else {
-                if (item.targetPlaylistId == null) {
-                    container.apiClient.addTrackToLikedSongs(token!!, item.track)
-                    container.cacheStore.appendTrack(container.cacheStore.likedKey(), item.track)
-                } else {
-                    container.apiClient.addTrackToPlaylist(token!!, item.targetPlaylistId, item.track)
-                    container.cacheStore.appendTrack(
-                        container.cacheStore.playlistKey(item.targetPlaylistId),
-                        item.track,
-                    )
-                    container.snapshotCache.invalidate(item.targetPlaylistId)
+                else -> {
+                    if (item.targetPlaylistId == null) {
+                        container.apiClient.addTrackToLikedSongs(token!!, item.track)
+                        container.cacheStore.appendTrack(container.cacheStore.likedKey(), item.track)
+                    } else {
+                        container.apiClient.addTrackToPlaylist(token!!, item.targetPlaylistId, item.track)
+                        container.cacheStore.appendTrack(
+                            container.cacheStore.playlistKey(item.targetPlaylistId),
+                            item.track,
+                        )
+                        container.snapshotCache.invalidate(item.targetPlaylistId)
+                    }
                 }
             }
             container.auditResultStore.updateResult { current ->
@@ -215,22 +281,49 @@ class AuditViewModel(
                     missingFromCumulative = current.missingFromCumulative.filterNot { it.id == item.id },
                 )
             }
-            val mockTag = if (settings.mockDevModeEnabled) " (mock)" else ""
-            "Added \"${item.track.name}\" to ${item.targetLabel}$mockTag"
+            when {
+                settings.mockDevModeEnabled -> "Added \"${item.track.name}\" to ${item.targetLabel} (mock)"
+                settings.cacheModeEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
+                else -> "Added \"${item.track.name}\" to ${item.targetLabel}"
+            }
         }
     }
 
     fun fixAddExtraToTier(item: ExtraTrackDiscrepancy, tier: TierOption) {
         executeFix(actionKey = "${item.id}:add:${tier.key}") { token, settings ->
-            if (settings.mockDevModeEnabled) {
-                container.mockDataProvider.addTrackToPlaylist(tier.playlistId, item.track, settings.playlistConfig)
-            } else {
-                container.apiClient.addTrackToPlaylist(token!!, tier.playlistId, item.track)
-                container.cacheStore.appendTrack(
-                    container.cacheStore.playlistKey(tier.playlistId),
-                    item.track,
-                )
-                container.snapshotCache.invalidate(tier.playlistId)
+            val summary = "Add \"${item.track.name}\" to ${tier.label}"
+            when {
+                settings.mockDevModeEnabled -> {
+                    container.mockDataProvider.addTrackToPlaylist(tier.playlistId, item.track, settings.playlistConfig)
+                }
+                settings.cacheModeEnabled -> {
+                    container.cacheStore.appendTrack(
+                        container.cacheStore.playlistKey(tier.playlistId),
+                        item.track,
+                    )
+                    container.stagedAuditCommitStore.enqueue(
+                        StagedAuditAction(
+                            id = UUID.randomUUID().toString(),
+                            summary = summary,
+                            operations = listOf(
+                                StagedTrackOp(
+                                    op = StagedEditOp.ADD_TO_PLAYLIST,
+                                    targetPlaylistId = tier.playlistId,
+                                    targetLabel = tier.label,
+                                    track = item.track,
+                                ),
+                            ),
+                        ),
+                    )
+                }
+                else -> {
+                    container.apiClient.addTrackToPlaylist(token!!, tier.playlistId, item.track)
+                    container.cacheStore.appendTrack(
+                        container.cacheStore.playlistKey(tier.playlistId),
+                        item.track,
+                    )
+                    container.snapshotCache.invalidate(tier.playlistId)
+                }
             }
             container.auditResultStore.updateResult { current ->
                 current.copy(
@@ -239,38 +332,84 @@ class AuditViewModel(
                     },
                 )
             }
-            val mockTag = if (settings.mockDevModeEnabled) " (mock)" else ""
-            "Added \"${item.track.name}\" to ${tier.label}$mockTag"
+            when {
+                settings.mockDevModeEnabled -> "Added \"${item.track.name}\" to ${tier.label} (mock)"
+                settings.cacheModeEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
+                else -> "Added \"${item.track.name}\" to ${tier.label}"
+            }
         }
     }
 
     fun fixMoveExtraToTier(item: ExtraTrackDiscrepancy, targetTier: TierOption) {
         executeFix(actionKey = "${item.id}:move:${targetTier.key}") { token, settings ->
             val fromTiers = item.existingOtherTiers
-            if (settings.mockDevModeEnabled) {
-                container.mockDataProvider.addTrackToPlaylist(targetTier.playlistId, item.track, settings.playlistConfig)
-                for (sourceTier in fromTiers) {
-                    container.mockDataProvider.removeTrackFromPlaylist(
-                        sourceTier.playlistId,
+            val fromLabel = fromTiers.joinToString(", ") { it.label }
+            val summary = "Move \"${item.track.name}\" from $fromLabel to ${targetTier.label}"
+
+            when {
+                settings.mockDevModeEnabled -> {
+                    container.mockDataProvider.addTrackToPlaylist(targetTier.playlistId, item.track, settings.playlistConfig)
+                    for (sourceTier in fromTiers) {
+                        container.mockDataProvider.removeTrackFromPlaylist(
+                            sourceTier.playlistId,
+                            item.track,
+                            settings.playlistConfig,
+                        )
+                    }
+                }
+                settings.cacheModeEnabled -> {
+                    container.cacheStore.appendTrack(
+                        container.cacheStore.playlistKey(targetTier.playlistId),
                         item.track,
-                        settings.playlistConfig,
+                    )
+                    val ops = buildList {
+                        add(
+                            StagedTrackOp(
+                                op = StagedEditOp.ADD_TO_PLAYLIST,
+                                targetPlaylistId = targetTier.playlistId,
+                                targetLabel = targetTier.label,
+                                track = item.track,
+                            ),
+                        )
+                        for (sourceTier in fromTiers) {
+                            container.cacheStore.removeTrack(
+                                container.cacheStore.playlistKey(sourceTier.playlistId),
+                                item.track,
+                            )
+                            add(
+                                StagedTrackOp(
+                                    op = StagedEditOp.REMOVE_FROM_PLAYLIST,
+                                    targetPlaylistId = sourceTier.playlistId,
+                                    targetLabel = sourceTier.label,
+                                    track = item.track,
+                                ),
+                            )
+                        }
+                    }
+                    container.stagedAuditCommitStore.enqueue(
+                        StagedAuditAction(
+                            id = UUID.randomUUID().toString(),
+                            summary = summary,
+                            operations = ops,
+                        ),
                     )
                 }
-            } else {
-                container.apiClient.addTrackToPlaylist(token!!, targetTier.playlistId, item.track)
-                container.cacheStore.appendTrack(
-                    container.cacheStore.playlistKey(targetTier.playlistId),
-                    item.track,
-                )
-                container.snapshotCache.invalidate(targetTier.playlistId)
-
-                for (sourceTier in fromTiers) {
-                    container.apiClient.removeTrackFromPlaylist(token, sourceTier.playlistId, item.track)
-                    container.cacheStore.removeTrack(
-                        container.cacheStore.playlistKey(sourceTier.playlistId),
+                else -> {
+                    container.apiClient.addTrackToPlaylist(token!!, targetTier.playlistId, item.track)
+                    container.cacheStore.appendTrack(
+                        container.cacheStore.playlistKey(targetTier.playlistId),
                         item.track,
                     )
-                    container.snapshotCache.invalidate(sourceTier.playlistId)
+                    container.snapshotCache.invalidate(targetTier.playlistId)
+
+                    for (sourceTier in fromTiers) {
+                        container.apiClient.removeTrackFromPlaylist(token, sourceTier.playlistId, item.track)
+                        container.cacheStore.removeTrack(
+                            container.cacheStore.playlistKey(sourceTier.playlistId),
+                            item.track,
+                        )
+                        container.snapshotCache.invalidate(sourceTier.playlistId)
+                    }
                 }
             }
 
@@ -292,49 +431,102 @@ class AuditViewModel(
                     duplicateAcrossTiers = remainingDups,
                 )
             }
-            val fromLabel = fromTiers.joinToString(", ") { it.label }
-            val mockTag = if (settings.mockDevModeEnabled) " (mock)" else ""
-            "Moved \"${item.track.name}\" from $fromLabel to ${targetTier.label}$mockTag"
+            when {
+                settings.mockDevModeEnabled -> "Moved \"${item.track.name}\" from $fromLabel to ${targetTier.label} (mock)"
+                settings.cacheModeEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
+                else -> "Moved \"${item.track.name}\" from $fromLabel to ${targetTier.label}"
+            }
         }
     }
 
     fun fixRemoveExtra(item: ExtraTrackDiscrepancy) {
         executeFix(actionKey = "${item.id}:remove") { token, settings ->
-            if (settings.mockDevModeEnabled) {
-                container.mockDataProvider.removeTrackFromPlaylist(
-                    item.cumulativePlaylistId,
-                    item.track,
-                    settings.playlistConfig,
-                )
-            } else {
-                container.apiClient.removeTrackFromPlaylist(token!!, item.cumulativePlaylistId, item.track)
-                container.cacheStore.removeTrack(
-                    container.cacheStore.playlistKey(item.cumulativePlaylistId),
-                    item.track,
-                )
-                container.snapshotCache.invalidate(item.cumulativePlaylistId)
+            val summary = "Remove \"${item.track.name}\" from ${item.cumulativeLabel}"
+            when {
+                settings.mockDevModeEnabled -> {
+                    container.mockDataProvider.removeTrackFromPlaylist(
+                        item.cumulativePlaylistId,
+                        item.track,
+                        settings.playlistConfig,
+                    )
+                }
+                settings.cacheModeEnabled -> {
+                    container.cacheStore.removeTrack(
+                        container.cacheStore.playlistKey(item.cumulativePlaylistId),
+                        item.track,
+                    )
+                    container.stagedAuditCommitStore.enqueue(
+                        StagedAuditAction(
+                            id = UUID.randomUUID().toString(),
+                            summary = summary,
+                            operations = listOf(
+                                StagedTrackOp(
+                                    op = StagedEditOp.REMOVE_FROM_PLAYLIST,
+                                    targetPlaylistId = item.cumulativePlaylistId,
+                                    targetLabel = item.cumulativeLabel,
+                                    track = item.track,
+                                ),
+                            ),
+                        ),
+                    )
+                }
+                else -> {
+                    container.apiClient.removeTrackFromPlaylist(token!!, item.cumulativePlaylistId, item.track)
+                    container.cacheStore.removeTrack(
+                        container.cacheStore.playlistKey(item.cumulativePlaylistId),
+                        item.track,
+                    )
+                    container.snapshotCache.invalidate(item.cumulativePlaylistId)
+                }
             }
             container.auditResultStore.updateResult { current ->
                 current.copy(
                     extraInCumulative = current.extraInCumulative.filterNot { it.id == item.id },
                 )
             }
-            val mockTag = if (settings.mockDevModeEnabled) " (mock)" else ""
-            "Removed \"${item.track.name}\" from ${item.cumulativeLabel}$mockTag"
+            when {
+                settings.mockDevModeEnabled -> "Removed \"${item.track.name}\" from ${item.cumulativeLabel} (mock)"
+                settings.cacheModeEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
+                else -> "Removed \"${item.track.name}\" from ${item.cumulativeLabel}"
+            }
         }
     }
 
     fun fixRemoveDuplicateFromTier(item: DuplicateTrackDiscrepancy, tier: TierOption) {
         executeFix(actionKey = "${item.id}:remove:${tier.key}") { token, settings ->
-            if (settings.mockDevModeEnabled) {
-                container.mockDataProvider.removeTrackFromPlaylist(tier.playlistId, item.track, settings.playlistConfig)
-            } else {
-                container.apiClient.removeTrackFromPlaylist(token!!, tier.playlistId, item.track)
-                container.cacheStore.removeTrack(
-                    container.cacheStore.playlistKey(tier.playlistId),
-                    item.track,
-                )
-                container.snapshotCache.invalidate(tier.playlistId)
+            val summary = "Remove \"${item.track.name}\" from ${tier.label}"
+            when {
+                settings.mockDevModeEnabled -> {
+                    container.mockDataProvider.removeTrackFromPlaylist(tier.playlistId, item.track, settings.playlistConfig)
+                }
+                settings.cacheModeEnabled -> {
+                    container.cacheStore.removeTrack(
+                        container.cacheStore.playlistKey(tier.playlistId),
+                        item.track,
+                    )
+                    container.stagedAuditCommitStore.enqueue(
+                        StagedAuditAction(
+                            id = UUID.randomUUID().toString(),
+                            summary = summary,
+                            operations = listOf(
+                                StagedTrackOp(
+                                    op = StagedEditOp.REMOVE_FROM_PLAYLIST,
+                                    targetPlaylistId = tier.playlistId,
+                                    targetLabel = tier.label,
+                                    track = item.track,
+                                ),
+                            ),
+                        ),
+                    )
+                }
+                else -> {
+                    container.apiClient.removeTrackFromPlaylist(token!!, tier.playlistId, item.track)
+                    container.cacheStore.removeTrack(
+                        container.cacheStore.playlistKey(tier.playlistId),
+                        item.track,
+                    )
+                    container.snapshotCache.invalidate(tier.playlistId)
+                }
             }
             container.auditResultStore.updateResult { current ->
                 val updated = current.duplicateAcrossTiers.mapNotNull { dup ->
@@ -347,8 +539,11 @@ class AuditViewModel(
                 }
                 current.copy(duplicateAcrossTiers = updated)
             }
-            val mockTag = if (settings.mockDevModeEnabled) " (mock)" else ""
-            "Removed \"${item.track.name}\" from ${tier.label}$mockTag"
+            when {
+                settings.mockDevModeEnabled -> "Removed \"${item.track.name}\" from ${tier.label} (mock)"
+                settings.cacheModeEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
+                else -> "Removed \"${item.track.name}\" from ${tier.label}"
+            }
         }
     }
 
@@ -357,19 +552,43 @@ class AuditViewModel(
         occurrence: VersionDuplicateOccurrence,
     ) {
         executeFix(actionKey = "${group.id}:remove:${occurrence.occurrenceId}") { token, settings ->
-            if (settings.mockDevModeEnabled) {
-                container.mockDataProvider.removeTrackFromPlaylist(
-                    occurrence.tier.playlistId,
-                    occurrence.track,
-                    settings.playlistConfig,
-                )
-            } else {
-                container.apiClient.removeTrackFromPlaylist(token!!, occurrence.tier.playlistId, occurrence.track)
-                container.cacheStore.removeTrack(
-                    container.cacheStore.playlistKey(occurrence.tier.playlistId),
-                    occurrence.track,
-                )
-                container.snapshotCache.invalidate(occurrence.tier.playlistId)
+            val summary = "Remove \"${occurrence.track.name}\" from ${occurrence.tier.label}"
+            when {
+                settings.mockDevModeEnabled -> {
+                    container.mockDataProvider.removeTrackFromPlaylist(
+                        occurrence.tier.playlistId,
+                        occurrence.track,
+                        settings.playlistConfig,
+                    )
+                }
+                settings.cacheModeEnabled -> {
+                    container.cacheStore.removeTrack(
+                        container.cacheStore.playlistKey(occurrence.tier.playlistId),
+                        occurrence.track,
+                    )
+                    container.stagedAuditCommitStore.enqueue(
+                        StagedAuditAction(
+                            id = UUID.randomUUID().toString(),
+                            summary = summary,
+                            operations = listOf(
+                                StagedTrackOp(
+                                    op = StagedEditOp.REMOVE_FROM_PLAYLIST,
+                                    targetPlaylistId = occurrence.tier.playlistId,
+                                    targetLabel = occurrence.tier.label,
+                                    track = occurrence.track,
+                                ),
+                            ),
+                        ),
+                    )
+                }
+                else -> {
+                    container.apiClient.removeTrackFromPlaylist(token!!, occurrence.tier.playlistId, occurrence.track)
+                    container.cacheStore.removeTrack(
+                        container.cacheStore.playlistKey(occurrence.tier.playlistId),
+                        occurrence.track,
+                    )
+                    container.snapshotCache.invalidate(occurrence.tier.playlistId)
+                }
             }
             container.auditResultStore.updateResult { current ->
                 val updatedGroups = current.versionDuplicates.mapNotNull { g ->
@@ -383,8 +602,93 @@ class AuditViewModel(
                 }
                 current.copy(versionDuplicates = updatedGroups)
             }
-            val mockTag = if (settings.mockDevModeEnabled) " (mock)" else ""
-            "Removed \"${occurrence.track.name}\" from ${occurrence.tier.label}$mockTag"
+            when {
+                settings.mockDevModeEnabled -> "Removed \"${occurrence.track.name}\" from ${occurrence.tier.label} (mock)"
+                settings.cacheModeEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
+                else -> "Removed \"${occurrence.track.name}\" from ${occurrence.tier.label}"
+            }
+        }
+    }
+
+    fun commitStagedEdits() {
+        if (isCommittingStaged.value || busyActionKey.value != null) return
+        viewModelScope.launch {
+            isCommittingStaged.value = true
+            commitProgressState.value = StagedCommitProgress(currentStepLabel = "Preparing bulk commit…")
+            feedbackState.value = null to false
+            try {
+                val settings = container.settingsStore.current()
+                val plan = StagedAuditCommitEngine.buildCommitPlan(container.stagedAuditCommitStore.actions.value)
+                if (plan.rawActionCount == 0) {
+                    feedbackState.value = "No staged edits to commit." to false
+                    return@launch
+                }
+                if (plan.totalNetOps == 0) {
+                    container.stagedAuditCommitStore.clear()
+                    feedbackState.value = "Staged edits cancelled each other out — queue cleared (0 Spotify API calls)." to false
+                    return@launch
+                }
+
+                val token = container.authManager.getValidAccessToken(settings.clientId)
+                val outcome = container.stagedAuditCommitEngine.commitAllStaged(
+                    accessToken = token,
+                    onProgress = { progress -> commitProgressState.value = progress },
+                )
+                if (outcome.isFullSuccess) {
+                    writeForbiddenFlag.value = false
+                    feedbackState.value =
+                        "Committed ${outcome.committedTrackOps} track update(s) to Spotify in ${outcome.apiCallsMade} batched API call(s)." to false
+                } else {
+                    if (outcome.errorStatus == 403) {
+                        writeForbiddenFlag.value = true
+                    }
+                    val partialNote = if (outcome.committedTrackOps > 0) {
+                        " (${outcome.committedTrackOps} update(s) succeeded; ${outcome.remainingActionsCount} action(s) remain staged to retry.)"
+                    } else {
+                        " (${outcome.remainingActionsCount} action(s) remain staged.)"
+                    }
+                    feedbackState.value = "${outcome.errorMessage ?: "Bulk commit failed."}$partialNote" to true
+                }
+            } catch (err: SpotifyApiException) {
+                if (err.status == 403) {
+                    writeForbiddenFlag.value = true
+                }
+                feedbackState.value = (err.message ?: "Spotify bulk commit failed.") to true
+            } catch (err: Exception) {
+                feedbackState.value = (err.message ?: "Bulk commit failed.") to true
+            } finally {
+                isCommittingStaged.value = false
+                commitProgressState.value = StagedCommitProgress()
+            }
+        }
+    }
+
+    fun undoLastStagedEdit() {
+        if (isCommittingStaged.value || busyActionKey.value != null) return
+        viewModelScope.launch {
+            val popped = container.stagedAuditCommitStore.popLast() ?: return@launch
+            container.stagedAuditCommitEngine.reverseActionInCache(popped)
+            val settings = container.settingsStore.current()
+            if (settings.cacheModeEnabled && !settings.mockDevModeEnabled) {
+                AuditWorker.enqueue(appContext, allowOffline = true)
+            }
+            feedbackState.value = "Undid staged edit: ${popped.summary}" to false
+        }
+    }
+
+    fun discardAllStagedEdits() {
+        if (isCommittingStaged.value || busyActionKey.value != null) return
+        viewModelScope.launch {
+            val removed = container.stagedAuditCommitStore.clear()
+            if (removed.isEmpty()) return@launch
+            for (action in removed.asReversed()) {
+                container.stagedAuditCommitEngine.reverseActionInCache(action)
+            }
+            val settings = container.settingsStore.current()
+            if (settings.cacheModeEnabled && !settings.mockDevModeEnabled) {
+                AuditWorker.enqueue(appContext, allowOffline = true)
+            }
+            feedbackState.value = "Discarded ${removed.size} staged edit(s) and restored local cache." to false
         }
     }
 
@@ -392,18 +696,20 @@ class AuditViewModel(
         actionKey: String,
         block: suspend (accessToken: String?, settings: AppSettings) -> String,
     ) {
-        if (busyActionKey.value != null) return
+        if (busyActionKey.value != null || isCommittingStaged.value) return
         viewModelScope.launch {
             busyActionKey.value = actionKey
             try {
                 val settings = container.settingsStore.current()
-                val token = if (settings.mockDevModeEnabled) {
+                val token = if (settings.mockDevModeEnabled || settings.cacheModeEnabled) {
                     null
                 } else {
                     container.authManager.getValidAccessToken(settings.clientId)
                 }
                 val successMessage = block(token, settings)
-                writeForbiddenFlag.value = false
+                if (!settings.cacheModeEnabled) {
+                    writeForbiddenFlag.value = false
+                }
                 feedbackState.value = successMessage to false
             } catch (err: SpotifyApiException) {
                 if (err.status == 403) {

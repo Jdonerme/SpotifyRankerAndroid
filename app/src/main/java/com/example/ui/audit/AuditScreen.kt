@@ -20,18 +20,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,6 +51,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -84,7 +89,39 @@ fun AuditScreen(
     val studio = LocalStudioColors.current
     val clipboardManager = LocalClipboardManager.current
     var manifestExpanded by rememberSaveable { mutableStateOf(false) }
+    var stagedPreviewExpanded by rememberSaveable { mutableStateOf(false) }
+    var showDiscardStagedDialog by remember { mutableStateOf(false) }
     var copiedNotice by remember { mutableStateOf(false) }
+
+    val effectiveBusyActionKey = state.busyActionKey ?: if (state.isCommittingStaged) "__committing__" else null
+
+    if (showDiscardStagedDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardStagedDialog = false },
+            title = { Text("Discard Staged Edits?") },
+            text = {
+                Text(
+                    "Discard all ${state.stagedActions.size} staged edit(s) and restore your local playlist cache to its state before staging?",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDiscardStagedDialog = false
+                        viewModel.discardAllStagedEdits()
+                    },
+                    modifier = Modifier.testTag("confirm_discard_staged_edits_button"),
+                ) {
+                    Text("Discard All", color = studio.rose)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardStagedDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 
     val result = state.result
     val query = state.searchQuery.trim().lowercase(Locale.US)
@@ -222,6 +259,21 @@ fun AuditScreen(
                     AuditControlCard(
                         state = state,
                         onRunAudit = { viewModel.runAudit() },
+                        onNavigateToSettings = onNavigateToSettings,
+                    )
+                }
+            }
+
+            // Staged Bulk-Commit Queue Card (Developer Cache Mode edits awaiting Spotify sync)
+            if (state.stagedActions.isNotEmpty()) {
+                item(key = "staged_changes_card") {
+                    StagedChangesCard(
+                        state = state,
+                        expanded = stagedPreviewExpanded,
+                        onToggleExpanded = { stagedPreviewExpanded = !stagedPreviewExpanded },
+                        onCommit = { viewModel.commitStagedEdits() },
+                        onUndoLast = { viewModel.undoLastStagedEdit() },
+                        onRequestDiscardAll = { showDiscardStagedDialog = true },
                         onNavigateToSettings = onNavigateToSettings,
                     )
                 }
@@ -461,7 +513,7 @@ fun AuditScreen(
                         items(filteredMissing, key = { it.id }) { item ->
                             MissingDiscrepancyCard(
                                 item = item,
-                                busyActionKey = state.busyActionKey,
+                                busyActionKey = effectiveBusyActionKey,
                                 onAdd = { viewModel.fixAddMissing(item) },
                             )
                         }
@@ -478,7 +530,7 @@ fun AuditScreen(
                         items(filteredExtra, key = { it.id }) { item ->
                             ExtraDiscrepancyCard(
                                 item = item,
-                                busyActionKey = state.busyActionKey,
+                                busyActionKey = effectiveBusyActionKey,
                                 onAddToTier = { tier -> viewModel.fixAddExtraToTier(item, tier) },
                                 onMoveToTier = { tier -> viewModel.fixMoveExtraToTier(item, tier) },
                                 onRemove = { viewModel.fixRemoveExtra(item) },
@@ -497,7 +549,7 @@ fun AuditScreen(
                         items(filteredDuplicates, key = { it.id }) { item ->
                             DuplicateDiscrepancyCard(
                                 item = item,
-                                busyActionKey = state.busyActionKey,
+                                busyActionKey = effectiveBusyActionKey,
                                 onRemoveFromTier = { tier -> viewModel.fixRemoveDuplicateFromTier(item, tier) },
                             )
                         }
@@ -526,7 +578,7 @@ fun AuditScreen(
                             items(filteredVersions, key = { it.id }) { group ->
                                 VersionDuplicateGroupCard(
                                     group = group,
-                                    busyActionKey = state.busyActionKey,
+                                    busyActionKey = effectiveBusyActionKey,
                                     onRemoveOccurrence = { occ -> viewModel.fixRemoveVersionOccurrence(group, occ) },
                                 )
                             }
@@ -610,7 +662,7 @@ private fun AuditControlCard(
                     text = when {
                         isMockMode -> "Deterministic mock playlists · 0 Spotify API calls"
                         state.settings.cacheModeEnabled ->
-                            "Developer Cache Mode ON · ${state.cacheSummary.playlistCount} cached"
+                            "Developer Cache Mode ON · ${state.cacheSummary.playlistCount} cached · edits stage for bulk commit"
                         else -> "Live 2026 Spotify API · snapshot_id cached · 150ms paced"
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -760,6 +812,232 @@ private fun AuditControlCard(
                         color = MaterialTheme.colorScheme.onErrorContainer,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StagedChangesCard(
+    state: AuditUiState,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onCommit: () -> Unit,
+    onUndoLast: () -> Unit,
+    onRequestDiscardAll: () -> Unit,
+    onNavigateToSettings: () -> Unit,
+) {
+    val studio = LocalStudioColors.current
+    val plan = state.stagedCommitPlan
+    val canCommitLive = state.authState.isConnected || plan.totalNetOps == 0
+    val controlsEnabled = !state.isCommittingStaged && state.busyActionKey == null && !state.isRunning
+
+    StudioCard(
+        containerColor = studio.skyContainer.copy(alpha = 0.45f),
+        borderColor = studio.sky.copy(alpha = 0.55f),
+        contentPadding = 14.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("staged_changes_card"),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${state.stagedActions.size} Staged Edit${if (state.stagedActions.size == 1) "" else "s"} Pending Sync",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = studio.sky,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = if (plan.totalNetOps == 0) {
+                        "Staged edits cancel each other out · 0 Spotify API calls needed"
+                    } else {
+                        "${plan.totalNetOps} net update${if (plan.totalNetOps == 1) "" else "s"} across ${plan.affectedTargetCount} target${if (plan.affectedTargetCount == 1) "" else "s"} · ~${plan.estimatedApiCalls} batched API call${if (plan.estimatedApiCalls == 1) "" else "s"}"
+                    },
+                    style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            IconButton(
+                onClick = onToggleExpanded,
+                modifier = Modifier.testTag("staged_changes_toggle_preview_button"),
+            ) {
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) "Hide staged edits preview" else "Show staged edits preview",
+                    tint = studio.sky,
+                )
+            }
+        }
+
+        if (plan.targetSummaries.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                for (target in plan.targetSummaries) {
+                    val deltaParts = buildList {
+                        if (target.addCount > 0) add("+${target.addCount}")
+                        if (target.removeCount > 0) add("-${target.removeCount}")
+                    }.joinToString(" / ")
+                    Text(
+                        text = "${target.label}: $deltaParts",
+                        style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        if (expanded) {
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(color = studio.sky.copy(alpha = 0.25f))
+            Spacer(modifier = Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                state.stagedActions.forEachIndexed { idx, action ->
+                    Text(
+                        text = "${idx + 1}. ${action.summary}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        if (state.isCommittingStaged) {
+            Spacer(modifier = Modifier.height(12.dp))
+            val fraction = (state.commitProgress.completedApiCalls.toFloat() /
+                state.commitProgress.totalApiCalls.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+            LinearProgressIndicator(
+                progress = { fraction },
+                color = studio.sky,
+                trackColor = studio.surfaceElevated,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp),
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = state.commitProgress.currentStepLabel.ifBlank { "Committing staged edits…" },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        if (canCommitLive) {
+            Button(
+                onClick = onCommit,
+                enabled = controlsEnabled,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = studio.sky,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("commit_staged_edits_button"),
+            ) {
+                if (state.isCommittingStaged) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Committing to Spotify…", style = MaterialTheme.typography.labelLarge)
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.CloudUpload,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    val label = if (plan.totalNetOps == 0) {
+                        "Clear Cancelled Queue (0 API Calls)"
+                    } else {
+                        "Commit to Spotify (~${plan.estimatedApiCalls} API Call${if (plan.estimatedApiCalls == 1) "" else "s"})"
+                    }
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        } else {
+            OutlinedButton(
+                onClick = onNavigateToSettings,
+                border = BorderStroke(1.dp, studio.sky),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.sky),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("staged_connect_spotify_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Connect Spotify in Settings to Commit", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = onUndoLast,
+                enabled = controlsEnabled,
+                border = BorderStroke(1.dp, studio.borderStrong),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("undo_last_staged_edit_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Undo,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Undo Last", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            }
+
+            OutlinedButton(
+                onClick = onRequestDiscardAll,
+                enabled = controlsEnabled,
+                border = BorderStroke(1.dp, studio.rose.copy(alpha = 0.5f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.rose),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("discard_staged_edits_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Discard All", style = MaterialTheme.typography.labelMedium, maxLines = 1)
             }
         }
     }

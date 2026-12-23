@@ -75,6 +75,10 @@ fun SessionsScreen(
             PairwiseArenaView(
                 arena = state.arena,
                 tierDisplayLabels = state.tierDisplayLabels,
+                tierCounts = state.tierCounts,
+                tierCount = state.settings.tierCount,
+                isSinglePlaylistMode = state.settings.isSinglePlaylistMode,
+                onSwitchQuickCompareScope = { viewModel.switchQuickCompareScopeInArena(it) },
                 onVote = { viewModel.recordComparison(it) },
                 onSkip = { viewModel.skipCurrentMatchup() },
                 onUndo = { viewModel.undoLastComparison() },
@@ -250,36 +254,85 @@ fun SessionsScreen(
 
                         if (!state.settings.isSinglePlaylistMode) {
                             Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "Choose Scope · Rank Across All or Within a Tier",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
 
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                val tierOptions = buildList {
-                                    add(null to "All · ${state.seededTrackCount}")
-                                    for (tier in 1..state.settings.tierCount.coerceIn(1, 4)) {
-                                        add(tier to "${state.tierDisplayLabel(tier)} · ${state.tierCounts[tier] ?: 0}")
-                                    }
-                                }
-                                for ((tierNum, label) in tierOptions) {
-                                    if (tierNum != null && (state.tierCounts[tierNum] ?: 0) < 2) continue
+                                FilterChip(
+                                    selected = state.selectedQuickCompareScope == QuickCompareScope.AllTiers,
+                                    onClick = { viewModel.selectQuickCompareScope(QuickCompareScope.AllTiers) },
+                                    label = {
+                                        Text(
+                                            "All Tiers · ${state.seededTrackCount}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = studio.emeraldContainer,
+                                        selectedLabelColor = studio.emerald,
+                                    ),
+                                    modifier = Modifier.testTag("quick_compare_tier_all"),
+                                )
+                                FilterChip(
+                                    selected = state.selectedQuickCompareScope == QuickCompareScope.SameTierOnly,
+                                    onClick = { viewModel.selectQuickCompareScope(QuickCompareScope.SameTierOnly) },
+                                    label = {
+                                        Text(
+                                            "Within Same Tier",
+                                            style = MaterialTheme.typography.labelMedium,
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = studio.skyContainer,
+                                        selectedLabelColor = studio.sky,
+                                    ),
+                                    modifier = Modifier.testTag("quick_compare_tier_same_only"),
+                                )
+                                for (tier in 1..state.settings.tierCount.coerceIn(1, 4)) {
+                                    val count = state.tierCounts[tier] ?: 0
+                                    if (count < 2) continue
+                                    val scope = QuickCompareScope.SpecificTier(tier)
                                     FilterChip(
-                                        selected = state.selectedQuickCompareTier == tierNum,
-                                        onClick = { viewModel.selectQuickCompareTier(tierNum) },
-                                        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                                        selected = state.selectedQuickCompareScope == scope,
+                                        onClick = { viewModel.selectQuickCompareScope(scope) },
+                                        label = {
+                                            Text(
+                                                "${state.tierDisplayLabel(tier)} · $count",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
                                         colors = FilterChipDefaults.filterChipColors(
                                             selectedContainerColor = studio.emeraldContainer,
                                             selectedLabelColor = studio.emerald,
                                         ),
-                                        modifier = Modifier.testTag("quick_compare_tier_${tierNum ?: "all"}"),
+                                        modifier = Modifier.testTag("quick_compare_tier_$tier"),
                                     )
                                 }
                             }
                         }
 
                         Spacer(modifier = Modifier.height(12.dp))
+
+                        val startButtonLabel = if (state.settings.isSinglePlaylistMode) {
+                            "Start Quick Compare"
+                        } else {
+                            when (val scope = state.selectedQuickCompareScope) {
+                                QuickCompareScope.AllTiers -> "Quick Compare · All Tiers"
+                                QuickCompareScope.SameTierOnly -> "Quick Compare · Within Same Tier"
+                                is QuickCompareScope.SpecificTier ->
+                                    "Quick Compare · ${state.tierDisplayLabel(scope.tier)}"
+                            }
+                        }
 
                         Button(
                             onClick = { viewModel.startQuickCompare() },
@@ -298,7 +351,12 @@ fun SessionsScreen(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Start Quick Compare", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                text = startButtonLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }

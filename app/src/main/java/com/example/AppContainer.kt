@@ -11,6 +11,7 @@ import com.example.data.store.AppSettingsStore
 import com.example.data.store.AuditResultStore
 import com.example.data.store.PlaylistCacheStore
 import com.example.data.store.PlaylistSnapshotCache
+import com.example.data.store.StagedAuditCommitStore
 import com.example.domain.DriveBackupEngine
 import com.example.domain.EffectiveRotationSyncEngine
 import com.example.domain.EloSeedingEngine
@@ -18,6 +19,7 @@ import com.example.domain.ListenMoreSyncEngine
 import com.example.domain.ListeningHistorySyncer
 import com.example.domain.PlaylistAuditor
 import com.example.domain.RankerBackupManager
+import com.example.domain.StagedAuditCommitEngine
 import com.example.domain.Tier1ReorderEngine
 import com.example.domain.TierSyncEngine
 import com.squareup.moshi.Moshi
@@ -69,9 +71,21 @@ class AppContainer(context: Context) {
         moshi = moshi,
     )
 
+    val stagedAuditCommitStore: StagedAuditCommitStore = StagedAuditCommitStore(
+        queueFile = File(appContext.filesDir, "staged_audit_edits.json"),
+        moshi = moshi,
+    )
+
     val apiClient: SpotifyApiClient = SpotifyApiClient(
         okHttpClient = okHttpClient,
         moshi = moshi,
+    )
+
+    val stagedAuditCommitEngine: StagedAuditCommitEngine = StagedAuditCommitEngine(
+        apiClient = apiClient,
+        cacheStore = cacheStore,
+        snapshotCache = snapshotCache,
+        stagedStore = stagedAuditCommitStore,
     )
 
     val playlistAuditor: PlaylistAuditor = PlaylistAuditor(
