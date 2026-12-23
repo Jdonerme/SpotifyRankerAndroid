@@ -47,12 +47,17 @@ class PlaylistAuditor(
     suspend fun runAudit(
         accessToken: String?,
         config: PlaylistConfig,
+        tierCount: Int = 4,
         cacheModeEnabled: Boolean,
         mockDevModeEnabled: Boolean = false,
         onProgress: suspend (AuditProgress) -> Unit,
     ): AuditRunOutcome {
         val clean = config.sanitized()
-        val hasTier4 = clean.tier4Id.isNotBlank()
+        val activeTiers = tierCount.coerceIn(2, 4)
+        val hasTier3 = activeTiers >= 3
+        val hasTier4 = activeTiers >= 4 && clean.tier4Id.isNotBlank()
+        val hasCum12 = activeTiers >= 2 && clean.cumulative12Id.isNotBlank()
+        val hasCum13 = activeTiers >= 3 && clean.cumulative13Id.isNotBlank()
 
         data class FetchSpec(
             val role: PlaylistRole,
@@ -63,9 +68,15 @@ class PlaylistAuditor(
         val specs = buildList {
             add(FetchSpec(PlaylistRole.TIER_1, clean.tier1Id))
             add(FetchSpec(PlaylistRole.TIER_2, clean.tier2Id))
-            add(FetchSpec(PlaylistRole.CUMULATIVE_12, clean.cumulative12Id))
-            add(FetchSpec(PlaylistRole.TIER_3, clean.tier3Id))
-            add(FetchSpec(PlaylistRole.CUMULATIVE_13, clean.cumulative13Id))
+            if (hasCum12) {
+                add(FetchSpec(PlaylistRole.CUMULATIVE_12, clean.cumulative12Id))
+            }
+            if (hasTier3) {
+                add(FetchSpec(PlaylistRole.TIER_3, clean.tier3Id))
+            }
+            if (hasCum13) {
+                add(FetchSpec(PlaylistRole.CUMULATIVE_13, clean.cumulative13Id))
+            }
             if (hasTier4) {
                 add(FetchSpec(PlaylistRole.TIER_4, clean.tier4Id))
             }
@@ -333,6 +344,7 @@ class PlaylistAuditor(
 
         val result = evaluateAudit(
             config = clean,
+            activeTierCount = activeTiers,
             fetchedSlots = fetchedSlots,
             cachedPlaylistCount = cachedPlaylistCount,
             livePlaylistCount = livePlaylistCount,
@@ -342,6 +354,7 @@ class PlaylistAuditor(
 
     private fun evaluateAudit(
         config: PlaylistConfig,
+        activeTierCount: Int,
         fetchedSlots: Map<PlaylistRole, FetchedSlot>,
         cachedPlaylistCount: Int,
         livePlaylistCount: Int,
@@ -351,24 +364,30 @@ class PlaylistAuditor(
             return s == PlaylistFetchStatus.COMPLETED_LIVE || s == PlaylistFetchStatus.COMPLETED_CACHED
         }
 
-        val tier4Configured = config.tier4Id.isNotBlank()
+        val tier3Active = activeTierCount >= 3
+        val tier4Configured = activeTierCount >= 4 && config.tier4Id.isNotBlank()
+        val cum12Configured = activeTierCount >= 2 && config.cumulative12Id.isNotBlank()
+        val cum13Configured = activeTierCount >= 3 && config.cumulative13Id.isNotBlank()
         val completeness = AuditCompleteness(
+            activeTierCount = activeTierCount,
             tier1 = isComplete(PlaylistRole.TIER_1),
             tier2 = isComplete(PlaylistRole.TIER_2),
-            tier3 = isComplete(PlaylistRole.TIER_3),
+            tier3 = tier3Active && isComplete(PlaylistRole.TIER_3),
             tier4Configured = tier4Configured,
             tier4 = tier4Configured && isComplete(PlaylistRole.TIER_4),
-            cumulative12 = isComplete(PlaylistRole.CUMULATIVE_12),
-            cumulative13 = isComplete(PlaylistRole.CUMULATIVE_13),
+            cumulative12Configured = cum12Configured,
+            cumulative12 = cum12Configured && isComplete(PlaylistRole.CUMULATIVE_12),
+            cumulative13Configured = cum13Configured,
+            cumulative13 = cum13Configured && isComplete(PlaylistRole.CUMULATIVE_13),
             likedSongs = isComplete(PlaylistRole.LIKED_SONGS),
         )
 
         val tier1Tracks = fetchedSlots[PlaylistRole.TIER_1]?.tracks.orEmpty()
         val tier2Tracks = fetchedSlots[PlaylistRole.TIER_2]?.tracks.orEmpty()
-        val tier3Tracks = fetchedSlots[PlaylistRole.TIER_3]?.tracks.orEmpty()
-        val tier4Tracks = fetchedSlots[PlaylistRole.TIER_4]?.tracks.orEmpty()
-        val cum12Tracks = fetchedSlots[PlaylistRole.CUMULATIVE_12]?.tracks.orEmpty()
-        val cum13Tracks = fetchedSlots[PlaylistRole.CUMULATIVE_13]?.tracks.orEmpty()
+        val tier3Tracks = if (tier3Active) fetchedSlots[PlaylistRole.TIER_3]?.tracks.orEmpty() else emptyList()
+        val tier4Tracks = if (tier4Configured) fetchedSlots[PlaylistRole.TIER_4]?.tracks.orEmpty() else emptyList()
+        val cum12Tracks = if (cum12Configured) fetchedSlots[PlaylistRole.CUMULATIVE_12]?.tracks.orEmpty() else emptyList()
+        val cum13Tracks = if (cum13Configured) fetchedSlots[PlaylistRole.CUMULATIVE_13]?.tracks.orEmpty() else emptyList()
         val likedTracks = fetchedSlots[PlaylistRole.LIKED_SONGS]?.tracks.orEmpty()
 
         val labelFor: (PlaylistRole) -> String = { role ->
@@ -377,7 +396,11 @@ class PlaylistAuditor(
 
         val tier1Opt = TierOption(PlaylistRole.TIER_1.key, labelFor(PlaylistRole.TIER_1), config.tier1Id)
         val tier2Opt = TierOption(PlaylistRole.TIER_2.key, labelFor(PlaylistRole.TIER_2), config.tier2Id)
-        val tier3Opt = TierOption(PlaylistRole.TIER_3.key, labelFor(PlaylistRole.TIER_3), config.tier3Id)
+        val tier3Opt = if (tier3Active) {
+            TierOption(PlaylistRole.TIER_3.key, labelFor(PlaylistRole.TIER_3), config.tier3Id)
+        } else {
+            null
+        }
         val tier4Opt = if (tier4Configured) {
             TierOption(PlaylistRole.TIER_4.key, labelFor(PlaylistRole.TIER_4), config.tier4Id)
         } else {
@@ -428,7 +451,7 @@ class PlaylistAuditor(
             for (track in cum12Tracks) {
                 if (!matchesSet(track, union12) && seenExtra.add(track.id)) {
                     val existingLowerTiers = buildList {
-                        if (matchesSet(track, tier3Ids)) add(tier3Opt)
+                        if (tier3Opt != null && matchesSet(track, tier3Ids)) add(tier3Opt)
                         if (tier4Opt != null && matchesSet(track, tier4Ids)) add(tier4Opt)
                     }
                     extraList.add(
@@ -449,8 +472,8 @@ class PlaylistAuditor(
             }
         }
 
-        // Missing from Cumulative 1-3 (only if cumulative13 completed)
-        if (completeness.cumulative13) {
+        // Missing from Cumulative 1-3 (only if cumulative13 configured & completed)
+        if (completeness.cumulative13 && tier3Opt != null) {
             val sourceMap = linkedMapOf<String, Pair<NormalizedTrack, MutableList<String>>>()
             collectIntoSourceMap(sourceMap, tier1Tracks, labelFor(PlaylistRole.TIER_1))
             collectIntoSourceMap(sourceMap, tier2Tracks, labelFor(PlaylistRole.TIER_2))
@@ -476,7 +499,7 @@ class PlaylistAuditor(
         }
 
         // Extra in Cumulative 1-3 (only if tier1, tier2, and tier3 all completed)
-        if (completeness.tier1 && completeness.tier2 && completeness.tier3 && cum13Tracks.isNotEmpty()) {
+        if (completeness.tier1 && completeness.tier2 && completeness.tier3 && tier3Opt != null && cum13Tracks.isNotEmpty()) {
             val union13 = tier1Ids + tier2Ids + tier3Ids
             val seenExtra = mutableSetOf<String>()
             for (track in cum13Tracks) {
@@ -507,7 +530,9 @@ class PlaylistAuditor(
             val sourceMap = linkedMapOf<String, Pair<NormalizedTrack, MutableList<String>>>()
             collectIntoSourceMap(sourceMap, tier1Tracks, labelFor(PlaylistRole.TIER_1))
             collectIntoSourceMap(sourceMap, tier2Tracks, labelFor(PlaylistRole.TIER_2))
-            collectIntoSourceMap(sourceMap, tier3Tracks, labelFor(PlaylistRole.TIER_3))
+            if (tier3Active) {
+                collectIntoSourceMap(sourceMap, tier3Tracks, labelFor(PlaylistRole.TIER_3))
+            }
             if (tier4Configured) {
                 collectIntoSourceMap(sourceMap, tier4Tracks, labelFor(PlaylistRole.TIER_4))
             }
@@ -533,7 +558,7 @@ class PlaylistAuditor(
         val tierBuckets = buildList {
             if (tier1Tracks.isNotEmpty()) add(tier1Opt to tier1Tracks)
             if (tier2Tracks.isNotEmpty()) add(tier2Opt to tier2Tracks)
-            if (tier3Tracks.isNotEmpty()) add(tier3Opt to tier3Tracks)
+            if (tier3Opt != null && tier3Tracks.isNotEmpty()) add(tier3Opt to tier3Tracks)
             if (tier4Opt != null && tier4Tracks.isNotEmpty()) add(tier4Opt to tier4Tracks)
         }
 
@@ -574,16 +599,16 @@ class PlaylistAuditor(
             completedChecks.add("Cross-tier duplicates & version matches")
         }
 
-        // Build full 7-role manifest
-        val orderedManifestRoles = listOf(
-            PlaylistRole.TIER_1 to config.tier1Id,
-            PlaylistRole.TIER_2 to config.tier2Id,
-            PlaylistRole.TIER_3 to config.tier3Id,
-            PlaylistRole.TIER_4 to config.tier4Id,
-            PlaylistRole.CUMULATIVE_12 to config.cumulative12Id,
-            PlaylistRole.CUMULATIVE_13 to config.cumulative13Id,
-            PlaylistRole.LIKED_SONGS to null,
-        )
+        // Build active manifest for configured N-tier hierarchy
+        val orderedManifestRoles = buildList {
+            add(PlaylistRole.TIER_1 to config.tier1Id)
+            add(PlaylistRole.TIER_2 to config.tier2Id)
+            if (tier3Active) add(PlaylistRole.TIER_3 to config.tier3Id)
+            if (activeTierCount >= 4) add(PlaylistRole.TIER_4 to config.tier4Id)
+            if (cum12Configured) add(PlaylistRole.CUMULATIVE_12 to config.cumulative12Id)
+            if (cum13Configured) add(PlaylistRole.CUMULATIVE_13 to config.cumulative13Id)
+            add(PlaylistRole.LIKED_SONGS to null)
+        }
 
         val incompleteNames = mutableListOf<String>()
         val manifest = orderedManifestRoles.map { (role, id) ->

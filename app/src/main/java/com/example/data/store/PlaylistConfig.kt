@@ -30,6 +30,70 @@ data class PlaylistConfig(
     }
 }
 
+/**
+ * Generalized, user-configurable Elo seeding modifier rule.
+ * Any number of playlists can add or subtract initial Elo during seeding, with an optional
+ * guard to skip Tier 1 songs.
+ */
+@JsonClass(generateAdapter = true)
+data class EloModifierRule(
+    val id: String,
+    val name: String,
+    val playlistId: String,
+    val eloDelta: Double,
+    val excludeTier1: Boolean = false,
+) {
+    fun sanitized(): EloModifierRule = copy(
+        id = id.trim().ifEmpty { "mod_${System.nanoTime()}" },
+        name = name.trim().ifEmpty { "Modifier Playlist" },
+        playlistId = sanitizePlaylistId(playlistId),
+        eloDelta = eloDelta.coerceIn(-500.0, 500.0),
+    )
+
+    companion object {
+        fun defaultRules(legacy: ModifierPlaylistConfig = ModifierPlaylistConfig()): List<EloModifierRule> {
+            val clean = legacy.sanitized()
+            return listOf(
+                EloModifierRule(
+                    id = "promote",
+                    name = "Promote?",
+                    playlistId = clean.promoteId,
+                    eloDelta = 75.0,
+                    excludeTier1 = false,
+                ),
+                EloModifierRule(
+                    id = "rank_todo",
+                    name = "rank todo",
+                    playlistId = clean.rankTodoId,
+                    eloDelta = 50.0,
+                    excludeTier1 = true,
+                ),
+                EloModifierRule(
+                    id = "historic_favorites",
+                    name = "Historic Favorites",
+                    playlistId = clean.historicFavoritesId,
+                    eloDelta = 40.0,
+                    excludeTier1 = true,
+                ),
+                EloModifierRule(
+                    id = "listen_more",
+                    name = "Songs to Listen to More",
+                    playlistId = clean.listenMoreId,
+                    eloDelta = 40.0,
+                    excludeTier1 = false,
+                ),
+                EloModifierRule(
+                    id = "demote",
+                    name = "Demote?",
+                    playlistId = clean.demoteId,
+                    eloDelta = -75.0,
+                    excludeTier1 = false,
+                ),
+            )
+        }
+    }
+}
+
 @JsonClass(generateAdapter = true)
 data class ModifierPlaylistConfig(
     val promoteId: String = DEFAULT_PROMOTE_ID,
@@ -59,7 +123,7 @@ data class ModifierPlaylistConfig(
 data class Phase3TuningConfig(
     val momentumWeightW1: Double = 15.0,
     val overplayWeightW2: Double = 0.0,
-    val rediscoveryBoostWeight: Double = 10.0,
+    val rediscoveryBoostWeight: Double = 0.0,
     val overplayLossShieldPct: Double = 50.0,
     val overplayThresholdPlays: Int = 5,
     val recencyWindowDays: Int = 30,
@@ -69,6 +133,23 @@ data class Phase3TuningConfig(
     val hysteresisBufferElo: Double = 30.0,
     val minMatchesForTierMove: Int = 5,
 )
+
+@JsonClass(generateAdapter = true)
+data class ListenMoreConfig(
+    val targetPlaylistId: String = ModifierPlaylistConfig.DEFAULT_LISTEN_MORE_ID,
+    val targetQueueSize: Int = 25,
+    val minEloThreshold: Double = 1400.0,
+    val neglectedDays: Int = 30,
+    val graduateAfterPlays: Int = 5,
+) {
+    fun sanitized(): ListenMoreConfig = copy(
+        targetPlaylistId = sanitizePlaylistId(targetPlaylistId),
+        targetQueueSize = targetQueueSize.coerceIn(5, 100),
+        minEloThreshold = minEloThreshold.coerceIn(800.0, 2200.0),
+        neglectedDays = neglectedDays.coerceIn(7, 365),
+        graduateAfterPlays = graduateAfterPlays.coerceIn(1, 20),
+    )
+}
 
 private val SPOTIFY_PLAYLIST_URL_REGEX =
     Regex("""(?:open\.spotify\.com/(?:user/[^/]+/)?playlist/|spotify:playlist:)([A-Za-z0-9]+)""")

@@ -354,29 +354,24 @@ class SpotifyRankerDomainTest {
     }
 
     @Test
-    fun `effectiveScoreEngine caps recent play boost, never penalizes overplay, and adds rediscovery boost`() {
+    fun `effectiveScoreEngine caps recent play boost, keeps rediscovery out of effective score, and computes standalone discovery gap`() {
+        val now = 1_750_000_000_000L
+        val dayMs = 86_400_000L
         val tuning = com.example.data.store.Phase3TuningConfig(
             momentumWeightW1 = 15.0,
-            rediscoveryBoostWeight = 12.0,
             overplayThresholdPlays = 5,
             tier2Boundary = 1400.0,
         )
-        // High-Elo favorite with 0 recent plays receives Rediscovery Boost
-        val rediscover = com.example.domain.EffectiveScoreEngine.compute(1500.0, recentPlays = 0, tuning = tuning)
-        assertEquals(0.0, rediscover.momentumBoost, 0.001)
-        assertEquals(12.0, rediscover.rediscoveryBoost, 0.001)
-        assertEquals(1512.0, rediscover.effectiveScore, 0.001)
-        assertFalse(rediscover.isOverplayed)
-
-        // Lower-Elo track (< tier2Boundary) with 0 recent plays stays at pure Elo
-        val lowerZero = com.example.domain.EffectiveScoreEngine.compute(1200.0, recentPlays = 0, tuning = tuning)
-        assertEquals(0.0, lowerZero.rediscoveryBoost, 0.001)
-        assertEquals(1200.0, lowerZero.effectiveScore, 0.001)
+        // High-Elo favorite with 0 recent plays stays strictly at pure Elo (no rediscovery mixed into Effective Score)
+        val unplayed = com.example.domain.EffectiveScoreEngine.compute(1500.0, recentPlays = 0, tuning = tuning)
+        assertEquals(0.0, unplayed.momentumBoost, 0.001)
+        assertEquals(1500.0, unplayed.effectiveScore, 0.001)
+        assertFalse(unplayed.isOverplayed)
 
         // Moderate listening (3 plays): positive Recent Play Boost, no overplay flag
         val warm = com.example.domain.EffectiveScoreEngine.compute(1500.0, recentPlays = 3, tuning = tuning)
         assertTrue(warm.momentumBoost > 20.0)
-        assertEquals(0.0, warm.rediscoveryBoost, 0.001)
+        assertEquals(1500.0 + warm.momentumBoost, warm.effectiveScore, 0.001)
         assertFalse(warm.isOverplayed)
 
         // Heavy listening (20 plays): plateaus at cap (6 plays) with NO penalty lowering Effective Score
@@ -386,6 +381,35 @@ class SpotifyRankerDomainTest {
         assertTrue(overplayed.effectiveScore >= warm.effectiveScore)
         assertTrue(overplayed.isOverplayed)
         assertEquals(1500.0, overplayed.pureElo, 0.001)
+
+        // Standalone Discovery Gap ranks unplayed high-Elo songs above played or lower-Elo songs
+        val gapHighUnplayed = com.example.domain.EffectiveScoreEngine.computeDiscoveryGap(
+            pureElo = 1780.0,
+            recentPlays = 0,
+            lastPlayedAtMs = null,
+            minEloThreshold = 1400.0,
+            lookbackDays = 30,
+            nowMs = now,
+        )
+        val gapHighPlayedOnce = com.example.domain.EffectiveScoreEngine.computeDiscoveryGap(
+            pureElo = 1780.0,
+            recentPlays = 1,
+            lastPlayedAtMs = now - 5 * dayMs,
+            minEloThreshold = 1400.0,
+            lookbackDays = 30,
+            nowMs = now,
+        )
+        val gapBelowFloor = com.example.domain.EffectiveScoreEngine.computeDiscoveryGap(
+            pureElo = 1350.0,
+            recentPlays = 0,
+            lastPlayedAtMs = null,
+            minEloThreshold = 1400.0,
+            lookbackDays = 30,
+            nowMs = now,
+        )
+        assertTrue(gapHighUnplayed > gapHighPlayedOnce)
+        assertTrue(gapHighPlayedOnce > 0.0)
+        assertEquals(0.0, gapBelowFloor, 0.001)
     }
 
     @Test
@@ -498,6 +522,16 @@ class SpotifyRankerDomainTest {
 
         assertEquals(4, byId["demo_t4"]?.toTier)
         assertEquals(listOf("−Cum 1–3"), byId["demo_t4"]?.affectedCumulativeLabels)
+
+        // When configured for 2 tiers (maxTier = 2), Tier 2 tracks never demote below Tier 2
+        val twoTierSuggestions = com.example.domain.TierSyncEngine.evaluateSuggestions(
+            tracks = tracks,
+            tuning = tuning,
+            hasTier4Playlist = false,
+            maxTier = 2,
+        )
+        assertFalse(twoTierSuggestions.any { it.track.trackId == "demo_t3" })
+        assertTrue(twoTierSuggestions.all { it.toTier in 1..2 })
     }
 
     @Test
@@ -524,6 +558,89 @@ class SpotifyRankerDomainTest {
         val (alreadyLis, zeroMoves) = com.example.domain.Tier1ReorderEngine.planMinimalMoves(target, target)
         assertEquals(target.size, alreadyLis)
         assertTrue(zeroMoves.isEmpty())
+    }
+
+    @Test
+    fun `listenMoreSyncEngine ranks by Discovery Gap, clears recently played songs, and uses dedicated target playlist`() {
+        val now = 1_750_000_000_000L
+        val dayMs = 86_400_000L
+        val sanitized = com.example.data.store.ListenMoreConfig(
+            targetPlaylistId = "https://open.spotify.com/playlist/customDiscoveryPlaylist123?si=abc",
+            targetQueueSize = 25,
+            minEloThreshold = 1400.0,
+            neglectedDays = 30,
+            graduateAfterPlays = 2,
+        ).sanitized()
+        assertEquals("customDiscoveryPlaylist123", sanitized.targetPlaylistId)
+        val config = sanitized.copy(targetQueueSize = 3)
+
+        val tracks = listOf(
+            // Already in playlist & played 3 times -> ready to clear!
+            sampleTrackElo("in_grad", "Graduating Song", tier = 1, elo = 1750.0, rd = 100.0, matches = 5),
+            // Already in playlist & played 0 times -> stays in playlist (not re-suggested)
+            sampleTrackElo("in_keep", "Stay In Queue", tier = 2, elo = 1520.0, rd = 120.0, matches = 3),
+            // Unplayed high Elo -> #1 Discovery Gap
+            sampleTrackElo("add_top", "Unplayed Classic", tier = 1, elo = 1780.0, rd = 110.0, matches = 6),
+            // 0 recent plays (45 days ago) high Elo -> #2 Discovery Gap
+            sampleTrackElo("add_old", "Old Favorite", tier = 1, elo = 1650.0, rd = 110.0, matches = 6)
+                .copy(lastPlayedAt = now - 45 * dayMs),
+            // 0 recent plays (50 days ago) medium-high Elo -> #3 Discovery Gap (still surfaced since maxSuggestions = 3!)
+            sampleTrackElo("add_third", "Third Favorite", tier = 2, elo = 1550.0, rd = 110.0, matches = 4)
+                .copy(lastPlayedAt = now - 50 * dayMs),
+            // Played once recently (10 days ago) -> smaller Discovery Gap than 0-play songs, pushed to #4 (> maxSuggestions = 3)
+            sampleTrackElo("recent_once", "Played Once", tier = 1, elo = 1810.0, rd = 100.0, matches = 8)
+                .copy(lastPlayedAt = now - 10 * dayMs),
+            // Played 2+ times recently -> excluded because recentPlays >= graduateAfterPlays
+            sampleTrackElo("recent_twice", "Played Twice", tier = 1, elo = 1850.0, rd = 100.0, matches = 8)
+                .copy(lastPlayedAt = now - 2 * dayMs),
+            // Below minEloThreshold -> excluded
+            sampleTrackElo("low_elo", "Deep Cut", tier = 4, elo = 1150.0, rd = 140.0, matches = 2),
+            // Local file -> excluded
+            sampleTrackElo("local_fav", "Local Track", tier = 1, elo = 1900.0, rd = 100.0, matches = 5)
+                .copy(uri = "spotify:local:Art::Local:180"),
+        )
+
+        val currentQueue = listOf(
+            NormalizedTrack(id = "in_grad", name = "Graduating Song", artists = "Test Artist", uri = "spotify:track:in_grad"),
+            NormalizedTrack(id = "in_keep", name = "Stay In Queue", artists = "Test Artist", uri = "spotify:track:in_keep"),
+        )
+
+        val plan = com.example.domain.ListenMoreSyncEngine.computeQueuePlan(
+            allTracks = tracks,
+            recentPlaysByTrack = mapOf("in_grad" to 3, "recent_once" to 1, "recent_twice" to 2),
+            currentQueueTracks = currentQueue,
+            config = config,
+            nowMs = now,
+        )
+
+        assertEquals("customDiscoveryPlaylist123", plan.playlistId)
+        assertEquals(listOf("in_grad"), plan.suggestedRemovals.map { it.trackId })
+        assertEquals(listOf("add_top", "add_old", "add_third"), plan.suggestedAdditions.map { it.track.trackId })
+        assertTrue(plan.suggestedAdditions[0].discoveryGap > plan.suggestedAdditions[1].discoveryGap)
+        assertTrue(plan.suggestedAdditions[1].discoveryGap > plan.suggestedAdditions[2].discoveryGap)
+        assertEquals("Unplayed in history", plan.suggestedAdditions[0].reasonLabel)
+        assertEquals("0 plays (30d) · last played 45d ago", plan.suggestedAdditions[1].reasonLabel)
+
+        // Default customizable modifier rules load cleanly and sanitize share URLs
+        val defaultRules = com.example.data.store.EloModifierRule.defaultRules()
+        assertEquals(5, defaultRules.size)
+        assertTrue(defaultRules.any { it.eloDelta < 0.0 })
+        assertTrue(defaultRules.any { it.excludeTier1 })
+    }
+
+    @Test
+    fun `eloSeedingEngine single-playlist base Elo supports neutral 1500 and linear 1800-to-1600 order`() {
+        // Neutral 1500 mode: every position starts at 1500.0
+        assertEquals(1500.0, com.example.domain.EloSeedingEngine.computeSinglePlaylistBaseElo(0, 50, true), 0.001)
+        assertEquals(1500.0, com.example.domain.EloSeedingEngine.computeSinglePlaylistBaseElo(25, 50, true), 0.001)
+        assertEquals(1500.0, com.example.domain.EloSeedingEngine.computeSinglePlaylistBaseElo(49, 50, true), 0.001)
+
+        // Playlist Order mode: linear 1800 (#1) -> 1700 (middle) -> 1600 (last)
+        assertEquals(1800.0, com.example.domain.EloSeedingEngine.computeSinglePlaylistBaseElo(0, 11, false), 0.001)
+        assertEquals(1700.0, com.example.domain.EloSeedingEngine.computeSinglePlaylistBaseElo(5, 11, false), 0.001)
+        assertEquals(1600.0, com.example.domain.EloSeedingEngine.computeSinglePlaylistBaseElo(10, 11, false), 0.001)
+        // Single-track edge case -> 1800.0
+        assertEquals(1800.0, com.example.domain.EloSeedingEngine.computeSinglePlaylistBaseElo(0, 1, false), 0.001)
     }
 
     private fun sampleTrackElo(

@@ -8,11 +8,13 @@ import com.example.data.api.SpotifyRateLimitException
 import com.example.data.db.RankerDao
 import com.example.data.db.TrackEloEntity
 import com.example.data.mock.OfflineMockDataProvider
+import com.example.data.store.AppSettings
 import com.example.data.store.CachedPlaylistEntry
 import com.example.data.store.ModifierPlaylistConfig
 import com.example.data.store.PlaylistCacheStore
 import com.example.data.store.PlaylistConfig
 import com.example.data.store.PlaylistSnapshotCache
+import com.example.data.store.sanitizePlaylistId
 import kotlinx.coroutines.delay
 
 enum class SeedStepStatus {
@@ -56,6 +58,7 @@ data class SeedSummary(
     val cachedPlaylistCount: Int,
     val livePlaylistCount: Int,
     val usedMockData: Boolean = false,
+    val isSinglePlaylistMode: Boolean = false,
 )
 
 /**
@@ -110,7 +113,10 @@ class EloSeedingEngine(
     suspend fun seedDatabase(
         accessToken: String?,
         playlistConfig: PlaylistConfig,
-        modifierConfig: ModifierPlaylistConfig,
+        modifierConfig: ModifierPlaylistConfig = ModifierPlaylistConfig(),
+        tierCount: Int = 4,
+        modifierRules: List<com.example.data.store.EloModifierRule> =
+            com.example.data.store.EloModifierRule.defaultRules(modifierConfig),
         cacheModeEnabled: Boolean,
         mockDevModeEnabled: Boolean = false,
         freezeLocalDb: Boolean = false,
@@ -125,21 +131,32 @@ class EloSeedingEngine(
 
         val cleanPlaylists = playlistConfig.sanitized()
         val cleanModifiers = modifierConfig.sanitized()
+        val activeTiers = tierCount.coerceIn(2, 4)
 
-        val tierSpecs = listOf(
-            TierSeedSpec("tier1", 1, "Tier 1 (1800 → 1600)", cleanPlaylists.tier1Id, null),
-            TierSeedSpec("tier2", 2, "Tier 2 (1400)", cleanPlaylists.tier2Id, 1400.0),
-            TierSeedSpec("tier3", 3, "Tier 3 (1200)", cleanPlaylists.tier3Id, 1200.0),
-            TierSeedSpec("tier4", 4, "Tier 4 (1000)", cleanPlaylists.tier4Id, 1000.0),
-        )
+        val tierSpecs = buildList {
+            add(TierSeedSpec("tier1", 1, "Tier 1 (1800 → 1600)", cleanPlaylists.tier1Id, null))
+            add(TierSeedSpec("tier2", 2, "Tier 2 (1400)", cleanPlaylists.tier2Id, 1400.0))
+            if (activeTiers >= 3) {
+                add(TierSeedSpec("tier3", 3, "Tier 3 (1200)", cleanPlaylists.tier3Id, 1200.0))
+            }
+            if (activeTiers >= 4) {
+                add(TierSeedSpec("tier4", 4, "Tier 4 (1000)", cleanPlaylists.tier4Id, 1000.0))
+            }
+        }
 
-        val modifierSpecs = listOf(
-            ModifierSeedSpec("promote", "Promote? (+75)", cleanModifiers.promoteId, +75.0, excludeTier1 = false),
-            ModifierSeedSpec("rank_todo", "rank todo (+50, non-T1)", cleanModifiers.rankTodoId, +50.0, excludeTier1 = true),
-            ModifierSeedSpec("historic", "Historic Favorites (+40, non-T1)", cleanModifiers.historicFavoritesId, +40.0, excludeTier1 = true),
-            ModifierSeedSpec("listen_more", "Songs to Listen to More (+40)", cleanModifiers.listenMoreId, +40.0, excludeTier1 = false),
-            ModifierSeedSpec("demote", "Demote? (-75)", cleanModifiers.demoteId, -75.0, excludeTier1 = false),
-        )
+        val modifierSpecs = modifierRules.mapIndexed { index, rawRule ->
+            val rule = rawRule.sanitized()
+            val rounded = kotlin.math.round(rule.eloDelta).toInt()
+            val sign = if (rounded >= 0) "+" else ""
+            val suffix = if (rule.excludeTier1) ", non-T1" else ""
+            ModifierSeedSpec(
+                key = "${rule.id}_$index",
+                label = "${rule.name} ($sign$rounded$suffix)",
+                playlistId = rule.playlistId,
+                delta = rule.eloDelta,
+                excludeTier1 = rule.excludeTier1,
+            )
+        }
 
         val steps = (
             tierSpecs.map { SeedStepItem(it.key, it.label, isModifier = false) } +
@@ -387,6 +404,157 @@ class EloSeedingEngine(
             cachedPlaylistCount = cachedCount,
             livePlaylistCount = liveCount,
             usedMockData = mockDevModeEnabled,
+            isSinglePlaylistMode = false,
+        )
+    }
+
+    /**
+     * Phase 4 Friend-Sharing Single-Playlist Mode Seeder:
+     * Seeds any single Spotify playlist with either a Neutral 1500.0 baseline or
+     * linear 1800 -> 1600 playlist order so friends don't need a 4-tier hierarchy.
+     */
+    suspend fun seedSinglePlaylist(
+        accessToken: String?,
+        playlistId: String,
+        seedStyle: String,
+        cacheModeEnabled: Boolean,
+        mockDevModeEnabled: Boolean = false,
+        freezeLocalDb: Boolean = false,
+        wipeHistory: Boolean,
+        onProgress: suspend (SeedProgress) -> Unit,
+    ): SeedSummary {
+        if (freezeLocalDb) {
+            throw IllegalStateException(
+                "Local Room DB is frozen in Settings. Turn off \"Freeze Local Room DB\" to re-seed.",
+            )
+        }
+
+        val cleanId = sanitizePlaylistId(playlistId)
+        if (!mockDevModeEnabled && cleanId.isBlank()) {
+            throw IllegalStateException(
+                "Enter a Spotify Playlist ID or link in Settings under Single-Playlist Mode before seeding.",
+            )
+        }
+
+        val useNeutral = seedStyle != AppSettings.SEED_STYLE_PLAYLIST_ORDER
+        val stepLabel = if (useNeutral) {
+            "Single Playlist (Neutral 1500 Elo)"
+        } else {
+            "Single Playlist (Order 1800 → 1600)"
+        }
+
+        val steps = mutableListOf(
+            SeedStepItem(
+                key = "single_playlist",
+                label = stepLabel,
+                isModifier = false,
+                status = SeedStepStatus.LOADING,
+                detail = "Loading…",
+            ),
+        )
+
+        suspend fun emit(rateNote: String? = null) {
+            onProgress(SeedProgress(steps = steps.toList(), activeStepIndex = 0, rateLimitNote = rateNote))
+        }
+
+        emit()
+
+        val fetched = if (mockDevModeEnabled) {
+            delay(75L)
+            val mock = mockDataProvider.getMockSinglePlaylist()
+            FetchResult(tracks = mock.tracks, fromCache = true, sourceNote = "mock")
+        } else {
+            fetchPlaylistTracks(
+                accessToken = accessToken,
+                playlistId = cleanId,
+                playlistConfig = PlaylistConfig(),
+                modifierConfig = ModifierPlaylistConfig(),
+                cacheModeEnabled = cacheModeEnabled,
+                mockDevModeEnabled = false,
+                priorLiveCount = 0,
+                onPage = { page, loaded ->
+                    steps[0] = steps[0].copy(detail = "Page $page · $loaded tracks")
+                    emit()
+                },
+                onRateLimit = { waitSec, attempt, max ->
+                    emit("Rate limited — waiting ${waitSec}s (retry $attempt/$max)…")
+                },
+            )
+        }
+
+        val uniqueTracks = mutableListOf<NormalizedTrack>()
+        val seenIds = mutableSetOf<String>()
+        for (track in fetched.tracks) {
+            if (seenIds.add(track.id)) {
+                uniqueTracks.add(track)
+            }
+        }
+
+        if (uniqueTracks.isEmpty()) {
+            steps[0] = steps[0].copy(status = SeedStepStatus.FAILED, detail = "Empty playlist")
+            emit()
+            throw IllegalStateException("No tracks were found in the configured single playlist.")
+        }
+
+        val existingTracksById = if (!wipeHistory) {
+            rankerDao.getAllTracksOnce().associateBy { it.trackId }
+        } else {
+            emptyMap()
+        }
+
+        val now = System.currentTimeMillis()
+        val total = uniqueTracks.size
+        val entities = uniqueTracks.mapIndexed { pos, track ->
+            val prior = existingTracksById[track.id]
+            val baseElo = computeSinglePlaylistBaseElo(pos, total, useNeutral)
+            TrackEloEntity(
+                trackId = track.id,
+                uri = track.uri,
+                title = track.name,
+                artist = track.artists,
+                albumArtUrl = track.albumImageUrl,
+                currentTier = 1,
+                tier1Position = pos,
+                elo = baseElo,
+                ratingDeviation = TrackEloEntity.DEFAULT_RATING_DEVIATION,
+                baseElo = baseElo,
+                modifierDelta = 0.0,
+                matchCount = 0,
+                playCount = prior?.playCount ?: 0,
+                lastPlayedAt = prior?.lastPlayedAt,
+                updatedAt = now,
+            )
+        }
+
+        rankerDao.replaceTracks(tracks = entities, wipeHistory = wipeHistory)
+
+        steps[0] = steps[0].copy(
+            status = if (fetched.fromCache) SeedStepStatus.DONE_CACHED else SeedStepStatus.DONE_LIVE,
+            detail = buildString {
+                append("${entities.size} tracks")
+                if (!fetched.sourceNote.isNullOrBlank()) append(" · ${fetched.sourceNote}")
+            },
+        )
+        emit()
+
+        return SeedSummary(
+            totalSeededTracks = entities.size,
+            tier1Count = entities.size,
+            tier2Count = 0,
+            tier3Count = 0,
+            tier4Count = 0,
+            totalBoostsApplied = 0,
+            totalPenaltiesApplied = 0,
+            modifierMatches = 0,
+            modifierSkippedUnTiered = 0,
+            crossTierDuplicateCount = 0,
+            crossTierDuplicateSample = emptyList(),
+            modifierWarnings = emptyList(),
+            historyPreserved = !wipeHistory,
+            cachedPlaylistCount = if (fetched.fromCache) 1 else 0,
+            livePlaylistCount = if (fetched.fromCache) 0 else 1,
+            usedMockData = mockDevModeEnabled,
+            isSinglePlaylistMode = true,
         )
     }
 
@@ -487,5 +655,20 @@ class EloSeedingEngine(
             fromCache = false,
             sourceNote = null,
         )
+    }
+
+    companion object {
+        const val NEUTRAL_SINGLE_PLAYLIST_ELO = 1500.0
+
+        fun computeSinglePlaylistBaseElo(
+            position: Int,
+            totalCount: Int,
+            useNeutral1500: Boolean,
+        ): Double {
+            if (useNeutral1500) return NEUTRAL_SINGLE_PLAYLIST_ELO
+            if (totalCount <= 1) return 1800.0
+            val clamped = position.coerceIn(0, totalCount - 1)
+            return 1800.0 - (clamped.toDouble() / (totalCount - 1).toDouble()) * 200.0
+        }
     }
 }

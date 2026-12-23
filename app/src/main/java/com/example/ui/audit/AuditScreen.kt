@@ -152,7 +152,11 @@ fun AuditScreen(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "4-tier hierarchy · relink-aware · background WorkManager",
+                        text = if (state.settings.isSinglePlaylistMode) {
+                            "Single-Playlist Mode · select 2–4 tiers in Settings to audit"
+                        } else {
+                            "${state.settings.tierCount}-tier hierarchy · relink-aware · background WorkManager"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -171,13 +175,56 @@ fun AuditScreen(
                 }
             }
 
+            // Single-Playlist Mode info banner (automatically active when Tier Count == 1)
+            if (state.settings.isSinglePlaylistMode) {
+                item(key = "single_playlist_mode_notice") {
+                    StudioCard(
+                        containerColor = studio.skyContainer,
+                        borderColor = studio.sky.copy(alpha = 0.45f),
+                        contentPadding = 14.dp,
+                    ) {
+                        Text(
+                            text = "Single-Playlist Mode Active (1 Tier)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = studio.sky,
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Because 1 playlist tier is selected, the app is running in Single-Playlist Mode. Rank and sort your playlist in the Rank & Leaderboard tabs, or choose 2–4 tiers in Settings to audit a multi-tier hierarchy.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = onNavigateToSettings,
+                            border = BorderStroke(1.dp, studio.sky.copy(alpha = 0.6f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.sky),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("audit_single_mode_settings_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Configure Playlist Tiers in Settings", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+
             // Control Card
-            item(key = "control_card") {
-                AuditControlCard(
-                    state = state,
-                    onRunAudit = { viewModel.runAudit() },
-                    onNavigateToSettings = onNavigateToSettings,
-                )
+            if (!state.settings.isSinglePlaylistMode) {
+                item(key = "control_card") {
+                    AuditControlCard(
+                        state = state,
+                        onRunAudit = { viewModel.runAudit() },
+                        onNavigateToSettings = onNavigateToSettings,
+                    )
+                }
             }
 
             // Feedback banner (one-click fix result)

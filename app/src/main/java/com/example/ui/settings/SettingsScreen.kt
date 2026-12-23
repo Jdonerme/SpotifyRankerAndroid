@@ -30,6 +30,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,12 +61,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.auth.SpotifyAuthManager
-import com.example.data.store.ModifierPlaylistConfig
+import com.example.data.store.AppSettings
+import com.example.data.store.ListenMoreConfig
 import com.example.data.store.Phase3TuningConfig
 import com.example.data.store.PlaylistConfig
 import com.example.data.store.isValidSpotifyClientId
 import com.example.data.store.sanitizeClientId
-import kotlin.math.roundToInt
 import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatTimestamp
@@ -73,6 +75,7 @@ import com.example.ui.theme.MonoTabularStyle
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(
@@ -85,7 +88,10 @@ fun SettingsScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
 
-    // Local editable form state synced when DataStore emits (e.g. after JSON import or reset)
+    val tierCount = state.settings.tierCount.coerceIn(1, 4)
+    val isSinglePlaylist = state.settings.isSinglePlaylistMode
+
+    // Local editable form state synced when DataStore emits
     var clientIdInput by remember { mutableStateOf(state.settings.clientId) }
     var tier1Input by remember { mutableStateOf(state.settings.playlistConfig.tier1Id) }
     var tier2Input by remember { mutableStateOf(state.settings.playlistConfig.tier2Id) }
@@ -93,15 +99,9 @@ fun SettingsScreen(
     var tier4Input by remember { mutableStateOf(state.settings.playlistConfig.tier4Id) }
     var cum12Input by remember { mutableStateOf(state.settings.playlistConfig.cumulative12Id) }
     var cum13Input by remember { mutableStateOf(state.settings.playlistConfig.cumulative13Id) }
-
-    var modPromoteInput by remember { mutableStateOf(state.settings.modifierConfig.promoteId) }
-    var modRankTodoInput by remember { mutableStateOf(state.settings.modifierConfig.rankTodoId) }
-    var modHistoricInput by remember { mutableStateOf(state.settings.modifierConfig.historicFavoritesId) }
-    var modListenMoreInput by remember { mutableStateOf(state.settings.modifierConfig.listenMoreId) }
-    var modDemoteInput by remember { mutableStateOf(state.settings.modifierConfig.demoteId) }
+    var singleSeedStyleInput by remember { mutableStateOf(state.settings.singlePlaylistSeedStyle) }
 
     var p3RecentBoostInput by remember { mutableStateOf(state.settings.phase3Config.momentumWeightW1.roundToInt().toString()) }
-    var p3RediscoveryInput by remember { mutableStateOf(state.settings.phase3Config.rediscoveryBoostWeight.roundToInt().toString()) }
     var p3LossShieldInput by remember { mutableStateOf(state.settings.phase3Config.overplayLossShieldPct.roundToInt().toString()) }
     var p3OverplayThresholdInput by remember { mutableStateOf(state.settings.phase3Config.overplayThresholdPlays.toString()) }
     var p3WindowInput by remember { mutableStateOf(state.settings.phase3Config.recencyWindowDays.toString()) }
@@ -111,8 +111,25 @@ fun SettingsScreen(
     var p3BufferInput by remember { mutableStateOf(state.settings.phase3Config.hysteresisBufferElo.roundToInt().toString()) }
     var p3MinMatchesInput by remember { mutableStateOf(state.settings.phase3Config.minMatchesForTierMove.toString()) }
 
+    var lmTargetPlaylistInput by remember { mutableStateOf(state.settings.listenMoreConfig.targetPlaylistId) }
+    var lmTargetSizeInput by remember { mutableStateOf(state.settings.listenMoreConfig.targetQueueSize.toString()) }
+    var lmMinEloInput by remember { mutableStateOf(state.settings.listenMoreConfig.minEloThreshold.roundToInt().toString()) }
+    var lmLookbackDaysInput by remember { mutableStateOf(state.settings.listenMoreConfig.neglectedDays.toString()) }
+    var lmRemovePlaysInput by remember { mutableStateOf(state.settings.listenMoreConfig.graduateAfterPlays.toString()) }
+
     LaunchedEffect(state.settings.clientId) {
         clientIdInput = state.settings.clientId
+    }
+    LaunchedEffect(state.settings.singlePlaylistSeedStyle) {
+        singleSeedStyleInput = state.settings.singlePlaylistSeedStyle
+    }
+    LaunchedEffect(state.settings.listenMoreConfig) {
+        val lm = state.settings.listenMoreConfig
+        lmTargetPlaylistInput = lm.targetPlaylistId
+        lmTargetSizeInput = lm.targetQueueSize.toString()
+        lmMinEloInput = lm.minEloThreshold.roundToInt().toString()
+        lmLookbackDaysInput = lm.neglectedDays.toString()
+        lmRemovePlaysInput = lm.graduateAfterPlays.toString()
     }
     LaunchedEffect(state.settings.playlistConfig) {
         tier1Input = state.settings.playlistConfig.tier1Id
@@ -122,17 +139,9 @@ fun SettingsScreen(
         cum12Input = state.settings.playlistConfig.cumulative12Id
         cum13Input = state.settings.playlistConfig.cumulative13Id
     }
-    LaunchedEffect(state.settings.modifierConfig) {
-        modPromoteInput = state.settings.modifierConfig.promoteId
-        modRankTodoInput = state.settings.modifierConfig.rankTodoId
-        modHistoricInput = state.settings.modifierConfig.historicFavoritesId
-        modListenMoreInput = state.settings.modifierConfig.listenMoreId
-        modDemoteInput = state.settings.modifierConfig.demoteId
-    }
     LaunchedEffect(state.settings.phase3Config) {
         val p3 = state.settings.phase3Config
         p3RecentBoostInput = p3.momentumWeightW1.roundToInt().toString()
-        p3RediscoveryInput = p3.rediscoveryBoostWeight.roundToInt().toString()
         p3LossShieldInput = p3.overplayLossShieldPct.roundToInt().toString()
         p3OverplayThresholdInput = p3.overplayThresholdPlays.toString()
         p3WindowInput = p3.recencyWindowDays.toString()
@@ -145,9 +154,9 @@ fun SettingsScreen(
 
     var showSeedConfirm by remember { mutableStateOf(false) }
     var preserveHistory by remember { mutableStateOf(true) }
+    var showRedirectUriHelp by remember { mutableStateOf(false) }
     var copiedRedirect by remember { mutableStateOf(false) }
 
-    // Android Storage Access Framework launchers for JSON Backup & Restore
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
@@ -164,7 +173,6 @@ fun SettingsScreen(
         }
     }
 
-    // Confirmation dialog for Seed / Reset Elo Database
     if (showSeedConfirm) {
         AlertDialog(
             onDismissRequest = { showSeedConfirm = false },
@@ -173,10 +181,15 @@ fun SettingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = if (state.settings.mockDevModeEnabled) {
-                            "Recomputes baseline Elo ratings from Offline Mock Dev Mode playlists (0 API calls), resets RD to 200, and resets match counts to 0."
-                        } else {
-                            "Recomputes baseline Elo ratings from Tiers 1–4 and the 5 modifier playlists, resets RD to 200, and resets match counts to 0."
+                        text = when {
+                            isSinglePlaylist && state.settings.mockDevModeEnabled ->
+                                "Seeds your mock single playlist (0 API calls), resets RD to 200, and resets match counts to 0."
+                            isSinglePlaylist ->
+                                "Recomputes Elo ratings from your configured playlist using your selected seed style, resets RD to 200, and resets match counts to 0."
+                            state.settings.mockDevModeEnabled ->
+                                "Recomputes baseline Elo ratings from Offline Mock Dev Mode playlists (0 API calls) for your $tierCount-tier setup and ${state.settings.modifierRules.size} modifier rule(s)."
+                            else ->
+                                "Recomputes baseline Elo ratings from Tiers 1–$tierCount and ${state.settings.modifierRules.size} modifier rule(s), resets RD to 200, and resets match counts to 0."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -218,7 +231,6 @@ fun SettingsScreen(
         )
     }
 
-    // Confirmation dialog for SAF JSON Import Preview
     val preview = state.pendingImportPreview
     if (preview != null) {
         AlertDialog(
@@ -228,7 +240,7 @@ fun SettingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "Backup validated (schemaVersion ${preview.payload.schemaVersion}). Restoring will atomically replace your current Room database and playlist IDs:",
+                        text = "Backup validated (schemaVersion ${preview.payload.schemaVersion}). Restoring will atomically replace your current Room database and playlist settings:",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -237,7 +249,6 @@ fun SettingsScreen(
                             "Play Events: ${preview.playEventCount}\n" +
                             "Ranking Sessions: ${preview.sessionCount}\n" +
                             "Comparison Logs: ${preview.comparisonCount}\n" +
-                            "Playlist Snapshots: ${preview.snapshotCount}\n" +
                             "Exported: ${formatTimestamp(preview.exportedAtMs)}",
                         style = MonoTabularStyle.copy(
                             fontSize = MaterialTheme.typography.bodySmall.fontSize,
@@ -287,7 +298,7 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Offline Mock Dev Mode · Spotify OAuth · Playlist IDs · JSON Backup",
+                        text = "Spotify OAuth · Playlist Tiers · Ranking Tuning · Discovery · Backup",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -335,7 +346,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 0. Phase 1A: Offline / Mock Dev Mode Card (Unblocks Quota Immediately)
+            // 1. Offline / Mock Dev Mode Card
             item(key = "mock_dev_mode_card") {
                 val isMock = state.settings.mockDevModeEnabled
                 StudioCard(
@@ -354,7 +365,7 @@ fun SettingsScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Test Audits, one-click fixes, Elo Seeding, Rankings, and JSON Backups with deterministic fake playlists and 0 Spotify API calls.",
+                                text = "Test Audits, fixes, Elo Seeding, Rankings, and Discovery with deterministic local playlists and 0 Spotify API calls.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -416,11 +427,7 @@ fun SettingsScreen(
                                 .height(48.dp)
                                 .testTag("reset_mock_data_button"),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Reset Mock Playlists & Discrepancies", style = MaterialTheme.typography.labelLarge)
                         }
@@ -428,7 +435,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 1. Spotify OAuth PKCE Card
+            // 2. Spotify OAuth PKCE Card
             item(key = "spotify_auth") {
                 StudioCard {
                     Text(
@@ -441,7 +448,7 @@ fun SettingsScreen(
                         text = if (state.authState.isConnected) {
                             "Connected${state.authState.userDisplayName?.let { " as $it" }.orEmpty()}"
                         } else {
-                            "Not connected · Add Redirect URI below in your Spotify Developer Dashboard"
+                            "Not connected · Enter your Spotify Client ID to connect"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (state.authState.isConnected) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -475,47 +482,61 @@ fun SettingsScreen(
                         },
                     )
 
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    Spacer(modifier = Modifier.height(6.dp))
+                    TextButton(
+                        onClick = { showRedirectUriHelp = !showRedirectUriHelp },
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("toggle_redirect_uri_help_button"),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Redirect URI",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = SpotifyAuthManager.REDIRECT_URI,
-                                style = MonoTabularStyle.copy(
-                                    fontSize = MaterialTheme.typography.bodyMedium.fontSize,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                clipboard.setText(AnnotatedString(SpotifyAuthManager.REDIRECT_URI))
-                                copiedRedirect = true
+                        Text(
+                            text = if (showRedirectUriHelp) {
+                                "Hide Spotify Dashboard Redirect URI"
+                            } else {
+                                "Need Redirect URI for Spotify Dashboard setup?"
                             },
-                            border = BorderStroke(1.dp, studio.borderStrong),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.testTag("copy_redirect_uri_button"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = studio.muted,
+                        )
+                    }
+                    if (showRedirectUriHelp) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.ContentCopy,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(if (copiedRedirect) "Copied" else "Copy", style = MaterialTheme.typography.labelMedium)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Redirect URI",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = SpotifyAuthManager.REDIRECT_URI,
+                                    style = MonoTabularStyle.copy(
+                                        fontSize = MaterialTheme.typography.bodyMedium.fontSize,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(SpotifyAuthManager.REDIRECT_URI))
+                                    copiedRedirect = true
+                                },
+                                border = BorderStroke(1.dp, studio.borderStrong),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("copy_redirect_uri_button"),
+                            ) {
+                                Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(if (copiedRedirect) "Copied" else "Copy", style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -532,11 +553,7 @@ fun SettingsScreen(
                                 .height(48.dp)
                                 .testTag("connect_spotify_button"),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Link,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
+                            Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = if (state.authState.isConnected) "Reconnect Spotify" else "Connect Spotify",
@@ -576,7 +593,524 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. Elo Database & JSON Backup (SAF) Card
+            // 3. Unified N-Tier Playlist Setup (1–4 Tiers; 1 Tier auto-switches to Single-Playlist Mode)
+            item(key = "playlist_tiers_card") {
+                StudioCard(
+                    borderColor = if (isSinglePlaylist) studio.sky.copy(alpha = 0.55f) else studio.border,
+                ) {
+                    Text(
+                        text = "Playlist Tiers & IDs",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Choose how many ranked tier playlists you use (1–4). Selecting 1 Tier automatically switches to Single-Playlist Mode.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for (count in 1..4) {
+                            val selected = tierCount == count
+                            FilterChip(
+                                selected = selected,
+                                onClick = { viewModel.setTierCount(count) },
+                                label = {
+                                    Text(
+                                        text = if (count == 1) "1 Tier" else "$count Tiers",
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = if (count == 1) studio.skyContainer else studio.emeraldContainer,
+                                    selectedLabelColor = if (count == 1) studio.sky else studio.emerald,
+                                ),
+                                modifier = Modifier.testTag("tier_count_chip_$count"),
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    if (isSinglePlaylist) {
+                        Text(
+                            text = "Single-Playlist Mode active — Audits and Tier Sync are hidden so you (or a friend) can rank and sort any single playlist.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = studio.sky,
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        StudioIdTextField(
+                            label = "Playlist ID or Share Link",
+                            value = tier1Input,
+                            onValueChange = { tier1Input = it },
+                            placeholder = "Paste any Spotify playlist ID or URL",
+                            testTag = "input_single_playlist_id",
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "INITIAL ELO SEEDING STYLE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = studio.sky,
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilterChip(
+                                selected = singleSeedStyleInput != AppSettings.SEED_STYLE_PLAYLIST_ORDER,
+                                onClick = { singleSeedStyleInput = AppSettings.SEED_STYLE_NEUTRAL_1500 },
+                                label = { Text("Neutral 1500 Elo", style = MaterialTheme.typography.labelMedium) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = studio.skyContainer,
+                                    selectedLabelColor = studio.sky,
+                                ),
+                                modifier = Modifier.testTag("single_seed_neutral_chip"),
+                            )
+                            FilterChip(
+                                selected = singleSeedStyleInput == AppSettings.SEED_STYLE_PLAYLIST_ORDER,
+                                onClick = { singleSeedStyleInput = AppSettings.SEED_STYLE_PLAYLIST_ORDER },
+                                label = { Text("Playlist Order", style = MaterialTheme.typography.labelMedium) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = studio.skyContainer,
+                                    selectedLabelColor = studio.sky,
+                                ),
+                                modifier = Modifier.testTag("single_seed_order_chip"),
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Button(
+                            onClick = {
+                                viewModel.saveSinglePlaylistSettings(tier1Input, singleSeedStyleInput)
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = studio.sky,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("save_single_playlist_button"),
+                        ) {
+                            Text("Save Single-Playlist Settings", style = MaterialTheme.typography.labelLarge)
+                        }
+                    } else {
+                        Text(
+                            text = "Paste raw IDs, spotify:playlist: URIs, or share links — query parameters are stripped automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = studio.muted,
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        StudioIdTextField("Tier 1 Playlist ID (Required)", tier1Input, { tier1Input = it }, testTag = "input_tier1")
+                        Spacer(modifier = Modifier.height(8.dp))
+                        StudioIdTextField("Tier 2 Playlist ID (Required)", tier2Input, { tier2Input = it }, testTag = "input_tier2")
+                        if (tierCount >= 3) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            StudioIdTextField("Tier 3 Playlist ID (Required)", tier3Input, { tier3Input = it }, testTag = "input_tier3")
+                        }
+                        if (tierCount >= 4) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            StudioIdTextField(
+                                label = "Tier 4 Playlist ID (Optional — blank to skip)",
+                                value = tier4Input,
+                                onValueChange = { tier4Input = it },
+                                placeholder = "Optional",
+                                testTag = "input_tier4",
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        StudioIdTextField(
+                            label = "Cumulative 1–2 Playlist ID (Optional · Tier 1 ∪ Tier 2)",
+                            value = cum12Input,
+                            onValueChange = { cum12Input = it },
+                            placeholder = "Optional",
+                            testTag = "input_cum12",
+                        )
+                        if (tierCount >= 3) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            StudioIdTextField(
+                                label = "Cumulative 1–3 Playlist ID (Optional · Tiers 1–3)",
+                                value = cum13Input,
+                                onValueChange = { cum13Input = it },
+                                placeholder = "Optional",
+                                testTag = "input_cum13",
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Button(
+                                onClick = {
+                                    viewModel.savePlaylistConfig(
+                                        PlaylistConfig(
+                                            tier1Id = tier1Input,
+                                            tier2Id = tier2Input,
+                                            tier3Id = tier3Input,
+                                            tier4Id = tier4Input,
+                                            cumulative12Id = cum12Input,
+                                            cumulative13Id = cum13Input,
+                                        ),
+                                    )
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = studio.emerald,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("save_playlists_button"),
+                            ) {
+                                Text("Save Playlists", style = MaterialTheme.typography.labelLarge)
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.resetPlaylistDefaults() },
+                                border = BorderStroke(1.dp, studio.borderStrong),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("reset_playlists_button"),
+                            ) {
+                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Defaults", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Generalized Dynamic Elo Modifier Rules Card (only for 2–4 tier hierarchies)
+            if (!isSinglePlaylist) {
+                item(key = "modifier_rules_card") {
+                    ModifierRulesCard(
+                        rules = state.settings.modifierRules,
+                        onUpsertRule = { viewModel.upsertModifierRule(it) },
+                        onDeleteRule = { viewModel.deleteModifierRule(it) },
+                        onResetDefaults = { viewModel.resetModifierRulesToDefaults() },
+                    )
+                }
+            }
+
+            // 5. Ranking & Tier Sync Tuning Card (Zero Truncated Labels, Clear Units & Descriptions)
+            item(key = "phase3_tuning_card") {
+                StudioCard {
+                    Text(
+                        text = "Ranking & Tier Sync Tuning",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Tune how recent plays boost Effective Sort Score, how overplayed songs are protected from ear-fatigue losses, and when tier moves are suggested.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = "EFFECTIVE SORT SCORE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = studio.sky,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    LabeledNumberSetting(
+                        label = "Recent Play Boost Weight",
+                        value = p3RecentBoostInput,
+                        onValueChange = { p3RecentBoostInput = it },
+                        helper = "Adds weight × ln(1 + recent plays) to Effective Score, capping at 6 plays. Example: 15 adds up to +29 sort pts; 0 turns boost off. Pure Elo never changes.",
+                        testTag = "input_p3_w1",
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LabeledNumberSetting(
+                        label = "Listening Window (days)",
+                        value = p3WindowInput,
+                        onValueChange = { p3WindowInput = it },
+                        helper = "Number of past days of Spotify plays counted for Recent Play Boost and Ear-Fatigue Protection.",
+                        testTag = "input_p3_window",
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    HorizontalDivider(color = studio.border)
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Text(
+                        text = "EAR-FATIGUE PROTECTION",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = studio.amber,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    LabeledNumberSetting(
+                        label = "Overplay Loss Reduction (%)",
+                        value = p3LossShieldInput,
+                        onValueChange = { p3LossShieldInput = it },
+                        helper = "Percentage cut to Elo losses when a song is overplayed. Example: 50% reduces a −20 loss to −10 while wins still earn 100%.",
+                        testTag = "input_p3_loss_shield",
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LabeledNumberSetting(
+                        label = "Overplay Trigger (recent plays)",
+                        value = p3OverplayThresholdInput,
+                        onValueChange = { p3OverplayThresholdInput = it },
+                        helper = "Plays within the listening window before loss reduction activates and the song is skipped in Quick Compare while fresher songs are available.",
+                        testTag = "input_p3_overplay_threshold",
+                    )
+
+                    if (!isSinglePlaylist) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        HorizontalDivider(color = studio.border)
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Text(
+                            text = "TIER CUTOFFS & ANTI–FLIP-FLOP BUFFER",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = studio.emerald,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        LabeledNumberSetting(
+                            label = "Tier 1 Minimum Elo",
+                            value = p3T1Input,
+                            onValueChange = { p3T1Input = it },
+                            helper = "Baseline Elo cutoff separating Tier 1 from Tier 2.",
+                            testTag = "input_p3_t1",
+                        )
+                        if (tierCount >= 3) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            LabeledNumberSetting(
+                                label = "Tier 2 Minimum Elo",
+                                value = p3T2Input,
+                                onValueChange = { p3T2Input = it },
+                                helper = "Baseline Elo cutoff separating Tier 2 from Tier 3.",
+                                testTag = "input_p3_t2",
+                            )
+                        }
+                        if (tierCount >= 4) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            LabeledNumberSetting(
+                                label = "Tier 3 Minimum Elo",
+                                value = p3T3Input,
+                                onValueChange = { p3T3Input = it },
+                                helper = "Baseline Elo cutoff separating Tier 3 from Tier 4.",
+                                testTag = "input_p3_t3",
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LabeledNumberSetting(
+                            label = "Extra Margin Past Cutoff (±Elo)",
+                            value = p3BufferInput,
+                            onValueChange = { p3BufferInput = it },
+                            helper = "Extra Elo points past a tier cutoff required before suggesting a promotion or demotion (e.g., 1600 cutoff ± 30 promotes at 1630 and demotes at 1570).",
+                            testTag = "input_p3_hysteresis",
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LabeledNumberSetting(
+                            label = "Minimum Comparisons Before Moving",
+                            value = p3MinMatchesInput,
+                            onValueChange = { p3MinMatchesInput = it },
+                            helper = "Minimum head-to-head matchups required on a song before suggesting a tier move.",
+                            testTag = "input_p3_min_matches",
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                val fallback = state.settings.phase3Config
+                                viewModel.savePhase3Config(
+                                    Phase3TuningConfig(
+                                        momentumWeightW1 = p3RecentBoostInput.toDoubleOrNull() ?: fallback.momentumWeightW1,
+                                        overplayWeightW2 = 0.0,
+                                        rediscoveryBoostWeight = 0.0,
+                                        overplayLossShieldPct = p3LossShieldInput.toDoubleOrNull() ?: fallback.overplayLossShieldPct,
+                                        overplayThresholdPlays = p3OverplayThresholdInput.toIntOrNull() ?: fallback.overplayThresholdPlays,
+                                        recencyWindowDays = p3WindowInput.toIntOrNull() ?: fallback.recencyWindowDays,
+                                        tier1Boundary = p3T1Input.toDoubleOrNull() ?: fallback.tier1Boundary,
+                                        tier2Boundary = p3T2Input.toDoubleOrNull() ?: fallback.tier2Boundary,
+                                        tier3Boundary = p3T3Input.toDoubleOrNull() ?: fallback.tier3Boundary,
+                                        hysteresisBufferElo = p3BufferInput.toDoubleOrNull() ?: fallback.hysteresisBufferElo,
+                                        minMatchesForTierMove = p3MinMatchesInput.toIntOrNull() ?: fallback.minMatchesForTierMove,
+                                    ),
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = studio.emerald,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("save_phase3_tuning_button"),
+                        ) {
+                            Text("Save Tuning", style = MaterialTheme.typography.labelLarge)
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.resetPhase3Defaults() },
+                            border = BorderStroke(1.dp, studio.borderStrong),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("reset_phase3_tuning_button"),
+                        ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Defaults", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+
+            // 6. Discovery Queue (Suggestions Tab) Card
+            item(key = "listen_more_rules_card") {
+                StudioCard {
+                    Text(
+                        text = "Discovery Queue (Suggestions Tab)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Finds high-rated songs with the biggest Discovery Gap between your rating and recent listening, and syncs your picks into an existing Spotify playlist (does not create a new playlist).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    StudioIdTextField(
+                        label = "Target Discovery Playlist ID (separate from seeding)",
+                        value = lmTargetPlaylistInput,
+                        onValueChange = { lmTargetPlaylistInput = it },
+                        placeholder = "Paste existing Spotify playlist ID or share link",
+                        testTag = "input_lm_target_playlist_id",
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LabeledNumberSetting(
+                        label = "Max Discovery Suggestions",
+                        value = lmTargetSizeInput,
+                        onValueChange = { lmTargetSizeInput = it },
+                        helper = "Maximum number of top Discovery Gap songs shown in the Suggestions tab.",
+                        testTag = "input_lm_target_size",
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LabeledNumberSetting(
+                        label = "Minimum Song Rating (Elo)",
+                        value = lmMinEloInput,
+                        onValueChange = { lmMinEloInput = it },
+                        helper = "Only surface songs rated at or above this Elo.",
+                        testTag = "input_lm_min_elo",
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LabeledNumberSetting(
+                        label = "Lookback Window (days)",
+                        value = lmLookbackDaysInput,
+                        onValueChange = { lmLookbackDaysInput = it },
+                        helper = "Days of listening history checked when computing each song's Discovery Gap.",
+                        testTag = "input_lm_neglected_days",
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LabeledNumberSetting(
+                        label = "Remove After Recent Plays",
+                        value = lmRemovePlaysInput,
+                        onValueChange = { lmRemovePlaysInput = it },
+                        helper = "Suggest clearing a song from your Discovery playlist once you've played it this many times in the lookback window.",
+                        testTag = "input_lm_graduate_plays",
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                val fallback = state.settings.listenMoreConfig
+                                viewModel.saveListenMoreConfig(
+                                    ListenMoreConfig(
+                                        targetPlaylistId = lmTargetPlaylistInput,
+                                        targetQueueSize = lmTargetSizeInput.toIntOrNull() ?: fallback.targetQueueSize,
+                                        minEloThreshold = lmMinEloInput.toDoubleOrNull() ?: fallback.minEloThreshold,
+                                        neglectedDays = lmLookbackDaysInput.toIntOrNull() ?: fallback.neglectedDays,
+                                        graduateAfterPlays = lmRemovePlaysInput.toIntOrNull() ?: fallback.graduateAfterPlays,
+                                    ),
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = studio.violet,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("save_listen_more_config_button"),
+                        ) {
+                            Text("Save Discovery Rules", style = MaterialTheme.typography.labelLarge)
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.resetListenMoreDefaults() },
+                            border = BorderStroke(1.dp, studio.borderStrong),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("reset_listen_more_config_button"),
+                        ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Defaults", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+
+            // 7. Background Play Tracking Cadence
+            item(key = "background_sync_card") {
+                StudioCard {
+                    Text(
+                        text = "Background Play Sync Cadence",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Polls Spotify's last 50 played tracks automatically via battery-friendly WorkManager (15m catches up to ~200 plays/hr with zero special OS permissions).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val cadences = listOf(15 to "15m", 30 to "30m", 45 to "45m", 0 to "Off")
+                        for ((mins, label) in cadences) {
+                            FilterChip(
+                                selected = state.settings.backgroundSyncMinutes == mins,
+                                onClick = { viewModel.setBackgroundSyncMinutes(context, mins) },
+                                label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = studio.emeraldContainer,
+                                    selectedLabelColor = studio.emerald,
+                                ),
+                                modifier = Modifier.testTag("bg_sync_chip_$mins"),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 8. Elo Database & JSON Backup (SAF) Card
             item(key = "elo_backup_card") {
                 StudioCard {
                     Text(
@@ -607,11 +1141,7 @@ fun SettingsScreen(
                             .height(48.dp)
                             .testTag("settings_seed_reset_button"),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Bolt,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = when {
@@ -640,11 +1170,7 @@ fun SettingsScreen(
                                 .height(48.dp)
                                 .testTag("export_json_button"),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Upload,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
+                            Icon(Icons.Outlined.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Export JSON", style = MaterialTheme.typography.labelMedium)
                         }
@@ -657,11 +1183,7 @@ fun SettingsScreen(
                                 .height(48.dp)
                                 .testTag("import_json_button"),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Download,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
+                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Import JSON", style = MaterialTheme.typography.labelMedium)
                         }
@@ -669,7 +1191,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. Developer Cache Mode Card
+            // 9. Developer Cache Mode Card (non-configurable internal snapshot_id cache hidden)
             item(key = "dev_cache_card") {
                 StudioCard {
                     Row(
@@ -725,404 +1247,9 @@ fun SettingsScreen(
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             modifier = Modifier.testTag("clear_cache_button"),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.DeleteSweep,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
+                            Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Clear", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    HorizontalDivider(color = studio.border)
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Text(
-                        text = "Room snapshot_id Cache (Always Active)",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "Live runs check fields=name,snapshot_id (1 API call) and skip item pagination completely whenever a playlist hasn't changed.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "${state.snapshotSummary.snapshotCount} snapshots · ${state.snapshotSummary.totalTracks} tracks · Updated ${formatTimestamp(state.snapshotSummary.lastCachedAt)}",
-                            style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        OutlinedButton(
-                            onClick = { viewModel.clearSnapshotCache() },
-                            enabled = state.snapshotSummary.snapshotCount > 0,
-                            border = BorderStroke(1.dp, studio.borderStrong),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.testTag("clear_snapshots_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.DeleteSweep,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Clear", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
-            }
-
-            // 3B. Ranking, Ear-Fatigue & Tier Sync Tuning Card
-            item(key = "phase3_tuning_card") {
-                StudioCard {
-                    Text(
-                        text = "Ranking & Tier Sync Tuning",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "Adjust how recent plays lift your sort order, how overplayed songs are shielded from ear-fatigue losses, and when tier moves are suggested.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "EFFECTIVE SCORE BOOSTS",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = studio.sky,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        StudioNumberField(
-                            label = "Recent Play Boost",
-                            value = p3RecentBoostInput,
-                            onValueChange = { p3RecentBoostInput = it },
-                            testTag = "input_p3_w1",
-                            modifier = Modifier.weight(1f),
-                        )
-                        StudioNumberField(
-                            label = "Rediscovery Boost",
-                            value = p3RediscoveryInput,
-                            onValueChange = { p3RediscoveryInput = it },
-                            testTag = "input_p3_rediscovery",
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Recent Play Boost lifts songs you're enjoying (caps at 6 plays, never penalizes). Rediscovery gently lifts favorites with 0 plays in the window.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = studio.muted,
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    HorizontalDivider(color = studio.border)
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Text(
-                        text = "EAR-FATIGUE PROTECTION",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = studio.amber,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        StudioNumberField(
-                            label = "Loss Shield (%)",
-                            value = p3LossShieldInput,
-                            onValueChange = { p3LossShieldInput = it },
-                            testTag = "input_p3_loss_shield",
-                            modifier = Modifier.weight(1f),
-                        )
-                        StudioNumberField(
-                            label = "After (plays)",
-                            value = p3OverplayThresholdInput,
-                            onValueChange = { p3OverplayThresholdInput = it },
-                            testTag = "input_p3_overplay_threshold",
-                            modifier = Modifier.weight(1f),
-                        )
-                        StudioNumberField(
-                            label = "Window (days)",
-                            value = p3WindowInput,
-                            onValueChange = { p3WindowInput = it },
-                            testTag = "input_p3_window",
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Songs played more than this count in the window get dampened Elo losses (wins stay 100%) and rest in Quick Compare.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = studio.muted,
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    HorizontalDivider(color = studio.border)
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Text(
-                        text = "TIER CUTOFFS & ANTI–FLIP-FLOP BUFFER",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = studio.emerald,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        StudioNumberField(
-                            label = "Tier 1 Cutoff",
-                            value = p3T1Input,
-                            onValueChange = { p3T1Input = it },
-                            testTag = "input_p3_t1",
-                            modifier = Modifier.weight(1f),
-                        )
-                        StudioNumberField(
-                            label = "Tier 2 Cutoff",
-                            value = p3T2Input,
-                            onValueChange = { p3T2Input = it },
-                            testTag = "input_p3_t2",
-                            modifier = Modifier.weight(1f),
-                        )
-                        StudioNumberField(
-                            label = "Tier 3 Cutoff",
-                            value = p3T3Input,
-                            onValueChange = { p3T3Input = it },
-                            testTag = "input_p3_t3",
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        StudioNumberField(
-                            label = "Tier Change Buffer (±Elo)",
-                            value = p3BufferInput,
-                            onValueChange = { p3BufferInput = it },
-                            testTag = "input_p3_hysteresis",
-                            modifier = Modifier.weight(1.25f),
-                        )
-                        StudioNumberField(
-                            label = "Min Comparisons",
-                            value = p3MinMatchesInput,
-                            onValueChange = { p3MinMatchesInput = it },
-                            testTag = "input_p3_min_matches",
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Extra Elo past a tier cutoff required before suggesting a promotion or demotion.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = studio.muted,
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Button(
-                            onClick = {
-                                val fallback = state.settings.phase3Config
-                                viewModel.savePhase3Config(
-                                    Phase3TuningConfig(
-                                        momentumWeightW1 = p3RecentBoostInput.toDoubleOrNull() ?: fallback.momentumWeightW1,
-                                        overplayWeightW2 = 0.0,
-                                        rediscoveryBoostWeight = p3RediscoveryInput.toDoubleOrNull() ?: fallback.rediscoveryBoostWeight,
-                                        overplayLossShieldPct = p3LossShieldInput.toDoubleOrNull() ?: fallback.overplayLossShieldPct,
-                                        overplayThresholdPlays = p3OverplayThresholdInput.toIntOrNull() ?: fallback.overplayThresholdPlays,
-                                        recencyWindowDays = p3WindowInput.toIntOrNull() ?: fallback.recencyWindowDays,
-                                        tier1Boundary = p3T1Input.toDoubleOrNull() ?: fallback.tier1Boundary,
-                                        tier2Boundary = p3T2Input.toDoubleOrNull() ?: fallback.tier2Boundary,
-                                        tier3Boundary = p3T3Input.toDoubleOrNull() ?: fallback.tier3Boundary,
-                                        hysteresisBufferElo = p3BufferInput.toDoubleOrNull() ?: fallback.hysteresisBufferElo,
-                                        minMatchesForTierMove = p3MinMatchesInput.toIntOrNull() ?: fallback.minMatchesForTierMove,
-                                    ),
-                                )
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = studio.emerald,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("save_phase3_tuning_button"),
-                        ) {
-                            Text("Save Tuning", style = MaterialTheme.typography.labelLarge)
-                        }
-                        OutlinedButton(
-                            onClick = { viewModel.resetPhase3Defaults() },
-                            border = BorderStroke(1.dp, studio.borderStrong),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("reset_phase3_tuning_button"),
-                        ) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Defaults", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
-            }
-
-            // 4. Tier & Cumulative Playlist IDs Card
-            item(key = "playlist_ids_card") {
-                StudioCard {
-                    Text(
-                        text = "Tier & Cumulative Playlist IDs",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "Paste raw IDs, spotify:playlist: URIs, or full share links — query parameters are stripped automatically.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    StudioIdTextField("Tier 1 (Required)", tier1Input, { tier1Input = it }, testTag = "input_tier1")
-                    Spacer(modifier = Modifier.height(8.dp))
-                    StudioIdTextField("Tier 2 (Required)", tier2Input, { tier2Input = it }, testTag = "input_tier2")
-                    Spacer(modifier = Modifier.height(8.dp))
-                    StudioIdTextField("Tier 3 (Required)", tier3Input, { tier3Input = it }, testTag = "input_tier3")
-                    Spacer(modifier = Modifier.height(8.dp))
-                    StudioIdTextField("Tier 4 (Optional — leave blank to skip)", tier4Input, { tier4Input = it }, placeholder = "Optional", testTag = "input_tier4")
-                    Spacer(modifier = Modifier.height(8.dp))
-                    StudioIdTextField("Cumulative 1–2 (Tier 1 ∪ Tier 2)", cum12Input, { cum12Input = it }, testTag = "input_cum12")
-                    Spacer(modifier = Modifier.height(8.dp))
-                    StudioIdTextField("Cumulative 1–3 (Tier 1 ∪ Tier 2 ∪ Tier 3)", cum13Input, { cum13Input = it }, testTag = "input_cum13")
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Button(
-                            onClick = {
-                                viewModel.savePlaylistConfig(
-                                    PlaylistConfig(
-                                        tier1Id = tier1Input,
-                                        tier2Id = tier2Input,
-                                        tier3Id = tier3Input,
-                                        tier4Id = tier4Input,
-                                        cumulative12Id = cum12Input,
-                                        cumulative13Id = cum13Input,
-                                    ),
-                                )
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = studio.emerald,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("save_playlists_button"),
-                        ) {
-                            Text("Save Playlists", style = MaterialTheme.typography.labelLarge)
-                        }
-                        OutlinedButton(
-                            onClick = { viewModel.resetPlaylistDefaults() },
-                            border = BorderStroke(1.dp, studio.borderStrong),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("reset_playlists_button"),
-                        ) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Defaults", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
-            }
-
-            // 5. Modifier Playlist IDs Card
-            item(key = "modifier_ids_card") {
-                StudioCard {
-                    Text(
-                        text = "Elo Modifier Playlist IDs",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "All matching modifiers stack additively during Elo seeding while protecting Tier 1 from non-Tier-1 modifiers.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    StudioIdTextField("Promote? (+75 Elo)", modPromoteInput, { modPromoteInput = it }, testTag = "input_mod_promote")
-                    Spacer(modifier = Modifier.height(8.dp))
-                    StudioIdTextField("rank todo (+50 Elo · NOT in Tier 1)", modRankTodoInput, { modRankTodoInput = it }, testTag = "input_mod_rank_todo")
-                    Spacer(modifier = Modifier.height(8.dp))
-                    StudioIdTextField("Historic Favorites (+40 Elo · NOT in Tier 1)", modHistoricInput, { modHistoricInput = it }, testTag = "input_mod_historic")
-                    Spacer(modifier = Modifier.height(8.dp))
-                    StudioIdTextField("Songs to Listen to More (+40 Elo)", modListenMoreInput, { modListenMoreInput = it }, testTag = "input_mod_listen_more")
-                    Spacer(modifier = Modifier.height(8.dp))
-                    StudioIdTextField("Demote? (-75 Elo)", modDemoteInput, { modDemoteInput = it }, testTag = "input_mod_demote")
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Button(
-                            onClick = {
-                                viewModel.saveModifierConfig(
-                                    ModifierPlaylistConfig(
-                                        promoteId = modPromoteInput,
-                                        rankTodoId = modRankTodoInput,
-                                        historicFavoritesId = modHistoricInput,
-                                        listenMoreId = modListenMoreInput,
-                                        demoteId = modDemoteInput,
-                                    ),
-                                )
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = studio.emerald,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("save_modifiers_button"),
-                        ) {
-                            Text("Save Modifiers", style = MaterialTheme.typography.labelLarge)
-                        }
-                        OutlinedButton(
-                            onClick = { viewModel.resetModifierDefaults() },
-                            border = BorderStroke(1.dp, studio.borderStrong),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("reset_modifiers_button"),
-                        ) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Defaults", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
@@ -1177,33 +1304,43 @@ private fun StudioIdTextField(
 }
 
 @Composable
-private fun StudioNumberField(
+private fun LabeledNumberSetting(
     label: String,
     value: String,
     onValueChange: (String) -> Unit,
+    helper: String,
     testTag: String,
-    modifier: Modifier = Modifier,
 ) {
     val studio = LocalStudioColors.current
-    OutlinedTextField(
-        value = value,
-        onValueChange = { raw ->
-            onValueChange(raw.filter { it.isDigit() || it == '.' })
-        },
-        label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-        textStyle = MonoTabularStyle.copy(
-            fontSize = MaterialTheme.typography.bodySmall.fontSize,
-            color = MaterialTheme.colorScheme.onSurface,
-        ),
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        shape = MaterialTheme.shapes.small,
-        colors = OutlinedTextFieldDefaults.colors(
-            unfocusedBorderColor = studio.borderStrong,
-            focusedBorderColor = studio.emerald,
-            unfocusedContainerColor = MaterialTheme.colorScheme.background,
-            focusedContainerColor = MaterialTheme.colorScheme.background,
-        ),
-        modifier = modifier.testTag(testTag),
-    )
+    Column(modifier = Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = { raw ->
+                onValueChange(raw.filter { it.isDigit() || it == '.' })
+            },
+            label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+            textStyle = MonoTabularStyle.copy(
+                fontSize = MaterialTheme.typography.bodyMedium.fontSize,
+                color = MaterialTheme.colorScheme.onSurface,
+            ),
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            shape = MaterialTheme.shapes.small,
+            colors = OutlinedTextFieldDefaults.colors(
+                unfocusedBorderColor = studio.borderStrong,
+                focusedBorderColor = studio.emerald,
+                unfocusedContainerColor = MaterialTheme.colorScheme.background,
+                focusedContainerColor = MaterialTheme.colorScheme.background,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(testTag),
+        )
+        Spacer(modifier = Modifier.height(3.dp))
+        Text(
+            text = helper,
+            style = MaterialTheme.typography.bodySmall,
+            color = studio.muted,
+        )
+    }
 }

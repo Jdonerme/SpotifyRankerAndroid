@@ -98,18 +98,26 @@ data class VersionDuplicateGroup(
 
 @JsonClass(generateAdapter = true)
 data class AuditCompleteness(
+    val activeTierCount: Int = 4,
     val tier1: Boolean = false,
     val tier2: Boolean = false,
     val tier3: Boolean = false,
     val tier4Configured: Boolean = false,
     val tier4: Boolean = false,
+    val cumulative12Configured: Boolean = true,
     val cumulative12: Boolean = false,
+    val cumulative13Configured: Boolean = true,
     val cumulative13: Boolean = false,
     val likedSongs: Boolean = false,
 ) {
     val isFullAudit: Boolean
-        get() = tier1 && tier2 && tier3 && cumulative12 && cumulative13 && likedSongs &&
-            (!tier4Configured || tier4)
+        get() = tier1 &&
+            (activeTierCount < 2 || tier2) &&
+            (activeTierCount < 3 || tier3) &&
+            (activeTierCount < 4 || !tier4Configured || tier4) &&
+            (!cumulative12Configured || cumulative12) &&
+            (!cumulative13Configured || cumulative13) &&
+            likedSongs
 }
 
 @JsonClass(generateAdapter = true)

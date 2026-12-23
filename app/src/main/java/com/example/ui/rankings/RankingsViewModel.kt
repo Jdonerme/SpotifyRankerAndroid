@@ -10,6 +10,11 @@ import com.example.data.store.AppSettings
 import com.example.data.store.CacheSummary
 import com.example.domain.EffectiveScoreBreakdown
 import com.example.domain.EffectiveScoreEngine
+import com.example.domain.ListenMoreCandidate
+import com.example.domain.ListenMoreGraduation
+import com.example.domain.ListenMorePlan
+import com.example.domain.ListenMoreSyncProgress
+import com.example.domain.ListenMoreSyncResult
 import com.example.domain.SeedProgress
 import com.example.domain.SeedSummary
 import com.example.domain.Tier1ReorderExecutionResult
@@ -84,6 +89,23 @@ data class Tier1AutoSortUiState(
     val errorMessage: String? = null,
 )
 
+data class ListenMoreUiState(
+    val isPlanning: Boolean = false,
+    val plan: ListenMorePlan? = null,
+    val deselectedAddIds: Set<String> = emptySet(),
+    val deselectedRemoveIds: Set<String> = emptySet(),
+    val isSyncing: Boolean = false,
+    val progress: ListenMoreSyncProgress? = null,
+    val lastResult: ListenMoreSyncResult? = null,
+    val errorMessage: String? = null,
+) {
+    val selectedAdditions: List<ListenMoreCandidate>
+        get() = plan?.suggestedAdditions.orEmpty().filter { it.track.trackId !in deselectedAddIds }
+
+    val selectedRemovals: List<ListenMoreGraduation>
+        get() = plan?.suggestedRemovals.orEmpty().filter { it.trackId !in deselectedRemoveIds }
+}
+
 data class RankingsUiState(
     val authState: SpotifyAuthState = SpotifyAuthState(),
     val settings: AppSettings = AppSettings(),
@@ -101,6 +123,7 @@ data class RankingsUiState(
     val seedError: String? = null,
     val tierSync: TierSyncUiState = TierSyncUiState(),
     val tier1AutoSort: Tier1AutoSortUiState = Tier1AutoSortUiState(),
+    val listenMore: ListenMoreUiState = ListenMoreUiState(),
 )
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -121,6 +144,7 @@ class RankingsViewModel(
 
     private val tierSyncControlState = MutableStateFlow(TierSyncUiState())
     private val tier1AutoSortState = MutableStateFlow(Tier1AutoSortUiState())
+    private val listenMoreState = MutableStateFlow(ListenMoreUiState())
 
     private data class BaseData(
         val auth: SpotifyAuthState,
@@ -194,16 +218,31 @@ class RankingsViewModel(
         )
     }
 
+    private val subViewStatesFlow = combine(
+        tierSyncControlState,
+        tier1AutoSortState,
+        listenMoreState,
+    ) { syncCtrl, t1State, lmState ->
+        Triple(syncCtrl, t1State, lmState)
+    }
+
     val uiState: StateFlow<RankingsUiState> = combine(
         baseFlow,
         seedingFlow,
-        tierSyncControlState,
-        tier1AutoSortState,
-    ) { base, seed, syncCtrl, t1State ->
+        subViewStatesFlow,
+    ) { base, seed, subStates ->
+        val (syncCtrl, t1State, lmState) = subStates
         val tuning = base.settings.phase3Config
+        val isSinglePlaylist = base.settings.isSinglePlaylistMode
         val query = seed.query.trim().lowercase(Locale.US)
         val hasQuery = query.isNotEmpty()
-        val tierNum = seed.tier.tierNumber
+        val activeTierCount = base.settings.tierCount.coerceIn(1, 4)
+        val effectiveTierFilter = if (isSinglePlaylist || (seed.tier.tierNumber ?: 0) > activeTierCount) {
+            TierFilter.ALL
+        } else {
+            seed.tier
+        }
+        val tierNum = effectiveTierFilter.tierNumber
 
         var t1 = 0
         var t2 = 0
@@ -255,14 +294,21 @@ class RankingsViewModel(
             )
         }
 
-        val hasTier4 = base.settings.mockDevModeEnabled ||
-            base.settings.playlistConfig.sanitized().tier4Id.isNotBlank() ||
-            t4 > 0
-        val suggestions = TierSyncEngine.evaluateSuggestions(
-            tracks = base.tracks,
-            tuning = tuning,
-            hasTier4Playlist = hasTier4,
-        )
+        val suggestions = if (isSinglePlaylist) {
+            emptyList()
+        } else {
+            val hasTier4 = activeTierCount >= 4 && (
+                base.settings.mockDevModeEnabled ||
+                    base.settings.playlistConfig.sanitized().tier4Id.isNotBlank() ||
+                    t4 > 0
+                )
+            TierSyncEngine.evaluateSuggestions(
+                tracks = base.tracks,
+                tuning = tuning,
+                hasTier4Playlist = hasTier4,
+                maxTier = activeTierCount,
+            )
+        }
 
         val tierCounts = mapOf(1 to t1, 2 to t2, 3 to t3, 4 to t4)
 
@@ -273,7 +319,7 @@ class RankingsViewModel(
             allTrackCount = base.tracks.size,
             tierCounts = tierCounts,
             displayedTracks = filtered,
-            selectedTier = seed.tier,
+            selectedTier = effectiveTierFilter,
             sortMode = seed.sort,
             subView = seed.activeSubView,
             searchQuery = seed.query,
@@ -283,6 +329,7 @@ class RankingsViewModel(
             seedError = seed.error,
             tierSync = syncCtrl.copy(suggestions = suggestions),
             tier1AutoSort = t1State,
+            listenMore = lmState,
         )
     }.flowOn(Dispatchers.Default)
         .stateIn(
@@ -459,6 +506,7 @@ class RankingsViewModel(
                 } else {
                     null
                 }
+                val overrideId = if (settings.isSinglePlaylistMode) settings.effectiveSinglePlaylistId else null
                 val plan = withContext(Dispatchers.Default) {
                     container.tier1ReorderEngine.buildTier1Plan(
                         accessToken = token,
@@ -466,6 +514,7 @@ class RankingsViewModel(
                         tuning = settings.phase3Config,
                         useEffectiveScore = useEffectiveScore,
                         mockDevModeEnabled = settings.mockDevModeEnabled,
+                        overridePlaylistId = overrideId,
                     )
                 }
                 tier1AutoSortState.value = tier1AutoSortState.value.copy(
@@ -476,7 +525,7 @@ class RankingsViewModel(
                 tier1AutoSortState.value = tier1AutoSortState.value.copy(
                     isPlanning = false,
                     plan = null,
-                    errorMessage = err.message ?: "Failed to compute Tier 1 LIS plan.",
+                    errorMessage = err.message ?: "Failed to compute playlist sort plan.",
                 )
             }
         }
@@ -508,7 +557,7 @@ class RankingsViewModel(
                         tier1AutoSortState.value = tier1AutoSortState.value.copy(progress = progress)
                     },
                 )
-                // Re-plan right after completion so UI shows 0 remaining moves (all in order!)
+                val overrideId = if (settings.isSinglePlaylistMode) settings.effectiveSinglePlaylistId else null
                 val refreshedPlan = runCatching {
                     withContext(Dispatchers.Default) {
                         container.tier1ReorderEngine.buildTier1Plan(
@@ -517,6 +566,7 @@ class RankingsViewModel(
                             tuning = settings.phase3Config,
                             useEffectiveScore = current.useEffectiveScore,
                             mockDevModeEnabled = settings.mockDevModeEnabled,
+                            overridePlaylistId = overrideId,
                         )
                     }
                 }.getOrNull()
@@ -531,13 +581,142 @@ class RankingsViewModel(
                 tier1AutoSortState.value = tier1AutoSortState.value.copy(
                     isExecuting = false,
                     progress = null,
-                    errorMessage = err.message ?: "Tier 1 auto-sort failed.",
+                    errorMessage = err.message ?: "Playlist auto-sort failed.",
                 )
             }
         }
     }
 
-    // ---- Phase 1 Seeding ----
+    // ---- Phase 4 Listen More Smart Queue Controls ----
+
+    fun refreshListenMorePlan() {
+        if (listenMoreState.value.isSyncing) return
+        viewModelScope.launch {
+            listenMoreState.value = listenMoreState.value.copy(
+                isPlanning = true,
+                errorMessage = null,
+                lastResult = null,
+            )
+            try {
+                val settings = container.settingsStore.current()
+                val token = if (!settings.mockDevModeEnabled && container.authManager.authState.value.isConnected) {
+                    container.authManager.getValidAccessToken(settings.clientId)
+                } else {
+                    null
+                }
+                val plan = withContext(Dispatchers.Default) {
+                    container.listenMoreSyncEngine.buildPlan(
+                        accessToken = token,
+                        config = settings.listenMoreConfig,
+                        mockDevModeEnabled = settings.mockDevModeEnabled,
+                    )
+                }
+                listenMoreState.value = listenMoreState.value.copy(
+                    isPlanning = false,
+                    plan = plan,
+                    deselectedAddIds = emptySet(),
+                    deselectedRemoveIds = emptySet(),
+                )
+            } catch (err: Exception) {
+                listenMoreState.value = listenMoreState.value.copy(
+                    isPlanning = false,
+                    plan = null,
+                    errorMessage = err.message ?: "Failed to build Listen More smart queue.",
+                )
+            }
+        }
+    }
+
+    fun toggleListenMoreAdd(trackId: String) {
+        val curr = listenMoreState.value
+        val next = curr.deselectedAddIds.toMutableSet()
+        if (trackId in next) next.remove(trackId) else next.add(trackId)
+        listenMoreState.value = curr.copy(deselectedAddIds = next)
+    }
+
+    fun toggleListenMoreRemove(trackId: String) {
+        val curr = listenMoreState.value
+        val next = curr.deselectedRemoveIds.toMutableSet()
+        if (trackId in next) next.remove(trackId) else next.add(trackId)
+        listenMoreState.value = curr.copy(deselectedRemoveIds = next)
+    }
+
+    fun selectAllListenMore() {
+        listenMoreState.value = listenMoreState.value.copy(
+            deselectedAddIds = emptySet(),
+            deselectedRemoveIds = emptySet(),
+        )
+    }
+
+    fun clearAllListenMore() {
+        val plan = listenMoreState.value.plan ?: return
+        listenMoreState.value = listenMoreState.value.copy(
+            deselectedAddIds = plan.suggestedAdditions.map { it.track.trackId }.toSet(),
+            deselectedRemoveIds = plan.suggestedRemovals.map { it.trackId }.toSet(),
+        )
+    }
+
+    fun applyListenMoreSync() {
+        val curr = listenMoreState.value
+        val plan = curr.plan ?: return
+        if (curr.isSyncing || curr.isPlanning) return
+        val additions = curr.selectedAdditions
+        val removals = curr.selectedRemovals
+        if (additions.isEmpty() && removals.isEmpty()) return
+
+        viewModelScope.launch {
+            listenMoreState.value = curr.copy(
+                isSyncing = true,
+                progress = null,
+                lastResult = null,
+                errorMessage = null,
+            )
+            try {
+                val settings = container.settingsStore.current()
+                val token = if (!plan.usedMockData && container.authManager.authState.value.isConnected) {
+                    container.authManager.getValidAccessToken(settings.clientId)
+                } else {
+                    null
+                }
+                val result = container.listenMoreSyncEngine.applySync(
+                    playlistId = plan.playlistId,
+                    additions = additions,
+                    removals = removals,
+                    accessToken = token,
+                    mockDevModeEnabled = plan.usedMockData,
+                    onProgress = { progress ->
+                        listenMoreState.value = listenMoreState.value.copy(progress = progress)
+                    },
+                )
+                val refreshed = runCatching {
+                    withContext(Dispatchers.Default) {
+                        container.listenMoreSyncEngine.buildPlan(
+                            accessToken = token,
+                            config = settings.listenMoreConfig,
+                            mockDevModeEnabled = settings.mockDevModeEnabled,
+                        )
+                    }
+                }.getOrNull()
+
+                listenMoreState.value = listenMoreState.value.copy(
+                    isSyncing = false,
+                    progress = null,
+                    lastResult = result,
+                    plan = refreshed ?: plan,
+                    deselectedAddIds = emptySet(),
+                    deselectedRemoveIds = emptySet(),
+                )
+            } catch (err: Exception) {
+                listenMoreState.value = listenMoreState.value.copy(
+                    isSyncing = false,
+                    progress = null,
+                    errorMessage = err.message ?: "Failed to sync Songs to Listen to More.",
+                )
+            }
+        }
+    }
+
+    // ---- Phase 1 & 4 Seeding ----
 
     fun seedEloDatabase(wipeHistory: Boolean = false) {
         if (isSeeding.value) return
@@ -552,18 +731,31 @@ class RankingsViewModel(
                 } else {
                     null
                 }
-                val summary = container.eloSeedingEngine.seedDatabase(
-                    accessToken = token,
-                    playlistConfig = settings.playlistConfig,
-                    modifierConfig = settings.modifierConfig,
-                    cacheModeEnabled = settings.cacheModeEnabled,
-                    mockDevModeEnabled = settings.mockDevModeEnabled,
-                    freezeLocalDb = settings.freezeLocalDb,
-                    wipeHistory = wipeHistory,
-                    onProgress = { progress ->
-                        seedProgress.value = progress
-                    },
-                )
+                val summary = if (settings.isSinglePlaylistMode) {
+                    container.eloSeedingEngine.seedSinglePlaylist(
+                        accessToken = token,
+                        playlistId = settings.effectiveSinglePlaylistId,
+                        seedStyle = settings.singlePlaylistSeedStyle,
+                        cacheModeEnabled = settings.cacheModeEnabled,
+                        mockDevModeEnabled = settings.mockDevModeEnabled,
+                        freezeLocalDb = settings.freezeLocalDb,
+                        wipeHistory = wipeHistory,
+                        onProgress = { progress -> seedProgress.value = progress },
+                    )
+                } else {
+                    container.eloSeedingEngine.seedDatabase(
+                        accessToken = token,
+                        playlistConfig = settings.playlistConfig,
+                        modifierConfig = settings.modifierConfig,
+                        tierCount = settings.tierCount,
+                        modifierRules = settings.modifierRules,
+                        cacheModeEnabled = settings.cacheModeEnabled,
+                        mockDevModeEnabled = settings.mockDevModeEnabled,
+                        freezeLocalDb = settings.freezeLocalDb,
+                        wipeHistory = wipeHistory,
+                        onProgress = { progress -> seedProgress.value = progress },
+                    )
+                }
                 lastSeedSummary.value = summary
             } catch (err: Exception) {
                 seedError.value = err.message ?: "Elo seeding failed."

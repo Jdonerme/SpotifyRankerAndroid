@@ -247,33 +247,34 @@ fun SessionsScreen(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(12.dp))
+                        if (!state.settings.isSinglePlaylistMode) {
+                            Spacer(modifier = Modifier.height(12.dp))
 
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            val tierOptions = listOf(
-                                null to "All · ${state.seededTrackCount}",
-                                1 to "Tier 1 · ${state.tierCounts[1] ?: 0}",
-                                2 to "Tier 2 · ${state.tierCounts[2] ?: 0}",
-                                3 to "Tier 3 · ${state.tierCounts[3] ?: 0}",
-                                4 to "Tier 4 · ${state.tierCounts[4] ?: 0}",
-                            )
-                            for ((tierNum, label) in tierOptions) {
-                                if (tierNum != null && (state.tierCounts[tierNum] ?: 0) < 2) continue
-                                FilterChip(
-                                    selected = state.selectedQuickCompareTier == tierNum,
-                                    onClick = { viewModel.selectQuickCompareTier(tierNum) },
-                                    label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = studio.emeraldContainer,
-                                        selectedLabelColor = studio.emerald,
-                                    ),
-                                    modifier = Modifier.testTag("quick_compare_tier_${tierNum ?: "all"}"),
-                                )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                val tierOptions = buildList {
+                                    add(null to "All · ${state.seededTrackCount}")
+                                    for (tier in 1..state.settings.tierCount.coerceIn(1, 4)) {
+                                        add(tier to "Tier $tier · ${state.tierCounts[tier] ?: 0}")
+                                    }
+                                }
+                                for ((tierNum, label) in tierOptions) {
+                                    if (tierNum != null && (state.tierCounts[tierNum] ?: 0) < 2) continue
+                                    FilterChip(
+                                        selected = state.selectedQuickCompareTier == tierNum,
+                                        onClick = { viewModel.selectQuickCompareTier(tierNum) },
+                                        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = studio.emeraldContainer,
+                                            selectedLabelColor = studio.emerald,
+                                        ),
+                                        modifier = Modifier.testTag("quick_compare_tier_${tierNum ?: "all"}"),
+                                    )
+                                }
                             }
                         }
 
@@ -319,8 +320,10 @@ fun SessionsScreen(
                                 Text(
                                     text = if (isMockMode) {
                                         "Offline Mock Mode · Generates 2 sample listening sessions (0 API calls)"
+                                    } else if (state.settings.backgroundSyncMinutes <= 0) {
+                                        "Auto-sync off · Last sync ${formatTimestamp(state.settings.lastHistorySyncMs)}"
                                     } else {
-                                        "Auto-syncs every 45m · Last sync ${formatTimestamp(state.settings.lastHistorySyncMs)}"
+                                        "Auto-syncs every ${state.settings.backgroundSyncMinutes}m · Last sync ${formatTimestamp(state.settings.lastHistorySyncMs)}"
                                     },
                                     style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                                     color = if (isMockMode) studio.amber else MaterialTheme.colorScheme.onSurfaceVariant,

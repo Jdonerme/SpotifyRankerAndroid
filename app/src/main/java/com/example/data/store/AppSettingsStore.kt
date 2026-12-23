@@ -10,6 +10,8 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -20,26 +22,59 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
 
 data class AppSettings(
     val clientId: String = "",
+    val tierCount: Int = DEFAULT_TIER_COUNT,
     val appMode: String = APP_MODE_HIERARCHY,
+    val singlePlaylistId: String = "",
+    val singlePlaylistSeedStyle: String = SEED_STYLE_NEUTRAL_1500,
+    val backgroundSyncMinutes: Int = DEFAULT_BACKGROUND_SYNC_MINUTES,
     val playlistConfig: PlaylistConfig = PlaylistConfig(),
     val modifierConfig: ModifierPlaylistConfig = ModifierPlaylistConfig(),
+    val modifierRules: List<EloModifierRule> = EloModifierRule.defaultRules(),
     val phase3Config: Phase3TuningConfig = Phase3TuningConfig(),
+    val listenMoreConfig: ListenMoreConfig = ListenMoreConfig(),
     val cacheModeEnabled: Boolean = false,
     val mockDevModeEnabled: Boolean = false,
     val freezeLocalDb: Boolean = false,
     val recentlyPlayedAfterCursorMs: Long? = null,
     val lastHistorySyncMs: Long? = null,
 ) {
+    /** Selecting 1 playlist tier automatically operates in Single-Playlist Mode. */
+    val isSinglePlaylistMode: Boolean
+        get() = tierCount <= 1
+
+    /** When in 1-tier (Single-Playlist) mode, uses Tier 1's playlist ID (falling back to legacy singlePlaylistId). */
+    val effectiveSinglePlaylistId: String
+        get() = playlistConfig.sanitized().tier1Id.ifBlank { sanitizePlaylistId(singlePlaylistId) }
+
     companion object {
+        const val DEFAULT_TIER_COUNT = 4
+
         const val APP_MODE_HIERARCHY = "HIERARCHY"
         const val APP_MODE_SINGLE_PLAYLIST = "SINGLE_PLAYLIST"
+
+        const val SEED_STYLE_NEUTRAL_1500 = "NEUTRAL_1500"
+        const val SEED_STYLE_PLAYLIST_ORDER = "PLAYLIST_ORDER"
+
+        const val DEFAULT_BACKGROUND_SYNC_MINUTES = 30
     }
 }
 
-class AppSettingsStore(private val context: Context) {
+class AppSettingsStore(
+    private val context: Context,
+    moshi: Moshi = Moshi.Builder().build(),
+) {
+    private val modifierListAdapter = moshi.adapter<List<EloModifierRule>>(
+        Types.newParameterizedType(List::class.java, EloModifierRule::class.java),
+    )
+
     private object Keys {
         val CLIENT_ID = stringPreferencesKey("spotify_client_id")
+        val TIER_COUNT = intPreferencesKey("active_tier_count")
         val APP_MODE = stringPreferencesKey("app_mode")
+        val SINGLE_PLAYLIST_ID = stringPreferencesKey("single_playlist_id")
+        val SINGLE_PLAYLIST_SEED_STYLE = stringPreferencesKey("single_playlist_seed_style")
+        val BACKGROUND_SYNC_MINUTES = intPreferencesKey("background_sync_minutes")
+
         val TIER_1_ID = stringPreferencesKey("playlist_tier_1")
         val TIER_2_ID = stringPreferencesKey("playlist_tier_2")
         val TIER_3_ID = stringPreferencesKey("playlist_tier_3")
@@ -52,6 +87,7 @@ class AppSettingsStore(private val context: Context) {
         val MOD_HISTORIC_ID = stringPreferencesKey("mod_historic_favorites")
         val MOD_LISTEN_MORE_ID = stringPreferencesKey("mod_listen_more")
         val MOD_DEMOTE_ID = stringPreferencesKey("mod_demote")
+        val MODIFIER_RULES_JSON = stringPreferencesKey("elo_modifier_rules_json")
 
         val CACHE_MODE_ENABLED = booleanPreferencesKey("developer_cache_mode")
         val MOCK_DEV_MODE_ENABLED = booleanPreferencesKey("offline_mock_dev_mode")
@@ -68,14 +104,54 @@ class AppSettingsStore(private val context: Context) {
         val P3_T3_BOUNDARY = doublePreferencesKey("phase3_t3_boundary")
         val P3_HYSTERESIS = doublePreferencesKey("phase3_hysteresis")
         val P3_MIN_MATCHES = intPreferencesKey("phase3_min_matches")
+
+        val LM_TARGET_PLAYLIST_ID = stringPreferencesKey("listen_more_target_playlist_id")
+        val LM_TARGET_SIZE = intPreferencesKey("listen_more_target_size")
+        val LM_MIN_ELO = doublePreferencesKey("listen_more_min_elo")
+        val LM_NEGLECTED_DAYS = intPreferencesKey("listen_more_neglected_days")
+        val LM_GRADUATE_PLAYS = intPreferencesKey("listen_more_graduate_plays")
+
         val RECENTLY_PLAYED_AFTER_CURSOR = longPreferencesKey("recently_played_after_cursor")
         val LAST_HISTORY_SYNC_MS = longPreferencesKey("last_history_sync_ms")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
+        val storedAppMode = prefs[Keys.APP_MODE] ?: AppSettings.APP_MODE_HIERARCHY
+        val resolvedTierCount = (
+            prefs[Keys.TIER_COUNT]
+                ?: if (storedAppMode == AppSettings.APP_MODE_SINGLE_PLAYLIST) 1 else AppSettings.DEFAULT_TIER_COUNT
+            ).coerceIn(1, 4)
+
+        val legacyModifiers = ModifierPlaylistConfig(
+            promoteId = prefs[Keys.MOD_PROMOTE_ID] ?: ModifierPlaylistConfig.DEFAULT_PROMOTE_ID,
+            rankTodoId = prefs[Keys.MOD_RANK_TODO_ID] ?: ModifierPlaylistConfig.DEFAULT_RANK_TODO_ID,
+            historicFavoritesId = prefs[Keys.MOD_HISTORIC_ID]
+                ?: ModifierPlaylistConfig.DEFAULT_HISTORIC_FAVORITES_ID,
+            listenMoreId = prefs[Keys.MOD_LISTEN_MORE_ID]
+                ?: ModifierPlaylistConfig.DEFAULT_LISTEN_MORE_ID,
+            demoteId = prefs[Keys.MOD_DEMOTE_ID] ?: ModifierPlaylistConfig.DEFAULT_DEMOTE_ID,
+        )
+
+        val resolvedRules = prefs[Keys.MODIFIER_RULES_JSON]?.let { rawJson ->
+            runCatching { modifierListAdapter.fromJson(rawJson) }.getOrNull()
+        } ?: EloModifierRule.defaultRules(legacyModifiers)
+
+        val resolvedListenMorePlaylistId = prefs[Keys.LM_TARGET_PLAYLIST_ID]
+            ?: legacyModifiers.listenMoreId
+
         AppSettings(
             clientId = sanitizeClientId(prefs[Keys.CLIENT_ID].orEmpty()),
-            appMode = prefs[Keys.APP_MODE] ?: AppSettings.APP_MODE_HIERARCHY,
+            tierCount = resolvedTierCount,
+            appMode = if (resolvedTierCount == 1) {
+                AppSettings.APP_MODE_SINGLE_PLAYLIST
+            } else {
+                AppSettings.APP_MODE_HIERARCHY
+            },
+            singlePlaylistId = prefs[Keys.SINGLE_PLAYLIST_ID].orEmpty(),
+            singlePlaylistSeedStyle = prefs[Keys.SINGLE_PLAYLIST_SEED_STYLE]
+                ?: AppSettings.SEED_STYLE_NEUTRAL_1500,
+            backgroundSyncMinutes = prefs[Keys.BACKGROUND_SYNC_MINUTES]
+                ?: AppSettings.DEFAULT_BACKGROUND_SYNC_MINUTES,
             playlistConfig = PlaylistConfig(
                 tier1Id = prefs[Keys.TIER_1_ID] ?: PlaylistConfig.DEFAULT_TIER_1_ID,
                 tier2Id = prefs[Keys.TIER_2_ID] ?: PlaylistConfig.DEFAULT_TIER_2_ID,
@@ -84,19 +160,12 @@ class AppSettingsStore(private val context: Context) {
                 cumulative12Id = prefs[Keys.CUM_12_ID] ?: PlaylistConfig.DEFAULT_CUMULATIVE_12_ID,
                 cumulative13Id = prefs[Keys.CUM_13_ID] ?: PlaylistConfig.DEFAULT_CUMULATIVE_13_ID,
             ),
-            modifierConfig = ModifierPlaylistConfig(
-                promoteId = prefs[Keys.MOD_PROMOTE_ID] ?: ModifierPlaylistConfig.DEFAULT_PROMOTE_ID,
-                rankTodoId = prefs[Keys.MOD_RANK_TODO_ID] ?: ModifierPlaylistConfig.DEFAULT_RANK_TODO_ID,
-                historicFavoritesId = prefs[Keys.MOD_HISTORIC_ID]
-                    ?: ModifierPlaylistConfig.DEFAULT_HISTORIC_FAVORITES_ID,
-                listenMoreId = prefs[Keys.MOD_LISTEN_MORE_ID]
-                    ?: ModifierPlaylistConfig.DEFAULT_LISTEN_MORE_ID,
-                demoteId = prefs[Keys.MOD_DEMOTE_ID] ?: ModifierPlaylistConfig.DEFAULT_DEMOTE_ID,
-            ),
+            modifierConfig = legacyModifiers,
+            modifierRules = resolvedRules,
             phase3Config = Phase3TuningConfig(
                 momentumWeightW1 = prefs[Keys.P3_W1] ?: 15.0,
                 overplayWeightW2 = prefs[Keys.P3_W2] ?: 0.0,
-                rediscoveryBoostWeight = prefs[Keys.P3_REDISCOVERY_BOOST] ?: 10.0,
+                rediscoveryBoostWeight = prefs[Keys.P3_REDISCOVERY_BOOST] ?: 0.0,
                 overplayLossShieldPct = prefs[Keys.P3_LOSS_SHIELD_PCT] ?: 50.0,
                 overplayThresholdPlays = prefs[Keys.P3_OVERPLAY_THRESHOLD] ?: 5,
                 recencyWindowDays = prefs[Keys.P3_RECENCY_DAYS] ?: 30,
@@ -105,6 +174,13 @@ class AppSettingsStore(private val context: Context) {
                 tier3Boundary = prefs[Keys.P3_T3_BOUNDARY] ?: 1200.0,
                 hysteresisBufferElo = prefs[Keys.P3_HYSTERESIS] ?: 30.0,
                 minMatchesForTierMove = prefs[Keys.P3_MIN_MATCHES] ?: 5,
+            ),
+            listenMoreConfig = ListenMoreConfig(
+                targetPlaylistId = resolvedListenMorePlaylistId,
+                targetQueueSize = prefs[Keys.LM_TARGET_SIZE] ?: 25,
+                minEloThreshold = prefs[Keys.LM_MIN_ELO] ?: 1400.0,
+                neglectedDays = prefs[Keys.LM_NEGLECTED_DAYS] ?: 30,
+                graduateAfterPlays = prefs[Keys.LM_GRADUATE_PLAYS] ?: 5,
             ),
             cacheModeEnabled = prefs[Keys.CACHE_MODE_ENABLED] ?: false,
             mockDevModeEnabled = prefs[Keys.MOCK_DEV_MODE_ENABLED] ?: false,
@@ -120,8 +196,58 @@ class AppSettingsStore(private val context: Context) {
         context.settingsDataStore.edit { it[Keys.CLIENT_ID] = sanitizeClientId(clientId) }
     }
 
+    suspend fun updateTierCount(count: Int) {
+        val clamped = count.coerceIn(1, 4)
+        context.settingsDataStore.edit {
+            it[Keys.TIER_COUNT] = clamped
+            it[Keys.APP_MODE] = if (clamped == 1) {
+                AppSettings.APP_MODE_SINGLE_PLAYLIST
+            } else {
+                AppSettings.APP_MODE_HIERARCHY
+            }
+        }
+    }
+
     suspend fun updateAppMode(appMode: String) {
-        context.settingsDataStore.edit { it[Keys.APP_MODE] = appMode }
+        val nextCount = if (appMode == AppSettings.APP_MODE_SINGLE_PLAYLIST) 1 else AppSettings.DEFAULT_TIER_COUNT
+        updateTierCount(nextCount)
+    }
+
+    suspend fun updateSinglePlaylistConfig(playlistId: String, seedStyle: String) {
+        val cleanId = sanitizePlaylistId(playlistId)
+        val cleanStyle = if (seedStyle == AppSettings.SEED_STYLE_PLAYLIST_ORDER) {
+            AppSettings.SEED_STYLE_PLAYLIST_ORDER
+        } else {
+            AppSettings.SEED_STYLE_NEUTRAL_1500
+        }
+        context.settingsDataStore.edit {
+            it[Keys.SINGLE_PLAYLIST_ID] = cleanId
+            if (cleanId.isNotBlank()) {
+                it[Keys.TIER_1_ID] = cleanId
+            }
+            it[Keys.SINGLE_PLAYLIST_SEED_STYLE] = cleanStyle
+        }
+    }
+
+    suspend fun updateSinglePlaylistSeedStyle(seedStyle: String) {
+        val cleanStyle = if (seedStyle == AppSettings.SEED_STYLE_PLAYLIST_ORDER) {
+            AppSettings.SEED_STYLE_PLAYLIST_ORDER
+        } else {
+            AppSettings.SEED_STYLE_NEUTRAL_1500
+        }
+        context.settingsDataStore.edit {
+            it[Keys.SINGLE_PLAYLIST_SEED_STYLE] = cleanStyle
+        }
+    }
+
+    suspend fun updateBackgroundSyncMinutes(minutes: Int) {
+        val allowed = when {
+            minutes <= 0 -> 0
+            minutes <= 15 -> 15
+            minutes <= 30 -> 30
+            else -> 45
+        }
+        context.settingsDataStore.edit { it[Keys.BACKGROUND_SYNC_MINUTES] = allowed }
     }
 
     suspend fun updatePlaylistConfig(config: PlaylistConfig) {
@@ -147,6 +273,14 @@ class AppSettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun updateModifierRules(rules: List<EloModifierRule>) {
+        val cleanRules = rules.map { it.sanitized() }
+        val json = modifierListAdapter.toJson(cleanRules)
+        context.settingsDataStore.edit {
+            it[Keys.MODIFIER_RULES_JSON] = json
+        }
+    }
+
     suspend fun updatePhase3Config(config: Phase3TuningConfig) {
         context.settingsDataStore.edit {
             it[Keys.P3_W1] = config.momentumWeightW1
@@ -160,6 +294,17 @@ class AppSettingsStore(private val context: Context) {
             it[Keys.P3_T3_BOUNDARY] = config.tier3Boundary
             it[Keys.P3_HYSTERESIS] = config.hysteresisBufferElo
             it[Keys.P3_MIN_MATCHES] = config.minMatchesForTierMove
+        }
+    }
+
+    suspend fun updateListenMoreConfig(config: ListenMoreConfig) {
+        val clean = config.sanitized()
+        context.settingsDataStore.edit {
+            it[Keys.LM_TARGET_PLAYLIST_ID] = clean.targetPlaylistId
+            it[Keys.LM_TARGET_SIZE] = clean.targetQueueSize
+            it[Keys.LM_MIN_ELO] = clean.minEloThreshold
+            it[Keys.LM_NEGLECTED_DAYS] = clean.neglectedDays
+            it[Keys.LM_GRADUATE_PLAYS] = clean.graduateAfterPlays
         }
     }
 

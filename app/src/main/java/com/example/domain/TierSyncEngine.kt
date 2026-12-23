@@ -275,7 +275,13 @@ class TierSyncEngine(
             tracks: List<TrackEloEntity>,
             tuning: Phase3TuningConfig,
             hasTier4Playlist: Boolean,
+            maxTier: Int = if (hasTier4Playlist) 4 else 3,
         ): List<TierSyncSuggestion> {
+            val effectiveMaxTier = maxTier.coerceIn(1, 4)
+            if (effectiveMaxTier <= 1) return emptyList()
+            val allowTier4 = effectiveMaxTier >= 4 && hasTier4Playlist
+            val allowTier3 = effectiveMaxTier >= 3
+
             val buffer = tuning.hysteresisBufferElo.coerceAtLeast(0.0)
             val minMatches = tuning.minMatchesForTierMove.coerceAtLeast(1)
             val t1Cutoff = tuning.tier1Boundary
@@ -325,7 +331,7 @@ class TierSyncEngine(
                             targetTier = 2
                             crossedBoundary = t2Cutoff
                             marginPast = elo - t2Cutoff
-                        } else if (elo >= t3Cutoff + buffer) {
+                        } else if (allowTier3 && elo >= t3Cutoff + buffer) {
                             targetTier = 3
                             crossedBoundary = t3Cutoff
                             marginPast = elo - t3Cutoff
@@ -337,11 +343,11 @@ class TierSyncEngine(
                 if (targetTier == fromTier) {
                     when (fromTier) {
                         1 -> {
-                            if (hasTier4Playlist && elo <= t3Cutoff - buffer) {
+                            if (allowTier4 && elo <= t3Cutoff - buffer) {
                                 targetTier = 4
                                 crossedBoundary = t3Cutoff
                                 marginPast = t3Cutoff - elo
-                            } else if (elo <= t2Cutoff - buffer) {
+                            } else if (allowTier3 && elo <= t2Cutoff - buffer) {
                                 targetTier = 3
                                 crossedBoundary = t2Cutoff
                                 marginPast = t2Cutoff - elo
@@ -352,18 +358,18 @@ class TierSyncEngine(
                             }
                         }
                         2 -> {
-                            if (hasTier4Playlist && elo <= t3Cutoff - buffer) {
+                            if (allowTier4 && elo <= t3Cutoff - buffer) {
                                 targetTier = 4
                                 crossedBoundary = t3Cutoff
                                 marginPast = t3Cutoff - elo
-                            } else if (elo <= t2Cutoff - buffer) {
+                            } else if (allowTier3 && elo <= t2Cutoff - buffer) {
                                 targetTier = 3
                                 crossedBoundary = t2Cutoff
                                 marginPast = t2Cutoff - elo
                             }
                         }
                         3 -> {
-                            if (hasTier4Playlist && elo <= t3Cutoff - buffer) {
+                            if (allowTier4 && elo <= t3Cutoff - buffer) {
                                 targetTier = 4
                                 crossedBoundary = t3Cutoff
                                 marginPast = t3Cutoff - elo

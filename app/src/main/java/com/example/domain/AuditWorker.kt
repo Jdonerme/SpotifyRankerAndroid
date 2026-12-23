@@ -33,6 +33,7 @@ class AuditWorker(
         val outcome = container.playlistAuditor.runAudit(
             accessToken = accessToken,
             config = settings.playlistConfig,
+            tierCount = settings.tierCount,
             cacheModeEnabled = settings.cacheModeEnabled,
             mockDevModeEnabled = settings.mockDevModeEnabled,
             onProgress = { progress ->

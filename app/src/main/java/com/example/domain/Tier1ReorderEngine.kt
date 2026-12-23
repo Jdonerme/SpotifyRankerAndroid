@@ -82,11 +82,17 @@ class Tier1ReorderEngine(
         tuning: Phase3TuningConfig,
         useEffectiveScore: Boolean,
         mockDevModeEnabled: Boolean,
+        overridePlaylistId: String? = null,
     ): Tier1ReorderPlan {
         val clean = playlistConfig.sanitized()
-        val tier1Id = clean.tier1Id
-        if (!mockDevModeEnabled && tier1Id.isBlank()) {
-            throw IllegalStateException("Tier 1 playlist ID is not configured in Settings.")
+        val targetPlaylistId = overridePlaylistId?.takeIf { it.isNotBlank() } ?: clean.tier1Id
+        if (!mockDevModeEnabled && targetPlaylistId.isBlank()) {
+            val missingLabel = if (overridePlaylistId != null) {
+                "Single Playlist ID is not configured in Settings."
+            } else {
+                "Tier 1 playlist ID is not configured in Settings."
+            }
+            throw IllegalStateException(missingLabel)
         }
 
         val currentTracks: List<NormalizedTrack>
@@ -97,15 +103,15 @@ class Tier1ReorderEngine(
             initialSnapshotId = mockDataProvider.getMockTier1SnapshotId()
         } else {
             val token = accessToken?.takeIf { it.isNotBlank() }
-                ?: throw SpotifyApiException("Connect Spotify in Settings before auto-sorting Tier 1.")
-            val meta = apiClient.fetchPlaylistMeta(token, tier1Id)
+                ?: throw SpotifyApiException("Connect Spotify in Settings before auto-sorting your playlist.")
+            val meta = apiClient.fetchPlaylistMeta(token, targetPlaylistId)
             initialSnapshotId = meta.snapshotId
-            val cached = snapshotCache.getIfSnapshotMatches(tier1Id, meta.snapshotId)
+            val cached = snapshotCache.getIfSnapshotMatches(targetPlaylistId, meta.snapshotId)
             currentTracks = if (cached != null) {
                 cached.tracks
             } else {
-                val fetched = apiClient.fetchAllPlaylistTracks(token, tier1Id)
-                snapshotCache.save(tier1Id, meta.snapshotId, meta.name, fetched.tracks)
+                val fetched = apiClient.fetchAllPlaylistTracks(token, targetPlaylistId)
+                snapshotCache.save(targetPlaylistId, meta.snapshotId, meta.name, fetched.tracks)
                 fetched.tracks
             }
         }
@@ -140,7 +146,7 @@ class Tier1ReorderEngine(
         val (lisKept, moves) = planMinimalMoves(currentItems, targetOrder)
 
         return Tier1ReorderPlan(
-            playlistId = tier1Id,
+            playlistId = targetPlaylistId,
             initialSnapshotId = initialSnapshotId,
             totalTracks = currentItems.size,
             lisKeptCount = lisKept,
@@ -211,7 +217,7 @@ class Tier1ReorderEngine(
                 break
             } catch (err: SpotifyApiException) {
                 pausedReason = if (err.status == 409) {
-                    "Paused safely (409 Conflict): Tier 1 playlist was modified externally. Refresh and re-run to finish remaining moves."
+                    "Paused safely (409 Conflict): Playlist was modified externally. Refresh and re-run to finish remaining moves."
                 } else {
                     err.message ?: "Paused safely on Spotify API error (${err.status})."
                 }

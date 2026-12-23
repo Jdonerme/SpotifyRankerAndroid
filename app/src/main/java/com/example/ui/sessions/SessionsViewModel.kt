@@ -239,7 +239,11 @@ class SessionsViewModel(
         )
 
     init {
-        HistorySyncWorker.schedulePeriodic(appContext)
+        viewModelScope.launch {
+            val mins = runCatching { container.settingsStore.current().backgroundSyncMinutes }
+                .getOrDefault(AppSettings.DEFAULT_BACKGROUND_SYNC_MINUTES)
+            HistorySyncWorker.schedulePeriodic(appContext, mins)
+        }
     }
 
     fun selectQuickCompareTier(tier: Int?) {

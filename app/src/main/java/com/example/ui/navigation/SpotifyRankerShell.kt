@@ -14,10 +14,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.Leaderboard
@@ -42,7 +44,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -56,6 +60,7 @@ import com.example.ui.audit.AuditScreen
 import com.example.ui.audit.AuditViewModel
 import com.example.ui.rankings.RankingsScreen
 import com.example.ui.rankings.RankingsViewModel
+import com.example.ui.rankings.SuggestionsScreen
 import com.example.ui.sessions.SessionsScreen
 import com.example.ui.sessions.SessionsViewModel
 import com.example.ui.settings.SettingsScreen
@@ -73,6 +78,7 @@ enum class AppTab(
     AUDIT("audit", "Audit", Icons.Filled.FactCheck, Icons.Outlined.FactCheck, "nav_tab_audit"),
     SESSIONS("sessions", "Rank", Icons.Filled.CompareArrows, Icons.Outlined.CompareArrows, "nav_tab_sessions"),
     RANKINGS("rankings", "Leaderboard", Icons.Filled.Leaderboard, Icons.Outlined.Leaderboard, "nav_tab_rankings"),
+    SUGGESTIONS("suggestions", "Suggestions", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_tab_suggestions"),
     SETTINGS("settings", "Settings", Icons.Filled.Settings, Icons.Outlined.Settings, "nav_tab_settings"),
 }
 
@@ -144,7 +150,15 @@ fun SpotifyRankerShell(
                                         contentDescription = tab.label,
                                     )
                                 },
-                                label = { Text(tab.label, style = MaterialTheme.typography.labelMedium) },
+                                label = {
+                                    Text(
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = studio.emerald,
                                     selectedTextColor = studio.emerald,
@@ -180,7 +194,15 @@ fun SpotifyRankerShell(
                                         contentDescription = tab.label,
                                     )
                                 },
-                                label = { Text(tab.label, style = MaterialTheme.typography.labelMedium) },
+                                label = {
+                                    Text(
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
                                 colors = NavigationRailItemDefaults.colors(
                                     selectedIconColor = studio.emerald,
                                     selectedTextColor = studio.emerald,
@@ -264,6 +286,13 @@ fun SpotifyRankerShell(
                                 RankingsScreen(
                                     viewModel = rankingsViewModel,
                                     onNavigateToAudit = { navigateToTab(AppTab.AUDIT) },
+                                    onNavigateToSettings = { navigateToTab(AppTab.SETTINGS) },
+                                )
+                            }
+                            composable(AppTab.SUGGESTIONS.route) {
+                                SuggestionsScreen(
+                                    viewModel = rankingsViewModel,
+                                    onNavigateToRankings = { navigateToTab(AppTab.RANKINGS) },
                                     onNavigateToSettings = { navigateToTab(AppTab.SETTINGS) },
                                 )
                             }

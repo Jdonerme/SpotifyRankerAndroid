@@ -10,6 +10,7 @@ import com.example.data.store.AuditResultStore
 import com.example.data.store.PlaylistCacheStore
 import com.example.data.store.PlaylistSnapshotCache
 import com.example.domain.EloSeedingEngine
+import com.example.domain.ListenMoreSyncEngine
 import com.example.domain.ListeningHistorySyncer
 import com.example.domain.PlaylistAuditor
 import com.example.domain.RankerBackupManager
@@ -38,7 +39,7 @@ class AppContainer(context: Context) {
     val database: SpotifyRankerDatabase = SpotifyRankerDatabase.create(appContext)
     val rankerDao = database.rankerDao()
 
-    val settingsStore: AppSettingsStore = AppSettingsStore(appContext)
+    val settingsStore: AppSettingsStore = AppSettingsStore(appContext, moshi)
 
     val authManager: SpotifyAuthManager = SpotifyAuthManager(
         context = appContext,
@@ -106,6 +107,14 @@ class AppContainer(context: Context) {
     )
 
     val tier1ReorderEngine: Tier1ReorderEngine = Tier1ReorderEngine(
+        apiClient = apiClient,
+        cacheStore = cacheStore,
+        snapshotCache = snapshotCache,
+        mockDataProvider = mockDataProvider,
+        rankerDao = rankerDao,
+    )
+
+    val listenMoreSyncEngine: ListenMoreSyncEngine = ListenMoreSyncEngine(
         apiClient = apiClient,
         cacheStore = cacheStore,
         snapshotCache = snapshotCache,

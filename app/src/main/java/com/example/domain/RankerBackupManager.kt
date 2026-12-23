@@ -10,6 +10,7 @@ import com.example.data.db.RankingSessionEntity
 import com.example.data.db.TrackEloEntity
 import com.example.data.store.AppSettings
 import com.example.data.store.AppSettingsStore
+import com.example.data.store.ListenMoreConfig
 import com.example.data.store.ModifierPlaylistConfig
 import com.example.data.store.Phase3TuningConfig
 import com.example.data.store.PlaylistConfig
@@ -27,10 +28,16 @@ import okio.source
 data class RankerBackupPayload(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val exportedAtMs: Long,
+    val tierCount: Int? = null,
     val appMode: String = AppSettings.APP_MODE_HIERARCHY,
+    val singlePlaylistId: String = "",
+    val singlePlaylistSeedStyle: String = AppSettings.SEED_STYLE_NEUTRAL_1500,
+    val backgroundSyncMinutes: Int = AppSettings.DEFAULT_BACKGROUND_SYNC_MINUTES,
     val playlistConfig: PlaylistConfig,
     val modifierConfig: ModifierPlaylistConfig,
+    val modifierRules: List<com.example.data.store.EloModifierRule>? = null,
     val phase3Config: Phase3TuningConfig = Phase3TuningConfig(),
+    val listenMoreConfig: ListenMoreConfig = ListenMoreConfig(),
     val tracks: List<TrackEloEntity>,
     val playEvents: List<PlayEventEntity>,
     val rankingSessions: List<RankingSessionEntity>,
@@ -70,10 +77,16 @@ class RankerBackupManager(
             val payload = RankerBackupPayload(
                 schemaVersion = RankerBackupPayload.CURRENT_SCHEMA_VERSION,
                 exportedAtMs = System.currentTimeMillis(),
+                tierCount = settings.tierCount,
                 appMode = settings.appMode,
+                singlePlaylistId = settings.singlePlaylistId,
+                singlePlaylistSeedStyle = settings.singlePlaylistSeedStyle,
+                backgroundSyncMinutes = settings.backgroundSyncMinutes,
                 playlistConfig = settings.playlistConfig,
                 modifierConfig = settings.modifierConfig,
+                modifierRules = settings.modifierRules,
                 phase3Config = settings.phase3Config,
+                listenMoreConfig = settings.listenMoreConfig,
                 tracks = rankerDao.getAllTracksOnce(),
                 playEvents = rankerDao.getAllPlayEventsOnce(),
                 rankingSessions = rankerDao.getAllSessionsOnce(),
@@ -147,10 +160,18 @@ class RankerBackupManager(
             comparisonLogs = payload.comparisonLogs,
             playlistSnapshots = payload.playlistSnapshots,
         )
-        settingsStore.updateAppMode(payload.appMode)
+        val resolvedTierCount = payload.tierCount
+            ?: if (payload.appMode == AppSettings.APP_MODE_SINGLE_PLAYLIST) 1 else AppSettings.DEFAULT_TIER_COUNT
+        settingsStore.updateTierCount(resolvedTierCount)
+        settingsStore.updateSinglePlaylistConfig(payload.singlePlaylistId, payload.singlePlaylistSeedStyle)
+        settingsStore.updateBackgroundSyncMinutes(payload.backgroundSyncMinutes)
         settingsStore.updatePlaylistConfig(payload.playlistConfig)
         settingsStore.updateModifierConfig(payload.modifierConfig)
+        settingsStore.updateModifierRules(
+            payload.modifierRules ?: com.example.data.store.EloModifierRule.defaultRules(payload.modifierConfig),
+        )
         settingsStore.updatePhase3Config(payload.phase3Config)
+        settingsStore.updateListenMoreConfig(payload.listenMoreConfig)
     }
 
     private class BackupTooLargeException(message: String) : RuntimeException(message)

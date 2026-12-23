@@ -50,6 +50,7 @@ fun Tier1AutoSortView(
     state: Tier1AutoSortUiState,
     isMockMode: Boolean,
     isDbFrozen: Boolean,
+    isSinglePlaylistMode: Boolean = false,
     onSelectSortBasis: (useEffectiveScore: Boolean) -> Unit,
     onRefreshPlan: () -> Unit,
     onExecutePlan: () -> Unit,
@@ -58,6 +59,7 @@ fun Tier1AutoSortView(
     modifier: Modifier = Modifier,
 ) {
     val studio = LocalStudioColors.current
+    val targetName = if (isSinglePlaylistMode) "Playlist" else "Tier 1"
     BackHandler(enabled = !state.isExecuting, onBack = onBack)
 
     Box(
@@ -89,7 +91,7 @@ fun Tier1AutoSortView(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Sort Tier 1 Playlist",
+                            text = if (isSinglePlaylistMode) "Sort Playlist" else "Sort Tier 1 Playlist",
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
@@ -156,7 +158,7 @@ fun Tier1AutoSortView(
                                 color = studio.emerald,
                             )
                             Text(
-                                text = "Calculating minimal moves to sort Tier 1…",
+                                text = "Calculating minimal moves to sort $targetName…",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
@@ -283,7 +285,7 @@ fun Tier1AutoSortView(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = if (plan.moves.isEmpty()) {
-                                        "Tier 1 Already in Optimal Order"
+                                        "$targetName Already in Optimal Order"
                                     } else {
                                         "${plan.moves.size} Minimal Moves Planned"
                                     },
@@ -331,7 +333,7 @@ fun Tier1AutoSortView(
                                     text = if (isDbFrozen) {
                                         "Unlock DB in Settings to Reorder"
                                     } else if (plan.usedMockData) {
-                                        "Apply ${plan.moves.size} Moves in Mock Tier 1"
+                                        "Apply ${plan.moves.size} Moves in Mock $targetName"
                                     } else {
                                         "Apply ${plan.moves.size} Minimal Moves to Spotify"
                                     },
@@ -357,7 +359,7 @@ fun Tier1AutoSortView(
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Simulate Elo Shifts in Mock Tier 1", style = MaterialTheme.typography.labelLarge)
+                                Text("Simulate Elo Shifts in Mock $targetName", style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }

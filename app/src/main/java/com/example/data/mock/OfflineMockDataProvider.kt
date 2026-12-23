@@ -34,7 +34,7 @@ class OfflineMockDataProvider {
     private var modPromote: List<NormalizedTrack> = emptyList()
     private var modRankTodo: List<NormalizedTrack> = emptyList()
     private var modHistoric: List<NormalizedTrack> = emptyList()
-    private var modListenMore: List<NormalizedTrack> = emptyList()
+    private var modListenMore: MutableList<NormalizedTrack> = mutableListOf()
     private var modDemote: List<NormalizedTrack> = emptyList()
 
     init {
@@ -60,7 +60,7 @@ class OfflineMockDataProvider {
     suspend fun getPlaylistByConfiguredId(
         playlistId: String,
         playlistConfig: PlaylistConfig,
-        modifierConfig: ModifierPlaylistConfig,
+        modifierConfig: ModifierPlaylistConfig = ModifierPlaylistConfig(),
     ): MockPlaylistData? = mutex.withLock {
         val cleanP = playlistConfig.sanitized()
         val cleanM = modifierConfig.sanitized()
@@ -71,13 +71,31 @@ class OfflineMockDataProvider {
             cleanP.tier4Id -> MockPlaylistData("Deep Bench", tier4.toList())
             cleanP.cumulative12Id -> MockPlaylistData("Top Mix 1-2", cumulative12.toList())
             cleanP.cumulative13Id -> MockPlaylistData("Master Mix 1-3", cumulative13.toList())
-            cleanM.promoteId -> MockPlaylistData("Promote?", modPromote)
-            cleanM.rankTodoId -> MockPlaylistData("rank todo", modRankTodo)
-            cleanM.historicFavoritesId -> MockPlaylistData("Historic Favorites", modHistoric)
-            cleanM.listenMoreId -> MockPlaylistData("Songs to Listen to More", modListenMore)
-            cleanM.demoteId -> MockPlaylistData("Demote?", modDemote)
+            cleanM.promoteId, ModifierPlaylistConfig.DEFAULT_PROMOTE_ID -> MockPlaylistData("Promote?", modPromote)
+            cleanM.rankTodoId, ModifierPlaylistConfig.DEFAULT_RANK_TODO_ID -> MockPlaylistData("rank todo", modRankTodo)
+            cleanM.historicFavoritesId, ModifierPlaylistConfig.DEFAULT_HISTORIC_FAVORITES_ID -> MockPlaylistData("Historic Favorites", modHistoric)
+            cleanM.listenMoreId, ModifierPlaylistConfig.DEFAULT_LISTEN_MORE_ID -> MockPlaylistData("Songs to Listen to More", modListenMore.toList())
+            cleanM.demoteId, ModifierPlaylistConfig.DEFAULT_DEMOTE_ID -> MockPlaylistData("Demote?", modDemote)
             else -> null
         }
+    }
+
+    suspend fun getMockSinglePlaylist(): MockPlaylistData = mutex.withLock {
+        MockPlaylistData("All-Time Favorites (Mock Single Playlist)", tier1.toList())
+    }
+
+    suspend fun getListenMoreTracks(): List<NormalizedTrack> = mutex.withLock {
+        modListenMore.toList()
+    }
+
+    suspend fun addTrackToListenMore(track: NormalizedTrack) = mutex.withLock {
+        if (modListenMore.none { it.id == track.id || it.uri == track.uri }) {
+            modListenMore.add(track)
+        }
+    }
+
+    suspend fun removeTrackFromListenMore(track: NormalizedTrack) = mutex.withLock {
+        modListenMore.removeAll { it.id == track.id || it.uri == track.uri }
     }
 
     suspend fun addTrackToPlaylist(
@@ -178,6 +196,7 @@ class OfflineMockDataProvider {
             val recentStart = nowMs - 24 * minute
             val earlierStart = nowMs - 140 * minute
             val repeatedTrack = tier1.getOrNull(0) // Midnight Skyline: 6 recent plays -> triggers Overplay Loss Shield in Mock Mode
+            val listenMoreGradTrack = tier1.getOrNull(6) // Driftwood Radio (in Songs to Listen to More): 2 recent plays -> triggers graduation!
 
             buildList {
                 session1Tracks.forEachIndexed { idx, track ->
@@ -187,6 +206,9 @@ class OfflineMockDataProvider {
                     add(RecentlyPlayedItem(track = repeatedTrack, playedAtMs = recentStart + 18 * minute))
                     add(RecentlyPlayedItem(track = repeatedTrack, playedAtMs = recentStart + 21 * minute))
                 }
+                if (listenMoreGradTrack != null) {
+                    add(RecentlyPlayedItem(track = listenMoreGradTrack, playedAtMs = recentStart + 14 * minute))
+                }
                 session2Tracks.forEachIndexed { idx, track ->
                     add(RecentlyPlayedItem(track = track, playedAtMs = earlierStart + idx * 5 * minute))
                 }
@@ -194,6 +216,9 @@ class OfflineMockDataProvider {
                     add(RecentlyPlayedItem(track = repeatedTrack, playedAtMs = earlierStart + 22 * minute))
                     add(RecentlyPlayedItem(track = repeatedTrack, playedAtMs = earlierStart + 26 * minute))
                     add(RecentlyPlayedItem(track = repeatedTrack, playedAtMs = earlierStart + 30 * minute))
+                }
+                if (listenMoreGradTrack != null) {
+                    add(RecentlyPlayedItem(track = listenMoreGradTrack, playedAtMs = earlierStart + 34 * minute))
                 }
             }.sortedByDescending { it.playedAtMs }
         }
@@ -333,8 +358,10 @@ class OfflineMockDataProvider {
             t2Neon,     // Stacks additively with Promote? (+75 + +40 = +115!)
             t3Lantern,
         ) + generatedTier2.drop(27).take(10) + generatedTier3.drop(22).take(10)
-        modListenMore = listOf(t1Drift, t2Breeze, t3Cloud) +
-            generatedTier1.take(8) + generatedTier3.drop(32).take(12) + generatedTier4.take(10)
+        modListenMore = (
+            listOf(t1Drift, t2Breeze, t3Cloud) +
+                generatedTier1.take(4) + generatedTier3.drop(32).take(6)
+            ).toMutableList()
         modDemote = listOf(t1Cinder, t2Monochrome, t3Harbor) +
             generatedTier1.drop(80).take(6) + generatedTier2.drop(200).take(10)
     }

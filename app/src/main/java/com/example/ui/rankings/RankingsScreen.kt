@@ -86,6 +86,7 @@ fun RankingsScreen(
 
     val isMockMode = state.settings.mockDevModeEnabled
     val isDbFrozen = state.settings.freezeLocalDb
+    val isSinglePlaylistMode = state.settings.isSinglePlaylistMode
     val canSeed = isMockMode || state.authState.isConnected ||
         (state.settings.cacheModeEnabled && state.cacheSummary.playlistCount > 0)
 
@@ -111,6 +112,7 @@ fun RankingsScreen(
                 state = state.tier1AutoSort,
                 isMockMode = isMockMode,
                 isDbFrozen = isDbFrozen,
+                isSinglePlaylistMode = isSinglePlaylistMode,
                 onSelectSortBasis = { viewModel.refreshTier1Plan(useEffectiveScore = it) },
                 onRefreshPlan = { viewModel.refreshTier1Plan() },
                 onExecutePlan = { viewModel.executeTier1AutoSort() },
@@ -136,10 +138,15 @@ fun RankingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = if (isMockMode) {
-                            "Uses deterministic Offline Mock Dev Mode playlists (0 API calls) to compute fresh baseline Elo ratings, resets RD to 200, and resets match counts to 0."
-                        } else {
-                            "Fetches Tiers 1–4 and all 5 modifier playlists to compute fresh baseline Elo ratings, resets RD to 200, and resets match counts to 0."
+                        text = when {
+                            isSinglePlaylistMode && isMockMode ->
+                                "Seeds your mock single playlist (0 API calls) using your selected Single-Playlist seed style, resets RD to 200, and resets match counts to 0."
+                            isSinglePlaylistMode ->
+                                "Fetches your configured single playlist using your selected seed style (Neutral 1500 or Playlist Order), resets RD to 200, and resets match counts to 0."
+                            isMockMode ->
+                                "Uses deterministic Offline Mock Dev Mode playlists (0 API calls) for your ${state.settings.tierCount}-tier setup and ${state.settings.modifierRules.size} modifier rule(s), resets RD to 200, and resets match counts to 0."
+                            else ->
+                                "Fetches Tiers 1–${state.settings.tierCount} and ${state.settings.modifierRules.size} modifier rule(s) to compute fresh baseline Elo ratings, resets RD to 200, and resets match counts to 0."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -214,7 +221,10 @@ fun RankingsScreen(
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = if (state.allTrackCount > 0) {
-                                "${state.allTrackCount} ranked tracks · Pure Elo & Effective Score"
+                                val modeTag = if (isSinglePlaylistMode) "Single-Playlist · " else ""
+                                "$modeTag${state.allTrackCount} ranked tracks · Pure Elo & Effective Score"
+                            } else if (isSinglePlaylistMode) {
+                                "Single-Playlist Mode · Neutral 1500 or order seeding"
                             } else {
                                 "Baseline seeding & leaderboard"
                             },
@@ -325,6 +335,9 @@ fun RankingsScreen(
                         canSeed = canSeed,
                         isMockMode = isMockMode,
                         isDbFrozen = isDbFrozen,
+                        tierCount = state.settings.tierCount,
+                        modifierRuleCount = state.settings.modifierRules.size,
+                        seedStyle = state.settings.singlePlaylistSeedStyle,
                         onSeed = {
                             preserveHistoryChecked = true
                             viewModel.seedEloDatabase(wipeHistory = false)
@@ -336,82 +349,109 @@ fun RankingsScreen(
 
             // Leaderboard Controls & Rows
             if (state.allTrackCount > 0) {
-                // Phase 3 Actions: One-Click Tier Sync Queue + Tier 1 LIS Auto-Sort
+                // Phase 3 & 4 Actions: Tier Sync, Sort Tier 1 / Sort Playlist, Listen More Smart Queue
                 item(key = "phase3_actions") {
                     val syncCount = state.tierSync.suggestions.size
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (syncCount > 0) {
-                            Button(
-                                onClick = { viewModel.openTierSyncQueue() },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = studio.emeraldContainer,
-                                    contentColor = studio.emerald,
-                                ),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("open_tier_sync_queue_button"),
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!isSinglePlaylistMode) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.SyncAlt,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Tier Sync ($syncCount)",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                )
+                                if (syncCount > 0) {
+                                    Button(
+                                        onClick = { viewModel.openTierSyncQueue() },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = studio.emeraldContainer,
+                                            contentColor = studio.emerald,
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("open_tier_sync_queue_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.SyncAlt,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Tier Sync ($syncCount)",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { viewModel.openTierSyncQueue() },
+                                        border = BorderStroke(1.dp, studio.borderStrong),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("open_tier_sync_queue_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.SyncAlt,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Tier Sync (0)",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+
+                                OutlinedButton(
+                                    onClick = { viewModel.openTier1AutoSort() },
+                                    border = BorderStroke(1.dp, studio.borderStrong),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("open_tier1_autosort_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.SwapVert,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Sort Tier 1",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         } else {
                             OutlinedButton(
-                                onClick = { viewModel.openTierSyncQueue() },
-                                border = BorderStroke(1.dp, studio.borderStrong),
+                                onClick = { viewModel.openTier1AutoSort() },
+                                border = BorderStroke(1.dp, studio.emerald.copy(alpha = 0.55f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.emerald),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .fillMaxWidth()
                                     .height(48.dp)
-                                    .testTag("open_tier_sync_queue_button"),
+                                    .testTag("open_tier1_autosort_button"),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.SyncAlt,
+                                    imageVector = Icons.Outlined.SwapVert,
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "Tier Sync (0)",
+                                    text = "Sort Playlist in Place",
                                     style = MaterialTheme.typography.labelMedium,
                                     maxLines = 1,
                                 )
                             }
-                        }
-
-                        OutlinedButton(
-                            onClick = { viewModel.openTier1AutoSort() },
-                            border = BorderStroke(1.dp, studio.borderStrong),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("open_tier1_autosort_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.SwapVert,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Sort Tier 1",
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                            )
                         }
                     }
                 }
@@ -457,33 +497,38 @@ fun RankingsScreen(
                                 .testTag("rankings_search_input"),
                         )
 
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            for (filter in TierFilter.entries) {
-                                val count = if (filter.tierNumber == null) {
-                                    state.allTrackCount
-                                } else {
-                                    state.tierCounts[filter.tierNumber] ?: 0
+                        if (!isSinglePlaylistMode) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                val visibleFilters = TierFilter.entries.filter { filter ->
+                                    filter.tierNumber == null || filter.tierNumber <= state.settings.tierCount
                                 }
-                                FilterChip(
-                                    selected = state.selectedTier == filter,
-                                    onClick = { viewModel.selectTier(filter) },
-                                    label = {
-                                        Text(
-                                            text = "${filter.label} · $count",
-                                            style = MaterialTheme.typography.labelMedium,
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = studio.emeraldContainer,
-                                        selectedLabelColor = studio.emerald,
-                                    ),
-                                    modifier = Modifier.testTag("rankings_tier_${filter.name.lowercase()}"),
-                                )
+                                for (filter in visibleFilters) {
+                                    val count = if (filter.tierNumber == null) {
+                                        state.allTrackCount
+                                    } else {
+                                        state.tierCounts[filter.tierNumber] ?: 0
+                                    }
+                                    FilterChip(
+                                        selected = state.selectedTier == filter,
+                                        onClick = { viewModel.selectTier(filter) },
+                                        label = {
+                                            Text(
+                                                text = "${filter.label} · $count",
+                                                style = MaterialTheme.typography.labelMedium,
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = studio.emeraldContainer,
+                                            selectedLabelColor = studio.emerald,
+                                        ),
+                                        modifier = Modifier.testTag("rankings_tier_${filter.name.lowercase()}"),
+                                    )
+                                }
                             }
                         }
                         // Phase 3 Sort Mode Toggle (Pure Elo vs Dynamic Effective Score)
@@ -631,13 +676,10 @@ private fun RankingTrackItemRow(
                     color = if (showEffective) studio.sky else MaterialTheme.colorScheme.onSurface,
                 )
                 if (showEffective) {
-                    val subLabel = when {
-                        breakdown.rediscoveryBoost.roundToInt() > 0 ->
-                            "Elo ${formatElo(entity.elo)} · +${breakdown.rediscoveryBoost.roundToInt()} rediscover"
-                        dynamicDeltaRounded > 0 ->
-                            "Elo ${formatElo(entity.elo)} · ${formatSignedDelta(breakdown.netDynamicDelta)}"
-                        else ->
-                            "Elo ${formatElo(entity.elo)}"
+                    val subLabel = if (dynamicDeltaRounded > 0) {
+                        "Elo ${formatElo(entity.elo)} · ${formatSignedDelta(breakdown.netDynamicDelta)}"
+                    } else {
+                        "Elo ${formatElo(entity.elo)}"
                     }
                     Text(
                         text = subLabel,
@@ -645,11 +687,7 @@ private fun RankingTrackItemRow(
                             fontSize = MaterialTheme.typography.labelSmall.fontSize,
                             fontWeight = FontWeight.Medium,
                         ),
-                        color = when {
-                            breakdown.rediscoveryBoost.roundToInt() > 0 -> studio.violet
-                            dynamicDeltaRounded > 0 -> studio.emerald
-                            else -> studio.muted
-                        },
+                        color = if (dynamicDeltaRounded > 0) studio.emerald else studio.muted,
                     )
                 } else if (deltaRounded != 0) {
                     Text(
@@ -671,10 +709,14 @@ private fun RankingsEmptyStateCard(
     canSeed: Boolean,
     isMockMode: Boolean,
     isDbFrozen: Boolean,
+    tierCount: Int,
+    modifierRuleCount: Int,
+    seedStyle: String,
     onSeed: () -> Unit,
     onConfigureSettings: () -> Unit,
 ) {
     val studio = LocalStudioColors.current
+    val isSinglePlaylistMode = tierCount <= 1
     StudioCard(contentPadding = 20.dp) {
         Icon(
             imageVector = Icons.Outlined.Leaderboard,
@@ -690,16 +732,32 @@ private fun RankingsEmptyStateCard(
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Seed initial taste ratings from your 4-tier hierarchy and additive modifier playlists:",
+            text = if (isSinglePlaylistMode) {
+                "1-Tier (Single-Playlist) Mode is active — seed any single Spotify playlist and rank it head-to-head:"
+            } else {
+                "Seed initial taste ratings from your $tierCount-tier playlists and $modifierRuleCount configured modifier rule(s):"
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-            text = "Tier 1: linear 1800 (#1) → 1600 (last)\n" +
-                "Tier 2: 1400 · Tier 3: 1200 · Tier 4: 1000\n" +
-                "Promote? +75 · rank todo +50 (non-T1) · Historic Favorites +40 (non-T1)\n" +
-                "Songs to Listen to More +40 · Demote? -75",
+            text = if (isSinglePlaylistMode) {
+                val styleDesc = if (seedStyle == com.example.data.store.AppSettings.SEED_STYLE_PLAYLIST_ORDER) {
+                    "Playlist Order: linear 1800 (#1) → 1600 (last)"
+                } else {
+                    "Neutral Start: every song begins at 1500 Elo (RD 200)"
+                }
+                "$styleDesc\nChange playlist ID, seed style, or tier count (1–4) anytime in Settings."
+            } else {
+                buildString {
+                    append("Tier 1: linear 1800 (#1) → 1600 (last)\n")
+                    append("Tier 2: 1400")
+                    if (tierCount >= 3) append(" · Tier 3: 1200")
+                    if (tierCount >= 4) append(" · Tier 4: 1000")
+                    append("\nPlus $modifierRuleCount customizable modifier playlist rule(s) in Settings.")
+                }
+            },
             style = MonoTabularStyle.copy(
                 fontSize = MaterialTheme.typography.labelSmall.fontSize,
                 lineHeight = MaterialTheme.typography.bodyMedium.lineHeight,
@@ -776,7 +834,7 @@ private fun SeedingStepperCard(progress: SeedProgress) {
         }
         Spacer(modifier = Modifier.height(10.dp))
         progress.steps.forEachIndexed { idx, step ->
-            if (idx == 4) {
+            if (step.isModifier && idx > 0 && !progress.steps[idx - 1].isModifier) {
                 HorizontalDivider(
                     color = studio.border,
                     modifier = Modifier.padding(vertical = 6.dp),
@@ -875,19 +933,27 @@ private fun SeedSummaryCard(
                     )
                 }
             }
-            Text(
-                text = "T1: ${summary.tier1Count} · T2: ${summary.tier2Count} · T3: ${summary.tier3Count}" +
-                    if (summary.tier4Count > 0) " · T4: ${summary.tier4Count}" else "",
-                style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "Modifiers: ${summary.totalBoostsApplied} boosts, ${summary.totalPenaltiesApplied} penalties " +
-                    "(${summary.modifierMatches} matched, ${summary.modifierSkippedUnTiered} un-tiered skipped)",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (summary.isSinglePlaylistMode) {
+                Text(
+                    text = "Single-Playlist Mode · ${summary.totalSeededTracks} tracks initialized (RD 200)",
+                    style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            } else {
+                Text(
+                    text = "T1: ${summary.tier1Count} · T2: ${summary.tier2Count} · T3: ${summary.tier3Count}" +
+                        if (summary.tier4Count > 0) " · T4: ${summary.tier4Count}" else "",
+                    style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Modifiers: ${summary.totalBoostsApplied} boosts, ${summary.totalPenaltiesApplied} penalties " +
+                        "(${summary.modifierMatches} matched, ${summary.modifierSkippedUnTiered} un-tiered skipped)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (summary.modifierWarnings.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(6.dp))
                 summary.modifierWarnings.forEach { warn ->
