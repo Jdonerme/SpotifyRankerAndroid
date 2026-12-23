@@ -909,6 +909,99 @@ class SpotifyRankerDomainTest {
         assertTrue(day1Key != day2Key)
     }
 
+    @Test
+    fun `dragRankEloEngine places dragged track at neighbor midpoint, applies capped soft nudges, handles extremes and ties`() {
+        val now = 1_785_000_000_000L
+        val tracks = listOf(
+            sampleTrackElo("s1", "Song 1", tier = 1, elo = 1800.0, rd = 100.0, matches = 10),
+            sampleTrackElo("s2", "Song 2", tier = 1, elo = 1740.0, rd = 100.0, matches = 10),
+            sampleTrackElo("s3", "Song 3", tier = 1, elo = 1680.0, rd = 100.0, matches = 10),
+            sampleTrackElo("s4", "Song 4", tier = 2, elo = 1520.0, rd = 150.0, matches = 3),
+        )
+
+        // 1. Drag s4 (index 3) UP between s1 (index 0) and s2 (index 1) -> lands at index 1
+        val moveUp = com.example.domain.DragRankEloEngine.computeDragReorder(
+            visibleTracks = tracks,
+            fromIndex = 3,
+            toIndex = 1,
+            nowMs = now,
+        )!!
+        assertTrue(moveUp.movedUp)
+        assertEquals(2, moveUp.nudgedPassedCount) // passed s2 and s3
+        assertEquals(2, moveUp.logs.size)
+        assertTrue(moveUp.logs.all { it.winnerTrackId == "s4" })
+
+        val updatedById = moveUp.updatedTracks.associateBy { it.trackId }
+        val s2After = updatedById["s2"]!!
+        val s3After = updatedById["s3"]!!
+        val s4After = updatedById["s4"]!!
+
+        // Passed tracks received a soft negative nudge within [-8.0, -0.5] and contracted RD
+        assertTrue(s2After.elo < 1740.0 && (1740.0 - s2After.elo) <= 8.01)
+        assertTrue(s3After.elo < 1680.0 && (1680.0 - s3After.elo) <= 8.01)
+        assertTrue(s2After.ratingDeviation < 100.0)
+        assertEquals(11, s2After.matchCount)
+
+        // Dragged track lands strictly at the exact midpoint of s1 (1800.0) and post-nudge s2After
+        assertEquals((1800.0 + s2After.elo) / 2.0, s4After.elo, 0.001)
+        assertTrue(1800.0 > s4After.elo && s4After.elo > s2After.elo)
+        assertEquals(4, s4After.matchCount)
+        assertEquals(setOf("s4", "s2", "s3"), moveUp.previousTracks.map { it.trackId }.toSet())
+
+        // 2. Drag s1 (index 0) DOWN to bottom (index 3) -> extreme margin below post-nudge s4
+        val moveDownBottom = com.example.domain.DragRankEloEngine.computeDragReorder(
+            visibleTracks = tracks,
+            fromIndex = 0,
+            toIndex = 3,
+            nowMs = now,
+        )!!
+        assertFalse(moveDownBottom.movedUp)
+        val bottomMap = moveDownBottom.updatedTracks.associateBy { it.trackId }
+        assertTrue(bottomMap["s4"]!!.elo > 1520.0)
+        assertEquals(bottomMap["s4"]!!.elo - 15.0, bottomMap["s1"]!!.elo, 0.001)
+
+        // 3. Drag s4 (index 3) UP to #1 (index 0) -> extreme margin above post-nudge s1
+        val moveTop = com.example.domain.DragRankEloEngine.computeDragReorder(
+            visibleTracks = tracks,
+            fromIndex = 3,
+            toIndex = 0,
+            nowMs = now,
+        )!!
+        val topMap = moveTop.updatedTracks.associateBy { it.trackId }
+        assertEquals(topMap["s1"]!!.elo + 15.0, topMap["s4"]!!.elo, 0.001)
+
+        // 4. Tied neighbors (e.g., freshly seeded Tier 2 tracks all at 1400.0) stay strictly ordered
+        val tied = listOf(
+            sampleTrackElo("t1", "Tied A", tier = 2, elo = 1400.0, rd = 200.0, matches = 0),
+            sampleTrackElo("t2", "Tied B", tier = 2, elo = 1400.0, rd = 200.0, matches = 0),
+            sampleTrackElo("t3", "Tied C", tier = 2, elo = 1400.0, rd = 200.0, matches = 0),
+        )
+        val tieDrop = com.example.domain.DragRankEloEngine.computeDragReorder(
+            visibleTracks = tied,
+            fromIndex = 2,
+            toIndex = 1,
+            nowMs = now,
+        )!!
+        val tieMap = tieDrop.updatedTracks.associateBy { it.trackId }
+        val upperT1 = tieMap["t1"]?.elo ?: 1400.0
+        val movedT3 = tieMap["t3"]!!.elo
+        val lowerT2 = tieMap["t2"]!!.elo
+        assertTrue(upperT1 > movedT3 && movedT3 > lowerT2)
+
+        // 5. Long drag past 25 tracks caps soft nudges at MAX_NUDGED_PASSED_TRACKS (15)
+        val longList = (0 until 26).map { i ->
+            sampleTrackElo("tr_$i", "Track $i", tier = 2, elo = 1800.0 - i * 10.0, rd = 120.0, matches = 5)
+        }
+        val longDrag = com.example.domain.DragRankEloEngine.computeDragReorder(
+            visibleTracks = longList,
+            fromIndex = 25,
+            toIndex = 1,
+            nowMs = now,
+        )!!
+        assertEquals(com.example.domain.DragRankEloEngine.MAX_NUDGED_PASSED_TRACKS, longDrag.nudgedPassedCount)
+        assertEquals(15, longDrag.logs.size)
+    }
+
     private fun sampleTrackElo(
         id: String,
         title: String,

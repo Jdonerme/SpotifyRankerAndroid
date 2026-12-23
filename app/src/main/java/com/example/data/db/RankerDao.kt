@@ -159,8 +159,14 @@ interface RankerDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertComparisonLogs(logs: List<ComparisonLogEntity>)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertComparisonLogsReturningIds(logs: List<ComparisonLogEntity>): List<Long>
+
     @Query("DELETE FROM comparison_log WHERE id = :logId")
     suspend fun deleteComparisonLogById(logId: Long)
+
+    @Query("DELETE FROM comparison_log WHERE id IN (:logIds)")
+    suspend fun deleteComparisonLogsByIds(logIds: List<Long>)
 
     @Query("UPDATE ranking_session SET status = :status, comparisonsDone = :comparisonsDone WHERE sessionId = :sessionId")
     suspend fun updateSessionProgress(sessionId: String, status: String, comparisonsDone: Int)
@@ -266,5 +272,23 @@ interface RankerDao {
         if (sessions.isNotEmpty()) insertSessions(sessions)
         if (comparisonLogs.isNotEmpty()) insertComparisonLogs(comparisonLogs)
         if (playlistSnapshots.isNotEmpty()) upsertSnapshots(playlistSnapshots)
+    }
+
+    @Transaction
+    suspend fun applyDragReorder(
+        updatedTracks: List<TrackEloEntity>,
+        logs: List<ComparisonLogEntity>,
+    ): List<Long> {
+        if (updatedTracks.isNotEmpty()) upsertTracks(updatedTracks)
+        return if (logs.isNotEmpty()) insertComparisonLogsReturningIds(logs) else emptyList()
+    }
+
+    @Transaction
+    suspend fun undoDragReorder(
+        previousTracks: List<TrackEloEntity>,
+        insertedLogIds: List<Long>,
+    ) {
+        if (previousTracks.isNotEmpty()) upsertTracks(previousTracks)
+        if (insertedLogIds.isNotEmpty()) deleteComparisonLogsByIds(insertedLogIds)
     }
 }

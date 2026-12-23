@@ -8,6 +8,7 @@ import com.example.data.auth.SpotifyAuthState
 import com.example.data.db.TrackEloEntity
 import com.example.data.store.AppSettings
 import com.example.data.store.CacheSummary
+import com.example.domain.DragRankEloEngine
 import com.example.domain.EffectiveRotationExecutionResult
 import com.example.domain.EffectiveRotationPlan
 import com.example.domain.EffectiveRotationProgress
@@ -29,6 +30,8 @@ import com.example.domain.TierSyncDirection
 import com.example.domain.TierSyncEngine
 import com.example.domain.TierSyncSuggestion
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -145,6 +148,30 @@ data class ListenMoreUiState(
         get() = plan?.suggestedRemovals.orEmpty().filter { it.trackId !in deselectedRemoveIds }
 }
 
+data class DragUndoSnapshot(
+    val movedTrackId: String,
+    val movedTrackTitle: String,
+    val previousTracks: List<TrackEloEntity>,
+    val insertedLogIds: List<Long>,
+    val movedDeltaElo: Double,
+)
+
+data class RankingsTransientNotice(
+    val id: Long,
+    val message: String,
+    val showUndoAction: Boolean = false,
+)
+
+data class DragLeaderboardUiState(
+    val isEditMode: Boolean = false,
+    val isCommitting: Boolean = false,
+    val lastUndoSnapshot: DragUndoSnapshot? = null,
+    val highlightedTrackId: String? = null,
+    val recentDeltaByTrackId: Map<String, Double> = emptyMap(),
+    val pendingScrollToTrackId: String? = null,
+    val transientNotice: RankingsTransientNotice? = null,
+)
+
 data class RankingsUiState(
     val authState: SpotifyAuthState = SpotifyAuthState(),
     val settings: AppSettings = AppSettings(),
@@ -165,6 +192,7 @@ data class RankingsUiState(
     val tier1AutoSort: Tier1AutoSortUiState = Tier1AutoSortUiState(),
     val effectiveRotation: EffectiveRotationUiState = EffectiveRotationUiState(),
     val listenMore: ListenMoreUiState = ListenMoreUiState(),
+    val dragState: DragLeaderboardUiState = DragLeaderboardUiState(),
 )
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -184,10 +212,12 @@ class RankingsViewModel(
     private val lastSeedSummary = MutableStateFlow<SeedSummary?>(null)
     private val seedError = MutableStateFlow<String?>(null)
 
+    private val noticeIdGen = AtomicLong(0L)
     private val tierSyncControlState = MutableStateFlow(TierSyncUiState())
     private val tier1AutoSortState = MutableStateFlow(Tier1AutoSortUiState())
     private val effectiveRotationState = MutableStateFlow(EffectiveRotationUiState())
     private val listenMoreState = MutableStateFlow(ListenMoreUiState())
+    private val dragLeaderboardState = MutableStateFlow(DragLeaderboardUiState())
 
     private data class BaseData(
         val auth: SpotifyAuthState,
@@ -228,7 +258,8 @@ class RankingsViewModel(
         BaseData(auth, settings, cache, tracks, recentPlays)
     }
 
-    private val debouncedQueryFlow = _searchQuery.debounce(150L)
+    // Instant emission when clearing search (e.g., Locate in Full List), smooth 150ms debounce while typing
+    private val debouncedQueryFlow = _searchQuery.debounce { query -> if (query.isEmpty()) 0L else 150L }
 
     private val filterFlow = combine(
         selectedTier,
@@ -275,7 +306,8 @@ class RankingsViewModel(
         baseFlow,
         seedingFlow,
         subViewStatesFlow,
-    ) { base, seed, subStates ->
+        dragLeaderboardState,
+    ) { base, seed, subStates, dragUi ->
         val (syncCtrl, t1State, effRotState, lmState, activeSection) = subStates
         val tuning = base.settings.phase3Config
         val isSinglePlaylist = base.settings.isSinglePlaylistMode
@@ -379,6 +411,7 @@ class RankingsViewModel(
             tier1AutoSort = t1State,
             effectiveRotation = effRotState,
             listenMore = lmState,
+            dragState = dragUi,
         )
     }.flowOn(Dispatchers.Default)
         .stateIn(
@@ -387,16 +420,165 @@ class RankingsViewModel(
             initialValue = RankingsUiState(),
         )
 
+    private fun emitTransientNotice(message: String, showUndoAction: Boolean = false) {
+        dragLeaderboardState.value = dragLeaderboardState.value.copy(
+            transientNotice = RankingsTransientNotice(
+                id = noticeIdGen.incrementAndGet(),
+                message = message,
+                showUndoAction = showUndoAction,
+            ),
+        )
+    }
+
     fun selectTier(filter: TierFilter) {
         selectedTier.value = filter
     }
 
     fun selectSortMode(mode: RankingsSortMode) {
+        if (mode == RankingsSortMode.EFFECTIVE_SCORE && dragLeaderboardState.value.isEditMode) {
+            dragLeaderboardState.value = dragLeaderboardState.value.copy(isEditMode = false)
+            emitTransientNotice("Switched to View Only — Effective Score is computed from Pure Elo + plays.")
+        }
         sortMode.value = mode
     }
 
     fun updateSearchQuery(query: String) {
         _searchQuery.value = query
+    }
+
+    fun setEditModeEnabled(enabled: Boolean) {
+        if (enabled && uiState.value.settings.freezeLocalDb) {
+            emitTransientNotice("Local Room DB is frozen in Settings — unlock it to edit rankings.")
+            return
+        }
+        if (enabled && sortMode.value == RankingsSortMode.EFFECTIVE_SCORE) {
+            sortMode.value = RankingsSortMode.PURE_ELO
+            dragLeaderboardState.value = dragLeaderboardState.value.copy(isEditMode = true)
+            emitTransientNotice("Switched to Pure Elo so you can drag-rank tracks.")
+            return
+        }
+        dragLeaderboardState.value = dragLeaderboardState.value.copy(isEditMode = enabled)
+    }
+
+    fun locateTrackInFullList(trackId: String) {
+        _searchQuery.value = ""
+        selectedTier.value = TierFilter.ALL
+        dragLeaderboardState.value = dragLeaderboardState.value.copy(
+            pendingScrollToTrackId = trackId,
+            highlightedTrackId = trackId,
+        )
+    }
+
+    fun consumePendingScroll() {
+        if (dragLeaderboardState.value.pendingScrollToTrackId != null) {
+            dragLeaderboardState.value = dragLeaderboardState.value.copy(pendingScrollToTrackId = null)
+        }
+    }
+
+    fun clearRowHighlight(trackId: String) {
+        val current = dragLeaderboardState.value
+        val nextHighlight = if (current.highlightedTrackId == trackId) null else current.highlightedTrackId
+        val nextDeltas = current.recentDeltaByTrackId - trackId
+        if (nextHighlight != current.highlightedTrackId || nextDeltas.size != current.recentDeltaByTrackId.size) {
+            dragLeaderboardState.value = current.copy(
+                highlightedTrackId = nextHighlight,
+                recentDeltaByTrackId = nextDeltas,
+            )
+        }
+    }
+
+    fun dismissTransientNotice() {
+        dragLeaderboardState.value = dragLeaderboardState.value.copy(transientNotice = null)
+    }
+
+    fun commitDragReorder(
+        visibleSnapshot: List<RankedTrackRow>,
+        fromIndex: Int,
+        toIndex: Int,
+    ) {
+        if (dragLeaderboardState.value.isCommitting) return
+        if (uiState.value.settings.freezeLocalDb) {
+            emitTransientNotice("Local Room DB is frozen — unlock it in Settings to edit rankings.")
+            return
+        }
+        if (fromIndex == toIndex) return
+        val entities = visibleSnapshot.map { it.entity }
+        val result = DragRankEloEngine.computeDragReorder(
+            visibleTracks = entities,
+            fromIndex = fromIndex,
+            toIndex = toIndex,
+        ) ?: return
+
+        viewModelScope.launch {
+            dragLeaderboardState.value = dragLeaderboardState.value.copy(isCommitting = true)
+            try {
+                val insertedLogIds = withContext(Dispatchers.IO) {
+                    container.rankerDao.applyDragReorder(
+                        updatedTracks = result.updatedTracks,
+                        logs = result.logs,
+                    )
+                }
+                val movedTrack = result.movedTrackAfter
+                val deltaRounded = result.movedDeltaElo.roundToInt()
+                val signedText = if (deltaRounded >= 0) "+$deltaRounded" else "$deltaRounded"
+                val undoSnapshot = DragUndoSnapshot(
+                    movedTrackId = movedTrack.trackId,
+                    movedTrackTitle = movedTrack.title,
+                    previousTracks = result.previousTracks,
+                    insertedLogIds = insertedLogIds,
+                    movedDeltaElo = result.movedDeltaElo,
+                )
+                val nudgeSuffix = if (result.nudgedPassedCount > 0) {
+                    " · nudged ${result.nudgedPassedCount}"
+                } else {
+                    ""
+                }
+                dragLeaderboardState.value = dragLeaderboardState.value.copy(
+                    isCommitting = false,
+                    lastUndoSnapshot = undoSnapshot,
+                    highlightedTrackId = movedTrack.trackId,
+                    recentDeltaByTrackId = mapOf(movedTrack.trackId to result.movedDeltaElo),
+                    transientNotice = RankingsTransientNotice(
+                        id = noticeIdGen.incrementAndGet(),
+                        message = "Moved \"${movedTrack.title}\" ($signedText Elo$nudgeSuffix)",
+                        showUndoAction = true,
+                    ),
+                )
+            } catch (err: Exception) {
+                dragLeaderboardState.value = dragLeaderboardState.value.copy(isCommitting = false)
+                emitTransientNotice(err.message ?: "Failed to save drag-to-rank update.")
+            }
+        }
+    }
+
+    fun undoLastDragReorder() {
+        val snapshot = dragLeaderboardState.value.lastUndoSnapshot ?: return
+        if (dragLeaderboardState.value.isCommitting) return
+        viewModelScope.launch {
+            dragLeaderboardState.value = dragLeaderboardState.value.copy(isCommitting = true)
+            try {
+                withContext(Dispatchers.IO) {
+                    container.rankerDao.undoDragReorder(
+                        previousTracks = snapshot.previousTracks,
+                        insertedLogIds = snapshot.insertedLogIds,
+                    )
+                }
+                dragLeaderboardState.value = dragLeaderboardState.value.copy(
+                    isCommitting = false,
+                    lastUndoSnapshot = null,
+                    highlightedTrackId = snapshot.movedTrackId,
+                    recentDeltaByTrackId = emptyMap(),
+                    transientNotice = RankingsTransientNotice(
+                        id = noticeIdGen.incrementAndGet(),
+                        message = "Undid move for \"${snapshot.movedTrackTitle}\".",
+                        showUndoAction = false,
+                    ),
+                )
+            } catch (err: Exception) {
+                dragLeaderboardState.value = dragLeaderboardState.value.copy(isCommitting = false)
+                emitTransientNotice(err.message ?: "Failed to undo rank change.")
+            }
+        }
     }
 
     fun dismissSeedSummary() {

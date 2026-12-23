@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -45,31 +46,35 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.SeedProgress
 import com.example.domain.SeedStepStatus
 import com.example.domain.SeedSummary
-import com.example.ui.components.AlbumArtworkThumbnail
 import com.example.ui.components.StudioCard
-import com.example.ui.components.formatElo
-import com.example.ui.components.formatSignedDelta
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
-import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 @Composable
 fun RankingsScreen(
@@ -195,11 +200,86 @@ fun RankingsScreen(
         )
     }
 
+    val lazyListState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val density = LocalDensity.current
+    val autoScrollEdgePx = remember(density) { with(density) { 88.dp.toPx() } }
+
+    val dragController = rememberLeaderboardDragController(
+        lazyListState = lazyListState,
+        scope = coroutineScope,
+        onCommit = { snapshot, fromIndex, toIndex ->
+            viewModel.commitDragReorder(snapshot, fromIndex, toIndex)
+        },
+    )
+
+    val isEditMode = state.dragState.isEditMode && state.sortMode == RankingsSortMode.PURE_ELO && !isDbFrozen
+    val isFiltered = state.searchQuery.isNotBlank() || state.selectedTier != TierFilter.ALL
+    val renderedTracks = dragController.activeRows(state.displayedTracks)
+
+    // Continuous edge auto-scroll loop while dragging a track near the top/bottom of the viewport
+    LaunchedEffect(dragController.draggingTrackId) {
+        if (dragController.draggingTrackId == null) return@LaunchedEffect
+        while (dragController.isDragging) {
+            val scrolled = dragController.performAutoScrollStep(autoScrollEdgePx)
+            delay(if (scrolled) 16L else 40L)
+        }
+    }
+
+    // Smooth scroll to track after "Locate in Full List" clears search/tier filters
+    LaunchedEffect(
+        state.dragState.pendingScrollToTrackId,
+        state.displayedTracks,
+        state.searchQuery,
+        state.selectedTier,
+    ) {
+        val targetId = state.dragState.pendingScrollToTrackId ?: return@LaunchedEffect
+        if (state.searchQuery.isNotEmpty() || state.selectedTier != TierFilter.ALL) return@LaunchedEffect
+        val trackIndex = state.displayedTracks.indexOfFirst { it.entity.trackId == targetId }
+        if (trackIndex >= 0) {
+            var headerItemsBeforeTracks = 1 // header
+            if (isDbFrozen) headerItemsBeforeTracks += 1
+            if (state.isSeeding && state.seedProgress != null) headerItemsBeforeTracks += 1
+            if (!state.seedError.isNullOrBlank()) headerItemsBeforeTracks += 1
+            if (state.lastSeedSummary != null) headerItemsBeforeTracks += 1
+            // phase3_actions + controls
+            headerItemsBeforeTracks += 2
+            val targetLazyIndex = (headerItemsBeforeTracks + trackIndex - 2).coerceAtLeast(0)
+            lazyListState.animateScrollToItem(targetLazyIndex)
+            viewModel.consumePendingScroll()
+        }
+    }
+
+    // Auto-fade highlight & delta pill after drop or Locate jump
+    LaunchedEffect(state.dragState.highlightedTrackId) {
+        val highlighted = state.dragState.highlightedTrackId ?: return@LaunchedEffect
+        delay(2600L)
+        viewModel.clearRowHighlight(highlighted)
+    }
+
+    // Show Undo / informational snackbars for drag-to-rank actions
+    LaunchedEffect(state.dragState.transientNotice?.id) {
+        val notice = state.dragState.transientNotice ?: return@LaunchedEffect
+        snackbarHostState.currentSnackbarData?.dismiss()
+        val result = snackbarHostState.showSnackbar(
+            message = notice.message,
+            actionLabel = if (notice.showUndoAction) "Undo" else null,
+            duration = if (notice.showUndoAction) SnackbarDuration.Long else SnackbarDuration.Short,
+        )
+        if (result == SnackbarResult.ActionPerformed && notice.showUndoAction) {
+            viewModel.undoLastDragReorder()
+        } else {
+            viewModel.dismissTransientNotice()
+        }
+    }
+
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
         LazyColumn(
+            state = lazyListState,
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 720.dp),
@@ -555,6 +635,16 @@ fun RankingsScreen(
                                 }
                             }
                         }
+                        // View-Only / Edit Order safety lock + inline Undo button
+                        LeaderboardEditModeBar(
+                            isEditMode = isEditMode,
+                            isDbFrozen = isDbFrozen,
+                            canUndo = state.dragState.lastUndoSnapshot != null,
+                            isFiltered = isFiltered,
+                            onToggleEditMode = { viewModel.setEditModeEnabled(it) },
+                            onUndo = { viewModel.undoLastDragReorder() },
+                        )
+
                         // Phase 3 Sort Mode Toggle (Pure Elo vs Dynamic Effective Score)
                         Row(
                             modifier = Modifier
@@ -590,7 +680,7 @@ fun RankingsScreen(
                     }
                 }
 
-                if (state.displayedTracks.isEmpty()) {
+                if (renderedTracks.isEmpty()) {
                     item(key = "no_matches") {
                         StudioCard(contentPadding = 18.dp) {
                             Text(
@@ -602,128 +692,51 @@ fun RankingsScreen(
                     }
                 } else {
                     items(
-                        items = state.displayedTracks,
+                        items = renderedTracks,
                         key = { it.entity.trackId },
                         contentType = { "ranking_track_row" },
                     ) { row ->
-                        RankingTrackItemRow(
+                        val trackId = row.entity.trackId
+                        val isRowDragging = dragController.draggingTrackId == trackId
+                        DraggableRankingTrackRow(
                             row = row,
                             sortMode = state.sortMode,
+                            isEditMode = isEditMode,
+                            showLocateAction = isFiltered,
+                            isDragging = isRowDragging,
+                            dragOffsetY = if (isRowDragging) dragController.dragOffsetY else 0f,
+                            isHighlighted = state.dragState.highlightedTrackId == trackId,
+                            recentDragDelta = state.dragState.recentDeltaByTrackId[trackId],
+                            onLocateClick = { viewModel.locateTrackInFullList(trackId) },
+                            onDragStart = { dragController.startDrag(trackId, state.displayedTracks) },
+                            onDragDelta = { deltaY -> dragController.onDragDelta(deltaY, autoScrollEdgePx) },
+                            onDragEnd = { dragController.finishDrag() },
+                            onDragCancel = { dragController.cancelDrag() },
+                            modifier = if (isRowDragging) Modifier else Modifier.animateItem(),
                         )
                     }
                 }
             }
 
             item(key = "bottom_spacer") {
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(72.dp))
             }
         }
-    }
-}
 
-@Composable
-private fun RankingTrackItemRow(
-    row: RankedTrackRow,
-    sortMode: RankingsSortMode,
-) {
-    val studio = LocalStudioColors.current
-    val entity = row.entity
-    val breakdown = row.scoreBreakdown
-    val deltaRounded = entity.modifierDelta.roundToInt()
-    val dynamicDeltaRounded = breakdown.netDynamicDelta.roundToInt()
-    val showEffective = sortMode == RankingsSortMode.EFFECTIVE_SCORE
-
-    StudioCard(contentPadding = 10.dp) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = "#${row.globalRank}",
-                style = MonoTabularStyle.copy(
-                    fontSize = MaterialTheme.typography.labelMedium.fontSize,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                color = if (row.globalRank <= 10) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.End,
-                maxLines = 1,
-                modifier = Modifier.widthIn(min = 52.dp),
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .widthIn(max = 720.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .testTag("rankings_feedback_snackbar"),
+        ) { data ->
+            Snackbar(
+                snackbarData = data,
+                containerColor = studio.surfaceElevated,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                actionColor = studio.emerald,
             )
-
-            AlbumArtworkThumbnail(
-                imageUrl = entity.albumArtUrl,
-                contentDescription = "${entity.title} artwork",
-                size = 40.dp,
-            )
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = entity.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = entity.artist,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                val playsText = when {
-                    showEffective && breakdown.isOverplayed ->
-                        "${breakdown.recentPlays} recent · shielded"
-                    showEffective && breakdown.recentPlays > 0 ->
-                        "${breakdown.recentPlays} recent · ${entity.playCount} total"
-                    else ->
-                        "${entity.playCount} plays"
-                }
-                Text(
-                    text = "Tier ${entity.currentTier} · RD ${entity.ratingDeviation.roundToInt()} · ${entity.matchCount}m · $playsText",
-                    style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
-                    color = studio.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    text = formatElo(if (showEffective) breakdown.effectiveScore else entity.elo),
-                    style = MonoTabularStyle.copy(
-                        fontSize = MaterialTheme.typography.titleMedium.fontSize,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = if (showEffective) studio.sky else MaterialTheme.colorScheme.onSurface,
-                )
-                if (showEffective) {
-                    val subLabel = if (dynamicDeltaRounded > 0) {
-                        "Elo ${formatElo(entity.elo)} · ${formatSignedDelta(breakdown.netDynamicDelta)}"
-                    } else {
-                        "Elo ${formatElo(entity.elo)}"
-                    }
-                    Text(
-                        text = subLabel,
-                        style = MonoTabularStyle.copy(
-                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        color = if (dynamicDeltaRounded > 0) studio.emerald else studio.muted,
-                    )
-                } else if (deltaRounded != 0) {
-                    Text(
-                        text = formatSignedDelta(entity.modifierDelta),
-                        style = MonoTabularStyle.copy(
-                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                        color = if (deltaRounded > 0) studio.emerald else studio.amber,
-                    )
-                }
-            }
         }
     }
 }
