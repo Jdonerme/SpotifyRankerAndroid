@@ -137,7 +137,7 @@ class AppSettingsStore(
         } ?: EloModifierRule.defaultRules(legacyModifiers)
 
         val resolvedListenMorePlaylistId = prefs[Keys.LM_TARGET_PLAYLIST_ID]
-            ?: legacyModifiers.listenMoreId
+            ?: ListenMoreConfig.DEFAULT_TARGET_PLAYLIST_ID
 
         AppSettings(
             clientId = sanitizeClientId(prefs[Keys.CLIENT_ID].orEmpty()),
@@ -179,7 +179,7 @@ class AppSettingsStore(
                 targetPlaylistId = resolvedListenMorePlaylistId,
                 targetQueueSize = prefs[Keys.LM_TARGET_SIZE] ?: 25,
                 minEloThreshold = prefs[Keys.LM_MIN_ELO] ?: 1400.0,
-                neglectedDays = prefs[Keys.LM_NEGLECTED_DAYS] ?: 30,
+                neglectedDays = prefs[Keys.LM_NEGLECTED_DAYS] ?: ListenMoreConfig.DEFAULT_LOOKBACK_DAYS,
                 graduateAfterPlays = prefs[Keys.LM_GRADUATE_PLAYS] ?: 5,
             ),
             cacheModeEnabled = prefs[Keys.CACHE_MODE_ENABLED] ?: false,

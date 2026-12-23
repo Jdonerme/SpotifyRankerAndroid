@@ -109,7 +109,7 @@ object EffectiveScoreEngine {
         recencyWindowDays: Int,
         nowMs: Long = System.currentTimeMillis(),
     ): Long {
-        val clampedDays = recencyWindowDays.coerceIn(1, 365)
+        val clampedDays = recencyWindowDays.coerceIn(1, 3650)
         return nowMs - clampedDays.toLong() * MS_PER_DAY
     }
 }

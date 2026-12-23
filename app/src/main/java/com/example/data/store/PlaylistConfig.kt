@@ -136,19 +136,24 @@ data class Phase3TuningConfig(
 
 @JsonClass(generateAdapter = true)
 data class ListenMoreConfig(
-    val targetPlaylistId: String = ModifierPlaylistConfig.DEFAULT_LISTEN_MORE_ID,
+    val targetPlaylistId: String = DEFAULT_TARGET_PLAYLIST_ID,
     val targetQueueSize: Int = 25,
     val minEloThreshold: Double = 1400.0,
-    val neglectedDays: Int = 30,
+    val neglectedDays: Int = DEFAULT_LOOKBACK_DAYS,
     val graduateAfterPlays: Int = 5,
 ) {
     fun sanitized(): ListenMoreConfig = copy(
         targetPlaylistId = sanitizePlaylistId(targetPlaylistId),
         targetQueueSize = targetQueueSize.coerceIn(5, 100),
         minEloThreshold = minEloThreshold.coerceIn(800.0, 2200.0),
-        neglectedDays = neglectedDays.coerceIn(7, 365),
+        neglectedDays = neglectedDays.coerceIn(7, 3650),
         graduateAfterPlays = graduateAfterPlays.coerceIn(1, 20),
     )
+
+    companion object {
+        const val DEFAULT_TARGET_PLAYLIST_ID = "0rYK5saq445vqLcCfUYL3i"
+        const val DEFAULT_LOOKBACK_DAYS = 730
+    }
 }
 
 private val SPOTIFY_PLAYLIST_URL_REGEX =

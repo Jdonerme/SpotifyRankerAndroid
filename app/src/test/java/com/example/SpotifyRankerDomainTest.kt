@@ -621,8 +621,13 @@ class SpotifyRankerDomainTest {
         assertEquals("Unplayed in history", plan.suggestedAdditions[0].reasonLabel)
         assertEquals("0 plays (30d) · last played 45d ago", plan.suggestedAdditions[1].reasonLabel)
 
-        // Default customizable modifier rules load cleanly and default remove threshold is 5 plays
-        assertEquals(5, com.example.data.store.ListenMoreConfig().graduateAfterPlays)
+        // Default Discovery Queue playlist ID, 2-year (730d) lookback, and 5-play remove threshold
+        val defaultDiscovery = com.example.data.store.ListenMoreConfig()
+        assertEquals("0rYK5saq445vqLcCfUYL3i", defaultDiscovery.targetPlaylistId)
+        assertEquals(730, defaultDiscovery.neglectedDays)
+        assertEquals(730, defaultDiscovery.sanitized().neglectedDays)
+        assertEquals(5, defaultDiscovery.graduateAfterPlays)
+        assertEquals(now - 730L * dayMs, com.example.domain.EffectiveScoreEngine.windowStartMs(730, now))
         val defaultRules = com.example.data.store.EloModifierRule.defaultRules()
         assertEquals(5, defaultRules.size)
         assertTrue(defaultRules.any { it.eloDelta < 0.0 })

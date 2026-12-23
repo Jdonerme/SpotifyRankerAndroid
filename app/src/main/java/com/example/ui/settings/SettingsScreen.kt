@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -39,10 +41,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -156,6 +163,26 @@ fun SettingsScreen(
     var preserveHistory by remember { mutableStateOf(true) }
     var showRedirectUriHelp by remember { mutableStateOf(false) }
     var copiedRedirect by remember { mutableStateOf(false) }
+    var recentSavedSection by remember { mutableStateOf<String?>(null) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(state.statusFeedback?.id) {
+        val feedback = state.statusFeedback ?: return@LaunchedEffect
+        recentSavedSection = feedback.sectionKey
+        snackbarHostState.currentSnackbarData?.dismiss()
+        snackbarHostState.showSnackbar(
+            message = feedback.message,
+            actionLabel = "OK",
+            duration = SnackbarDuration.Short,
+        )
+    }
+
+    LaunchedEffect(state.statusFeedback?.id, recentSavedSection) {
+        if (recentSavedSection != null) {
+            delay(1800L)
+            recentSavedSection = null
+        }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -574,12 +601,26 @@ fun SettingsScreen(
                         } else {
                             OutlinedButton(
                                 onClick = { viewModel.saveClientId(clientIdInput) },
-                                border = BorderStroke(1.dp, studio.borderStrong),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (recentSavedSection == "client_id") studio.emerald else studio.borderStrong,
+                                ),
                                 modifier = Modifier
                                     .height(48.dp)
                                     .testTag("save_client_id_button"),
                             ) {
-                                Text("Save ID", style = MaterialTheme.typography.labelLarge)
+                                if (recentSavedSection == "client_id") {
+                                    Icon(
+                                        Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = studio.emerald,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Saved", style = MaterialTheme.typography.labelLarge, color = studio.emerald)
+                                } else {
+                                    Text("Save ID", style = MaterialTheme.typography.labelLarge)
+                                }
                             }
                         }
                     }
@@ -688,7 +729,7 @@ fun SettingsScreen(
                                 viewModel.saveSinglePlaylistSettings(tier1Input, singleSeedStyleInput)
                             },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = studio.sky,
+                                containerColor = if (recentSavedSection == "single_playlist") studio.emerald else studio.sky,
                                 contentColor = MaterialTheme.colorScheme.onPrimary,
                             ),
                             modifier = Modifier
@@ -696,7 +737,13 @@ fun SettingsScreen(
                                 .height(48.dp)
                                 .testTag("save_single_playlist_button"),
                         ) {
-                            Text("Save Single-Playlist Settings", style = MaterialTheme.typography.labelLarge)
+                            if (recentSavedSection == "single_playlist") {
+                                Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Saved Single-Playlist Settings", style = MaterialTheme.typography.labelLarge)
+                            } else {
+                                Text("Save Single-Playlist Settings", style = MaterialTheme.typography.labelLarge)
+                            }
                         }
                     } else {
                         Text(
@@ -769,7 +816,13 @@ fun SettingsScreen(
                                     .height(48.dp)
                                     .testTag("save_playlists_button"),
                             ) {
-                                Text("Save Playlists", style = MaterialTheme.typography.labelLarge)
+                                if (recentSavedSection == "playlists") {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Saved Playlists", style = MaterialTheme.typography.labelLarge)
+                                } else {
+                                    Text("Save Playlists", style = MaterialTheme.typography.labelLarge)
+                                }
                             }
                             OutlinedButton(
                                 onClick = { viewModel.resetPlaylistDefaults() },
@@ -956,7 +1009,13 @@ fun SettingsScreen(
                                 .height(48.dp)
                                 .testTag("save_phase3_tuning_button"),
                         ) {
-                            Text("Save Tuning", style = MaterialTheme.typography.labelLarge)
+                            if (recentSavedSection == "tuning") {
+                                Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Saved Tuning", style = MaterialTheme.typography.labelLarge)
+                            } else {
+                                Text("Save Tuning", style = MaterialTheme.typography.labelLarge)
+                            }
                         }
                         OutlinedButton(
                             onClick = { viewModel.resetPhase3Defaults() },
@@ -1049,7 +1108,7 @@ fun SettingsScreen(
                                 )
                             },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = studio.violet,
+                                containerColor = if (recentSavedSection == "discovery") studio.emerald else studio.violet,
                                 contentColor = MaterialTheme.colorScheme.onPrimary,
                             ),
                             modifier = Modifier
@@ -1057,7 +1116,13 @@ fun SettingsScreen(
                                 .height(48.dp)
                                 .testTag("save_listen_more_config_button"),
                         ) {
-                            Text("Save Discovery Rules", style = MaterialTheme.typography.labelLarge)
+                            if (recentSavedSection == "discovery") {
+                                Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Saved Discovery Rules", style = MaterialTheme.typography.labelLarge)
+                            } else {
+                                Text("Save Discovery Rules", style = MaterialTheme.typography.labelLarge)
+                            }
                         }
                         OutlinedButton(
                             onClick = { viewModel.resetListenMoreDefaults() },
@@ -1256,8 +1321,37 @@ fun SettingsScreen(
             }
 
             item(key = "bottom_spacer") {
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(72.dp))
             }
+        }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .widthIn(max = 720.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .testTag("settings_feedback_snackbar"),
+        ) { data ->
+            val isErr = state.isStatusError
+            Snackbar(
+                snackbarData = data,
+                containerColor = if (isErr) {
+                    MaterialTheme.colorScheme.errorContainer
+                } else {
+                    studio.emeraldContainer
+                },
+                contentColor = if (isErr) {
+                    MaterialTheme.colorScheme.onErrorContainer
+                } else {
+                    studio.emerald
+                },
+                actionColor = if (isErr) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    studio.emerald
+                },
+            )
         }
     }
 }
