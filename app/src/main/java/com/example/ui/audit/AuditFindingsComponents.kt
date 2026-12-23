@@ -15,9 +15,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,21 +48,27 @@ import com.example.ui.components.openSpotifyExternalUrl
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MissingDiscrepancyCard(
     item: MissingTrackDiscrepancy,
     busyActionKey: String?,
     onAdd: () -> Unit,
+    onMoveToTier: (TierOption) -> Unit = {},
 ) {
     val studio = LocalStudioColors.current
     val context = LocalContext.current
-    val isBusy = busyActionKey == item.id
+    val isAddBusy = busyActionKey == item.id
     val anyBusy = busyActionKey != null
     val isLocal = item.track.isLocal
+    val demoteTarget = item.demoteTargetTier?.takeIf { target ->
+        item.sourceTierOptions.any { it.key != target.key }
+    }
+    val isMoveBusy = demoteTarget != null && busyActionKey == "${item.id}:move:${demoteTarget.key}"
 
     StudioCard(contentPadding = 12.dp) {
         Row(
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             AlbumArtworkThumbnail(
@@ -84,14 +91,24 @@ fun MissingDiscrepancyCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(modifier = Modifier.height(3.dp))
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Missing from ${item.targetLabel} · In ${item.sourceTiers.joinToString(", ")}",
+                    text = "Missing from ${item.targetLabel}",
                     style = MaterialTheme.typography.bodySmall,
                     color = studio.amber,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (item.sourceTiers.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "In ${item.sourceTiers.joinToString(", ")}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = studio.sky,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             if (!item.track.spotifyUrl.isNullOrBlank()) {
                 IconButton(
@@ -107,50 +124,76 @@ fun MissingDiscrepancyCard(
             }
         }
         Spacer(modifier = Modifier.height(10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = if (isLocal) Arrangement.SpaceBetween else Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (isLocal) {
-                Text(
-                    text = "Local file · add manually in Spotify",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 8.dp),
-                )
-            }
-            Button(
-                onClick = onAdd,
-                enabled = !isLocal && !anyBusy,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = studio.emerald,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ),
-                modifier = Modifier.testTag("fix_add_${item.id}"),
+        if (isLocal) {
+            LocalFileManualNotice("Local file · update manually in Spotify")
+        } else {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (isBusy) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "Add to ${item.targetLabel}",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                Button(
+                    onClick = onAdd,
+                    enabled = !anyBusy,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = studio.emerald,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    modifier = Modifier.testTag("fix_add_${item.id}"),
+                ) {
+                    if (isAddBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(15.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Add to ${item.targetLabel}",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                if (demoteTarget != null) {
+                    OutlinedButton(
+                        onClick = { onMoveToTier(demoteTarget) },
+                        enabled = !anyBusy,
+                        border = BorderStroke(1.dp, studio.amber.copy(alpha = 0.55f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.amber),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.testTag("fix_missing_move_${item.id}_${demoteTarget.key}"),
+                    ) {
+                        if (isMoveBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(15.dp),
+                                strokeWidth = 2.dp,
+                                color = studio.amber,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.DriveFileMove,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "Move to ${demoteTarget.label}",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -181,7 +224,7 @@ fun ExtraDiscrepancyCard(
 
     StudioCard(contentPadding = 12.dp) {
         Row(
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             AlbumArtworkThumbnail(
@@ -204,16 +247,23 @@ fun ExtraDiscrepancyCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(modifier = Modifier.height(3.dp))
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = if (isInLowerTier) {
-                        val lowerLabels = item.existingOtherTiers.joinToString(", ") { it.label }
-                        "In ${item.cumulativeLabel} · Currently in $lowerLabels"
-                    } else {
-                        "Extra in ${item.cumulativeLabel} · Not in any source tier"
-                    },
+                    text = "Extra in ${item.cumulativeLabel}",
                     style = MaterialTheme.typography.bodySmall,
                     color = studio.rose,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = if (isInLowerTier) {
+                        "Currently in ${item.existingOtherTiers.joinToString(", ") { it.label }}"
+                    } else {
+                        "Not in any source tier"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isInLowerTier) studio.sky else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -231,12 +281,16 @@ fun ExtraDiscrepancyCard(
         }
 
         Spacer(modifier = Modifier.height(10.dp))
+        if (item.track.isLocal) {
+            LocalFileManualNotice("Local file · add or move manually in Spotify")
+            Spacer(modifier = Modifier.height(8.dp))
+        }
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (targetTier != null) {
+            if (targetTier != null && !item.track.isLocal) {
                 Button(
                     onClick = {
                         if (isInLowerTier) {
@@ -245,7 +299,7 @@ fun ExtraDiscrepancyCard(
                             onAddToTier(targetTier)
                         }
                     },
-                    enabled = !item.track.isLocal && !anyBusy,
+                    enabled = !anyBusy,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = studio.emeraldContainer,
                         contentColor = studio.emerald,
@@ -267,7 +321,11 @@ fun ExtraDiscrepancyCard(
                         )
                     } else {
                         Icon(
-                            imageVector = if (isInLowerTier) Icons.Rounded.DriveFileMove else Icons.Rounded.Add,
+                            imageVector = if (isInLowerTier) {
+                                Icons.AutoMirrored.Rounded.DriveFileMove
+                            } else {
+                                Icons.Rounded.Add
+                            },
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                         )
@@ -279,7 +337,7 @@ fun ExtraDiscrepancyCard(
                                 "Add to $targetTierLabel"
                             },
                             style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -310,7 +368,7 @@ fun ExtraDiscrepancyCard(
                     Text(
                         text = "Remove from ${item.cumulativeLabel}",
                         style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -332,7 +390,7 @@ fun DuplicateDiscrepancyCard(
 
     StudioCard(contentPadding = 12.dp) {
         Row(
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             AlbumArtworkThumbnail(
@@ -355,13 +413,17 @@ fun DuplicateDiscrepancyCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(modifier = Modifier.height(3.dp))
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Exact duplicate across ${item.tiers.size} tiers · ${item.tiers.joinToString(" · ") { it.label }}",
+                    text = "Exact duplicate across ${item.tiers.size} tiers",
                     style = MaterialTheme.typography.bodySmall,
                     color = studio.sky,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = item.tiers.joinToString("\n") { "• ${it.label}" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             if (!item.track.spotifyUrl.isNullOrBlank()) {
@@ -401,7 +463,7 @@ fun DuplicateDiscrepancyCard(
                         Text(
                             text = "Remove from ${tier.label}",
                             style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -468,7 +530,7 @@ fun VersionDuplicateGroupCard(
                         text = occ.tier.label,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
@@ -512,5 +574,26 @@ fun VersionDuplicateGroupCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LocalFileManualNotice(message: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Info,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(15.dp),
+        )
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }

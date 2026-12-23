@@ -289,6 +289,117 @@ class AuditViewModel(
         }
     }
 
+    fun fixMoveMissingToTier(item: MissingTrackDiscrepancy, targetTier: TierOption) {
+        val fromTiers = item.sourceTierOptions.filter { it.key != targetTier.key }
+        if (fromTiers.isEmpty()) return
+
+        executeFix(actionKey = "${item.id}:move:${targetTier.key}") { token, settings ->
+            val fromLabel = fromTiers.joinToString(", ") { it.label }
+            val summary = "Move \"${item.track.name}\" from $fromLabel to ${targetTier.label}"
+
+            when {
+                settings.mockDevModeEnabled -> {
+                    container.mockDataProvider.addTrackToPlaylist(
+                        targetTier.playlistId,
+                        item.track,
+                        settings.playlistConfig,
+                    )
+                    for (sourceTier in fromTiers) {
+                        container.mockDataProvider.removeTrackFromPlaylist(
+                            sourceTier.playlistId,
+                            item.track,
+                            settings.playlistConfig,
+                        )
+                    }
+                }
+                settings.cacheModeEnabled -> {
+                    container.cacheStore.appendTrack(
+                        container.cacheStore.playlistKey(targetTier.playlistId),
+                        item.track,
+                    )
+                    val ops = buildList {
+                        add(
+                            StagedTrackOp(
+                                op = StagedEditOp.ADD_TO_PLAYLIST,
+                                targetPlaylistId = targetTier.playlistId,
+                                targetLabel = targetTier.label,
+                                track = item.track,
+                            ),
+                        )
+                        for (sourceTier in fromTiers) {
+                            container.cacheStore.removeTrack(
+                                container.cacheStore.playlistKey(sourceTier.playlistId),
+                                item.track,
+                            )
+                            add(
+                                StagedTrackOp(
+                                    op = StagedEditOp.REMOVE_FROM_PLAYLIST,
+                                    targetPlaylistId = sourceTier.playlistId,
+                                    targetLabel = sourceTier.label,
+                                    track = item.track,
+                                ),
+                            )
+                        }
+                    }
+                    container.stagedAuditCommitStore.enqueue(
+                        StagedAuditAction(
+                            id = UUID.randomUUID().toString(),
+                            summary = summary,
+                            operations = ops,
+                        ),
+                    )
+                }
+                else -> {
+                    container.apiClient.addTrackToPlaylist(token!!, targetTier.playlistId, item.track)
+                    container.cacheStore.appendTrack(
+                        container.cacheStore.playlistKey(targetTier.playlistId),
+                        item.track,
+                    )
+                    container.snapshotCache.invalidate(targetTier.playlistId)
+
+                    for (sourceTier in fromTiers) {
+                        container.apiClient.removeTrackFromPlaylist(token, sourceTier.playlistId, item.track)
+                        container.cacheStore.removeTrack(
+                            container.cacheStore.playlistKey(sourceTier.playlistId),
+                            item.track,
+                        )
+                        container.snapshotCache.invalidate(sourceTier.playlistId)
+                    }
+                }
+            }
+
+            val removedTierKeys = fromTiers.map { it.key }.toSet()
+            container.auditResultStore.updateResult { current ->
+                val remainingMissing = current.missingFromCumulative.filterNot { m ->
+                    m.id == item.id || (
+                        m.track.id == item.track.id && (
+                            (targetTier.key == "tier3" && m.targetRoleKey == "cumulative12") ||
+                                (targetTier.key == "tier4" && (m.targetRoleKey == "cumulative12" || m.targetRoleKey == "cumulative13"))
+                            )
+                        )
+                }
+                val remainingDups = current.duplicateAcrossTiers.mapNotNull { dup ->
+                    if (dup.track.id != item.track.id) {
+                        dup
+                    } else {
+                        val kept = dup.tiers.filterNot { it.key in removedTierKeys }
+                        if (kept.size <= 1) null else dup.copy(tiers = kept)
+                    }
+                }
+                current.copy(
+                    missingFromCumulative = remainingMissing,
+                    duplicateAcrossTiers = remainingDups,
+                )
+            }
+
+            when {
+                settings.mockDevModeEnabled -> "Moved \"${item.track.name}\" from $fromLabel to ${targetTier.label} (mock)"
+                settings.cacheModeEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
+                else -> "Moved \"${item.track.name}\" from $fromLabel to ${targetTier.label}"
+            }
+        }
+    }
+
     fun fixAddExtraToTier(item: ExtraTrackDiscrepancy, tier: TierOption) {
         executeFix(actionKey = "${item.id}:add:${tier.key}") { token, settings ->
             val summary = "Add \"${item.track.name}\" to ${tier.label}"

@@ -49,6 +49,8 @@ data class MissingTrackDiscrepancy(
     val targetRoleKey: String,
     val targetLabel: String,
     val targetPlaylistId: String?, // null means Liked Songs
+    val sourceTierOptions: List<TierOption> = emptyList(),
+    val demoteTargetTier: TierOption? = null,
 )
 
 @JsonClass(generateAdapter = true)

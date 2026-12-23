@@ -515,6 +515,7 @@ fun AuditScreen(
                                 item = item,
                                 busyActionKey = effectiveBusyActionKey,
                                 onAdd = { viewModel.fixAddMissing(item) },
+                                onMoveToTier = { targetTier -> viewModel.fixMoveMissingToTier(item, targetTier) },
                             )
                         }
                     }

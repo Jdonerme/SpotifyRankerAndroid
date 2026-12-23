@@ -421,20 +421,22 @@ class PlaylistAuditor(
 
         // Missing from Cumulative 1-2 (only if cumulative12 completed)
         if (completeness.cumulative12) {
-            val sourceMap = linkedMapOf<String, Pair<NormalizedTrack, MutableList<String>>>()
-            collectIntoSourceMap(sourceMap, tier1Tracks, labelFor(PlaylistRole.TIER_1))
-            collectIntoSourceMap(sourceMap, tier2Tracks, labelFor(PlaylistRole.TIER_2))
+            val sourceMap = linkedMapOf<String, Pair<NormalizedTrack, MutableList<TierOption>>>()
+            collectIntoSourceOptionMap(sourceMap, tier1Tracks, tier1Opt)
+            collectIntoSourceOptionMap(sourceMap, tier2Tracks, tier2Opt)
             for ((trackId, pair) in sourceMap) {
-                val (track, sources) = pair
+                val (track, sourceOpts) = pair
                 if (!matchesSet(track, cum12Ids)) {
                     missingList.add(
                         MissingTrackDiscrepancy(
                             id = "missing:cum12:$trackId",
                             track = track,
-                            sourceTiers = sources,
+                            sourceTiers = sourceOpts.map { it.label },
                             targetRoleKey = PlaylistRole.CUMULATIVE_12.key,
                             targetLabel = labelFor(PlaylistRole.CUMULATIVE_12),
                             targetPlaylistId = config.cumulative12Id,
+                            sourceTierOptions = sourceOpts,
+                            demoteTargetTier = tier3Opt,
                         ),
                     )
                 }
@@ -474,21 +476,23 @@ class PlaylistAuditor(
 
         // Missing from Cumulative 1-3 (only if cumulative13 configured & completed)
         if (completeness.cumulative13 && tier3Opt != null) {
-            val sourceMap = linkedMapOf<String, Pair<NormalizedTrack, MutableList<String>>>()
-            collectIntoSourceMap(sourceMap, tier1Tracks, labelFor(PlaylistRole.TIER_1))
-            collectIntoSourceMap(sourceMap, tier2Tracks, labelFor(PlaylistRole.TIER_2))
-            collectIntoSourceMap(sourceMap, tier3Tracks, labelFor(PlaylistRole.TIER_3))
+            val sourceMap = linkedMapOf<String, Pair<NormalizedTrack, MutableList<TierOption>>>()
+            collectIntoSourceOptionMap(sourceMap, tier1Tracks, tier1Opt)
+            collectIntoSourceOptionMap(sourceMap, tier2Tracks, tier2Opt)
+            collectIntoSourceOptionMap(sourceMap, tier3Tracks, tier3Opt)
             for ((trackId, pair) in sourceMap) {
-                val (track, sources) = pair
+                val (track, sourceOpts) = pair
                 if (!matchesSet(track, cum13Ids)) {
                     missingList.add(
                         MissingTrackDiscrepancy(
                             id = "missing:cum13:$trackId",
                             track = track,
-                            sourceTiers = sources,
+                            sourceTiers = sourceOpts.map { it.label },
                             targetRoleKey = PlaylistRole.CUMULATIVE_13.key,
                             targetLabel = labelFor(PlaylistRole.CUMULATIVE_13),
                             targetPlaylistId = config.cumulative13Id,
+                            sourceTierOptions = sourceOpts,
+                            demoteTargetTier = tier4Opt,
                         ),
                     )
                 }
@@ -527,26 +531,28 @@ class PlaylistAuditor(
 
         // Missing from Liked Songs (only if likedSongs completed; never flags extra)
         if (completeness.likedSongs) {
-            val sourceMap = linkedMapOf<String, Pair<NormalizedTrack, MutableList<String>>>()
-            collectIntoSourceMap(sourceMap, tier1Tracks, labelFor(PlaylistRole.TIER_1))
-            collectIntoSourceMap(sourceMap, tier2Tracks, labelFor(PlaylistRole.TIER_2))
-            if (tier3Active) {
-                collectIntoSourceMap(sourceMap, tier3Tracks, labelFor(PlaylistRole.TIER_3))
+            val sourceMap = linkedMapOf<String, Pair<NormalizedTrack, MutableList<TierOption>>>()
+            collectIntoSourceOptionMap(sourceMap, tier1Tracks, tier1Opt)
+            collectIntoSourceOptionMap(sourceMap, tier2Tracks, tier2Opt)
+            if (tier3Opt != null) {
+                collectIntoSourceOptionMap(sourceMap, tier3Tracks, tier3Opt)
             }
-            if (tier4Configured) {
-                collectIntoSourceMap(sourceMap, tier4Tracks, labelFor(PlaylistRole.TIER_4))
+            if (tier4Opt != null) {
+                collectIntoSourceOptionMap(sourceMap, tier4Tracks, tier4Opt)
             }
             for ((trackId, pair) in sourceMap) {
-                val (track, sources) = pair
+                val (track, sourceOpts) = pair
                 if (!matchesSet(track, likedIds)) {
                     missingList.add(
                         MissingTrackDiscrepancy(
                             id = "missing:liked:$trackId",
                             track = track,
-                            sourceTiers = sources,
+                            sourceTiers = sourceOpts.map { it.label },
                             targetRoleKey = PlaylistRole.LIKED_SONGS.key,
                             targetLabel = PlaylistRole.LIKED_SONGS.displayRole,
                             targetPlaylistId = null,
+                            sourceTierOptions = sourceOpts,
+                            demoteTargetTier = null,
                         ),
                     )
                 }
@@ -689,17 +695,17 @@ class PlaylistAuditor(
         return linked != null && linked in idSet
     }
 
-    private fun collectIntoSourceMap(
-        target: MutableMap<String, Pair<NormalizedTrack, MutableList<String>>>,
+    private fun collectIntoSourceOptionMap(
+        target: MutableMap<String, Pair<NormalizedTrack, MutableList<TierOption>>>,
         tracks: List<NormalizedTrack>,
-        tierLabel: String,
+        tierOption: TierOption,
     ) {
         for (track in tracks) {
             val existing = target[track.id]
             if (existing == null) {
-                target[track.id] = track to mutableListOf(tierLabel)
-            } else if (tierLabel !in existing.second) {
-                existing.second.add(tierLabel)
+                target[track.id] = track to mutableListOf(tierOption)
+            } else if (existing.second.none { it.key == tierOption.key }) {
+                existing.second.add(tierOption)
             }
         }
     }
