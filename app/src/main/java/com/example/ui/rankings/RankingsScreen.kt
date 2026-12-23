@@ -75,6 +75,7 @@ import kotlin.math.roundToInt
 fun RankingsScreen(
     viewModel: RankingsViewModel,
     onNavigateToAudit: () -> Unit,
+    onOpenTierMoveSuggestions: () -> Unit,
     onNavigateToSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -91,22 +92,6 @@ fun RankingsScreen(
         (state.settings.cacheModeEnabled && state.cacheSummary.playlistCount > 0)
 
     when (state.subView) {
-        RankingsSubView.TIER_SYNC_QUEUE -> {
-            TierSyncQueueView(
-                state = state.tierSync,
-                tuning = state.settings.phase3Config,
-                isMockMode = isMockMode,
-                isDbFrozen = isDbFrozen,
-                onToggleSelect = { viewModel.toggleTierSyncSelection(it) },
-                onSelectAll = { viewModel.selectAllTierSync() },
-                onClearAll = { viewModel.clearAllTierSync() },
-                onApplySelected = { viewModel.applySelectedTierMoves() },
-                onSimulateMockMovers = { viewModel.simulateMockBoundaryMovers() },
-                onBack = { viewModel.closeSubView() },
-                modifier = modifier,
-            )
-            return
-        }
         RankingsSubView.TIER1_AUTO_SORT -> {
             Tier1AutoSortView(
                 state = state.tier1AutoSort,
@@ -351,7 +336,7 @@ fun RankingsScreen(
             if (state.allTrackCount > 0) {
                 // Phase 3 & 4 Actions: Tier Sync, Sort Tier 1 / Sort Playlist, Listen More Smart Queue
                 item(key = "phase3_actions") {
-                    val syncCount = state.tierSync.suggestions.size
+                    val syncCount = state.tierSync.visibleSuggestions.size
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (!isSinglePlaylistMode) {
                             Row(
@@ -360,7 +345,7 @@ fun RankingsScreen(
                             ) {
                                 if (syncCount > 0) {
                                     Button(
-                                        onClick = { viewModel.openTierSyncQueue() },
+                                        onClick = onOpenTierMoveSuggestions,
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = studio.emeraldContainer,
                                             contentColor = studio.emerald,
@@ -378,14 +363,14 @@ fun RankingsScreen(
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = "Tier Sync ($syncCount)",
+                                            text = "Tier Moves ($syncCount)",
                                             style = MaterialTheme.typography.labelMedium,
                                             maxLines = 1,
                                         )
                                     }
                                 } else {
                                     OutlinedButton(
-                                        onClick = { viewModel.openTierSyncQueue() },
+                                        onClick = onOpenTierMoveSuggestions,
                                         border = BorderStroke(1.dp, studio.borderStrong),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                         modifier = Modifier
@@ -400,7 +385,7 @@ fun RankingsScreen(
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = "Tier Sync (0)",
+                                            text = "Tier Moves (0)",
                                             style = MaterialTheme.typography.labelMedium,
                                             maxLines = 1,
                                         )

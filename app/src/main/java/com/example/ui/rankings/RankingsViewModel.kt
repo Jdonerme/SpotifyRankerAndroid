@@ -22,6 +22,7 @@ import com.example.domain.Tier1ReorderPlan
 import com.example.domain.Tier1ReorderProgress
 import com.example.domain.TierSyncBatchProgress
 import com.example.domain.TierSyncBatchResult
+import com.example.domain.TierSyncDirection
 import com.example.domain.TierSyncEngine
 import com.example.domain.TierSyncSuggestion
 import java.util.Locale
@@ -57,8 +58,18 @@ enum class RankingsSortMode(val label: String) {
 
 enum class RankingsSubView {
     LEADERBOARD,
-    TIER_SYNC_QUEUE,
     TIER1_AUTO_SORT,
+}
+
+enum class SuggestionsSection(val label: String) {
+    TIER_MOVES("Tier Moves"),
+    DISCOVERY("Discovery"),
+}
+
+enum class TierMoveFilter(val label: String) {
+    ALL("All"),
+    PROMOTIONS("Promotions"),
+    DEMOTIONS("Demotions"),
 }
 
 data class RankedTrackRow(
@@ -70,13 +81,28 @@ data class RankedTrackRow(
 data class TierSyncUiState(
     val suggestions: List<TierSyncSuggestion> = emptyList(),
     val deselectedTrackIds: Set<String> = emptySet(),
+    val dismissedTrackIds: Set<String> = emptySet(),
+    val directionFilter: TierMoveFilter = TierMoveFilter.ALL,
     val isApplying: Boolean = false,
     val progress: TierSyncBatchProgress? = null,
     val lastResult: TierSyncBatchResult? = null,
     val errorMessage: String? = null,
 ) {
+    val visibleSuggestions: List<TierSyncSuggestion>
+        get() = suggestions.filter { it.track.trackId !in dismissedTrackIds }
+
+    val dismissedCount: Int
+        get() = suggestions.count { it.track.trackId in dismissedTrackIds }
+
+    val filteredSuggestions: List<TierSyncSuggestion>
+        get() = when (directionFilter) {
+            TierMoveFilter.ALL -> visibleSuggestions
+            TierMoveFilter.PROMOTIONS -> visibleSuggestions.filter { it.direction == TierSyncDirection.PROMOTE }
+            TierMoveFilter.DEMOTIONS -> visibleSuggestions.filter { it.direction == TierSyncDirection.DEMOTE }
+        }
+
     val selectedSuggestions: List<TierSyncSuggestion>
-        get() = suggestions.filter { !it.isLocalTrack && it.track.trackId !in deselectedTrackIds }
+        get() = filteredSuggestions.filter { !it.isLocalTrack && it.track.trackId !in deselectedTrackIds }
 }
 
 data class Tier1AutoSortUiState(
@@ -116,6 +142,7 @@ data class RankingsUiState(
     val selectedTier: TierFilter = TierFilter.ALL,
     val sortMode: RankingsSortMode = RankingsSortMode.PURE_ELO,
     val subView: RankingsSubView = RankingsSubView.LEADERBOARD,
+    val suggestionsSection: SuggestionsSection = SuggestionsSection.TIER_MOVES,
     val searchQuery: String = "",
     val isSeeding: Boolean = false,
     val seedProgress: SeedProgress? = null,
@@ -134,6 +161,7 @@ class RankingsViewModel(
     private val selectedTier = MutableStateFlow(TierFilter.ALL)
     private val sortMode = MutableStateFlow(RankingsSortMode.PURE_ELO)
     private val subView = MutableStateFlow(RankingsSubView.LEADERBOARD)
+    private val suggestionsSection = MutableStateFlow(SuggestionsSection.TIER_MOVES)
     private val _searchQuery = MutableStateFlow("")
     val searchQueryState: StateFlow<String> = _searchQuery.asStateFlow()
 
@@ -222,8 +250,9 @@ class RankingsViewModel(
         tierSyncControlState,
         tier1AutoSortState,
         listenMoreState,
-    ) { syncCtrl, t1State, lmState ->
-        Triple(syncCtrl, t1State, lmState)
+        suggestionsSection,
+    ) { syncCtrl, t1State, lmState, activeSection ->
+        Quad(syncCtrl, t1State, lmState, activeSection)
     }
 
     val uiState: StateFlow<RankingsUiState> = combine(
@@ -231,7 +260,7 @@ class RankingsViewModel(
         seedingFlow,
         subViewStatesFlow,
     ) { base, seed, subStates ->
-        val (syncCtrl, t1State, lmState) = subStates
+        val (syncCtrl, t1State, lmState, activeSection) = subStates
         val tuning = base.settings.phase3Config
         val isSinglePlaylist = base.settings.isSinglePlaylistMode
         val query = seed.query.trim().lowercase(Locale.US)
@@ -312,6 +341,8 @@ class RankingsViewModel(
 
         val tierCounts = mapOf(1 to t1, 2 to t2, 3 to t3, 4 to t4)
 
+        val effectiveSection = if (isSinglePlaylist) SuggestionsSection.DISCOVERY else activeSection
+
         RankingsUiState(
             authState = base.auth,
             settings = base.settings,
@@ -322,6 +353,7 @@ class RankingsViewModel(
             selectedTier = effectiveTierFilter,
             sortMode = seed.sort,
             subView = seed.activeSubView,
+            suggestionsSection = effectiveSection,
             searchQuery = seed.query,
             isSeeding = seed.seeding,
             seedProgress = seed.progress,
@@ -358,14 +390,15 @@ class RankingsViewModel(
         seedError.value = null
     }
 
-    // ---- Phase 3 Navigation ----
+    // ---- Suggestions & Auto-Sort Navigation ----
 
-    fun openTierSyncQueue() {
-        tierSyncControlState.value = tierSyncControlState.value.copy(
-            lastResult = null,
-            errorMessage = null,
-        )
-        subView.value = RankingsSubView.TIER_SYNC_QUEUE
+    fun selectSuggestionsSection(section: SuggestionsSection) {
+        if (section == SuggestionsSection.TIER_MOVES) {
+            tierSyncControlState.value = tierSyncControlState.value.copy(
+                errorMessage = null,
+            )
+        }
+        suggestionsSection.value = section
     }
 
     fun openTier1AutoSort() {
@@ -378,7 +411,24 @@ class RankingsViewModel(
         subView.value = RankingsSubView.LEADERBOARD
     }
 
-    // ---- Phase 3 Tier Sync Queue Controls ----
+    // ---- Tier Move Suggestions Controls ----
+
+    fun setTierMoveFilter(filter: TierMoveFilter) {
+        tierSyncControlState.value = tierSyncControlState.value.copy(directionFilter = filter)
+    }
+
+    fun dismissTierMove(trackId: String) {
+        val curr = tierSyncControlState.value
+        tierSyncControlState.value = curr.copy(
+            dismissedTrackIds = curr.dismissedTrackIds + trackId,
+        )
+    }
+
+    fun restoreDismissedTierMoves() {
+        tierSyncControlState.value = tierSyncControlState.value.copy(
+            dismissedTrackIds = emptySet(),
+        )
+    }
 
     fun toggleTierSyncSelection(trackId: String) {
         val curr = tierSyncControlState.value
@@ -388,12 +438,17 @@ class RankingsViewModel(
     }
 
     fun selectAllTierSync() {
-        tierSyncControlState.value = tierSyncControlState.value.copy(deselectedTrackIds = emptySet())
+        val visibleIds = uiState.value.tierSync.filteredSuggestions.map { it.track.trackId }.toSet()
+        tierSyncControlState.value = tierSyncControlState.value.copy(
+            deselectedTrackIds = tierSyncControlState.value.deselectedTrackIds - visibleIds,
+        )
     }
 
     fun clearAllTierSync() {
-        val allIds = uiState.value.tierSync.suggestions.map { it.track.trackId }.toSet()
-        tierSyncControlState.value = tierSyncControlState.value.copy(deselectedTrackIds = allIds)
+        val visibleIds = uiState.value.tierSync.filteredSuggestions.map { it.track.trackId }.toSet()
+        tierSyncControlState.value = tierSyncControlState.value.copy(
+            deselectedTrackIds = tierSyncControlState.value.deselectedTrackIds + visibleIds,
+        )
     }
 
     fun applySelectedTierMoves() {
@@ -482,6 +537,8 @@ class RankingsViewModel(
             }
             tierSyncControlState.value = tierSyncControlState.value.copy(
                 deselectedTrackIds = emptySet(),
+                dismissedTrackIds = emptySet(),
+                directionFilter = TierMoveFilter.ALL,
                 lastResult = null,
                 errorMessage = null,
             )
@@ -757,6 +814,11 @@ class RankingsViewModel(
                     )
                 }
                 lastSeedSummary.value = summary
+                tierSyncControlState.value = tierSyncControlState.value.copy(
+                    dismissedTrackIds = emptySet(),
+                    deselectedTrackIds = emptySet(),
+                    lastResult = null,
+                )
             } catch (err: Exception) {
                 seedError.value = err.message ?: "Elo seeding failed."
             } finally {

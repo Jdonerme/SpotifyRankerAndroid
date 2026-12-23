@@ -61,6 +61,7 @@ import com.example.ui.audit.AuditViewModel
 import com.example.ui.rankings.RankingsScreen
 import com.example.ui.rankings.RankingsViewModel
 import com.example.ui.rankings.SuggestionsScreen
+import com.example.ui.rankings.SuggestionsSection
 import com.example.ui.sessions.SessionsScreen
 import com.example.ui.sessions.SessionsViewModel
 import com.example.ui.settings.SettingsScreen
@@ -286,6 +287,10 @@ fun SpotifyRankerShell(
                                 RankingsScreen(
                                     viewModel = rankingsViewModel,
                                     onNavigateToAudit = { navigateToTab(AppTab.AUDIT) },
+                                    onOpenTierMoveSuggestions = {
+                                        rankingsViewModel.selectSuggestionsSection(SuggestionsSection.TIER_MOVES)
+                                        navigateToTab(AppTab.SUGGESTIONS)
+                                    },
                                     onNavigateToSettings = { navigateToTab(AppTab.SETTINGS) },
                                 )
                             }

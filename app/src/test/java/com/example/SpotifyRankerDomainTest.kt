@@ -621,11 +621,42 @@ class SpotifyRankerDomainTest {
         assertEquals("Unplayed in history", plan.suggestedAdditions[0].reasonLabel)
         assertEquals("0 plays (30d) · last played 45d ago", plan.suggestedAdditions[1].reasonLabel)
 
-        // Default customizable modifier rules load cleanly and sanitize share URLs
+        // Default customizable modifier rules load cleanly and default remove threshold is 5 plays
+        assertEquals(5, com.example.data.store.ListenMoreConfig().graduateAfterPlays)
         val defaultRules = com.example.data.store.EloModifierRule.defaultRules()
         assertEquals(5, defaultRules.size)
         assertTrue(defaultRules.any { it.eloDelta < 0.0 })
         assertTrue(defaultRules.any { it.excludeTier1 })
+
+        // TierSyncUiState direction filter and per-song dismiss exclude hidden moves from selection
+        val promo = com.example.domain.TierSyncSuggestion(
+            track = sampleTrackElo("p1", "Rising", tier = 2, elo = 1660.0, rd = 100.0, matches = 6),
+            fromTier = 2,
+            toTier = 1,
+            direction = com.example.domain.TierSyncDirection.PROMOTE,
+            boundaryElo = 1600.0,
+            marginPastBoundaryElo = 60.0,
+            affectedCumulativeLabels = emptyList(),
+            isLocalTrack = false,
+        )
+        val demo = com.example.domain.TierSyncSuggestion(
+            track = sampleTrackElo("d1", "Falling", tier = 2, elo = 1340.0, rd = 100.0, matches = 6),
+            fromTier = 2,
+            toTier = 3,
+            direction = com.example.domain.TierSyncDirection.DEMOTE,
+            boundaryElo = 1400.0,
+            marginPastBoundaryElo = 60.0,
+            affectedCumulativeLabels = listOf("−Cum 1–2"),
+            isLocalTrack = false,
+        )
+        val uiState = com.example.ui.rankings.TierSyncUiState(
+            suggestions = listOf(promo, demo),
+            dismissedTrackIds = setOf("d1"),
+            directionFilter = com.example.ui.rankings.TierMoveFilter.PROMOTIONS,
+        )
+        assertEquals(1, uiState.dismissedCount)
+        assertEquals(listOf("p1"), uiState.visibleSuggestions.map { it.track.trackId })
+        assertEquals(listOf("p1"), uiState.selectedSuggestions.map { it.track.trackId })
     }
 
     @Test
