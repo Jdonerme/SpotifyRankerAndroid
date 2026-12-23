@@ -420,7 +420,6 @@ fun DraggableRankingTrackRow(
     val haptic = LocalHapticFeedback.current
     val entity = row.entity
     val breakdown = row.scoreBreakdown
-    val deltaRounded = entity.modifierDelta.roundToInt()
     val dynamicDeltaRounded = breakdown.netDynamicDelta.roundToInt()
     val showEffective = sortMode == RankingsSortMode.EFFECTIVE_SCORE
 
@@ -603,15 +602,6 @@ fun DraggableRankingTrackRow(
                             fontWeight = FontWeight.Medium,
                         ),
                         color = if (dynamicDeltaRounded > 0) studio.emerald else studio.muted,
-                    )
-                } else if (deltaRounded != 0) {
-                    Text(
-                        text = formatSignedDelta(entity.modifierDelta),
-                        style = MonoTabularStyle.copy(
-                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                        color = if (deltaRounded > 0) studio.emerald else studio.amber,
                     )
                 }
             }
