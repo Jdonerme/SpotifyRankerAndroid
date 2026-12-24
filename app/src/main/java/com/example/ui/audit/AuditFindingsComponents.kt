@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.api.NormalizedTrack
 import com.example.domain.DuplicateTrackDiscrepancy
 import com.example.domain.ExtraTrackDiscrepancy
 import com.example.domain.MissingTrackDiscrepancy
@@ -64,7 +65,7 @@ fun MissingDiscrepancyCard(
     val context = LocalContext.current
     val isAddBusy = busyActionKey == item.id
     val anyBusy = busyActionKey != null
-    val isLocal = item.track.isLocal
+    val isLocal = item.track.isLocalTrack()
     val effectiveSources = resolvedSourceTiers.ifEmpty { item.sourceTierOptions }
     val demoteTarget = resolvedDemoteTarget?.takeIf { target ->
         effectiveSources.any { it.key != target.key }
@@ -323,9 +324,13 @@ fun ExtraDiscrepancyCard(
             }
         }
 
+        val isLocal = item.track.isLocalTrack()
         Spacer(modifier = Modifier.height(10.dp))
-        if (item.track.isLocal) {
-            LocalFileManualNotice("Local file · add or move manually in Spotify")
+        if (isLocal) {
+            LocalFileManualNotice(
+                message = "Local file · add or move manually in Spotify",
+                modifier = Modifier.testTag("local_file_notice_${item.id}"),
+            )
             Spacer(modifier = Modifier.height(8.dp))
         }
         FlowRow(
@@ -333,7 +338,7 @@ fun ExtraDiscrepancyCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (targetTier != null && !item.track.isLocal) {
+            if (targetTier != null && !isLocal) {
                 Button(
                     onClick = {
                         if (isInLowerTier) {
@@ -481,34 +486,44 @@ fun DuplicateDiscrepancyCard(
             }
         }
 
+        val isLocal = item.track.isLocalTrack()
         Spacer(modifier = Modifier.height(10.dp))
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            for (tier in item.tiers) {
-                val isBusy = busyActionKey == "${item.id}:remove:${tier.key}"
-                OutlinedButton(
-                    onClick = { onRemoveFromTier(tier) },
-                    enabled = !anyBusy,
-                    border = BorderStroke(1.dp, studio.sky.copy(alpha = 0.45f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.sky),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier.testTag("fix_dup_remove_${item.id}_${tier.key}"),
-                ) {
-                    if (isBusy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp,
-                            color = studio.sky,
-                        )
-                    } else {
-                        Text(
-                            text = "Remove from ${tier.label}",
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+        if (isLocal) {
+            LocalFileManualNotice(
+                message = "Local file · remove manually in Spotify",
+                modifier = Modifier.testTag("local_file_notice_${item.id}"),
+            )
+        } else {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (tier in item.tiers) {
+                    val isBusy = busyActionKey == "${item.id}:remove:${tier.key}"
+                    OutlinedButton(
+                        onClick = { onRemoveFromTier(tier) },
+                        enabled = !anyBusy,
+                        border = BorderStroke(1.dp, studio.sky.copy(alpha = 0.45f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.sky),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("fix_dup_remove_${item.id}_${tier.key}"),
+                    ) {
+                        if (isBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = studio.sky,
+                            )
+                        } else {
+                            Text(
+                                text = "Remove from ${tier.label}",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -551,7 +566,8 @@ fun VersionDuplicateGroupCard(
                 )
             }
             val isBusy = busyActionKey == "${group.id}:remove:${occ.occurrenceId}"
-            val sourceLabel = if (occ.track.isLocal) {
+            val isOccLocal = occ.track.isLocalTrack()
+            val sourceLabel = if (isOccLocal) {
                 "Local file"
             } else {
                 occ.track.albumName.ifBlank { "Spotify track" }
@@ -597,33 +613,50 @@ fun VersionDuplicateGroupCard(
                         )
                     }
                 }
-                OutlinedButton(
-                    onClick = { onRemoveOccurrence(occ) },
-                    enabled = !anyBusy,
-                    border = BorderStroke(1.dp, studio.violet.copy(alpha = 0.5f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.violet),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier.testTag("fix_ver_remove_${occ.occurrenceId}"),
-                ) {
-                    if (isBusy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp,
-                            color = studio.violet,
-                        )
-                    } else {
-                        Text("Remove", style = MaterialTheme.typography.labelMedium)
+                if (!isOccLocal) {
+                    OutlinedButton(
+                        onClick = { onRemoveOccurrence(occ) },
+                        enabled = !anyBusy,
+                        border = BorderStroke(1.dp, studio.violet.copy(alpha = 0.5f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.violet),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("fix_ver_remove_${occ.occurrenceId}"),
+                    ) {
+                        if (isBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = studio.violet,
+                            )
+                        } else {
+                            Text("Remove", style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
+            }
+            if (isOccLocal) {
+                Spacer(modifier = Modifier.height(6.dp))
+                LocalFileManualNotice(
+                    message = "Local file · remove manually in Spotify",
+                    modifier = Modifier.testTag("local_file_notice_${occ.occurrenceId}"),
+                )
             }
         }
     }
 }
 
+private fun NormalizedTrack.isLocalTrack(): Boolean =
+    isLocal || uri.startsWith("spotify:local:") || id.startsWith("local:")
+
 @Composable
-private fun LocalFileManualNotice(message: String) {
+private fun LocalFileManualNotice(
+    message: String,
+    modifier: Modifier = Modifier,
+) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {

@@ -73,6 +73,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.example.domain.formatCappedPlayCount
+import com.example.domain.formatCappedPlaysLabel
 import com.example.ui.components.AlbumArtworkThumbnail
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatElo
@@ -819,14 +821,14 @@ fun DraggableRankingTrackRow(
                         SecondaryStatPill("Tier ${entity.currentTier}")
                     }
                     SecondaryStatPill("RD ${entity.ratingDeviation.roundToInt()}")
-                    SecondaryStatPill("${entity.matchCount} matches")
+                    SecondaryStatPill("${entity.matchCount} ${if (entity.matchCount == 1) "match" else "matches"}")
                     val playsLabel = when {
                         showEffective && breakdown.isOverplayed ->
-                            "${breakdown.recentPlays} recent · shielded"
+                            "${formatCappedPlaysLabel(breakdown.recentPlays, recent = true)} · shielded"
                         showEffective && breakdown.recentPlays > 0 ->
-                            "${breakdown.recentPlays} recent / ${entity.playCount} plays"
+                            formatCappedPlaysLabel(breakdown.recentPlays, recent = true)
                         else ->
-                            "${entity.playCount} plays"
+                            formatCappedPlaysLabel(entity.playCount)
                     }
                     SecondaryStatPill(playsLabel)
                 }
@@ -961,16 +963,17 @@ fun TrackDetailBottomSheet(
                 )
                 DetailMetricTile(
                     label = "Total Plays",
-                    value = "${entity.playCount}",
+                    value = formatCappedPlayCount(entity.playCount),
                     accentColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
+                val cappedRecentPlays = formatCappedPlayCount(breakdown.recentPlays)
                 DetailMetricTile(
                     label = "Boost (${recentBoostWindowDays}d)",
                     value = if (breakdown.momentumBoost > 0.5) {
-                        "${breakdown.recentPlays} (+${breakdown.momentumBoost.roundToInt()})"
+                        "$cappedRecentPlays (+${breakdown.momentumBoost.roundToInt()})"
                     } else {
-                        "${breakdown.recentPlays}"
+                        cappedRecentPlays
                     },
                     accentColor = if (breakdown.momentumBoost > 0.5) studio.sky else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
@@ -982,12 +985,13 @@ fun TrackDetailBottomSheet(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val fatigueLabel = formatCappedPlaysLabel(breakdown.fatiguePlays)
                     DetailMetricTile(
                         label = "Ear Fatigue (${earFatigueWindowDays}d)",
                         value = if (breakdown.isOverplayed) {
-                            "${breakdown.fatiguePlays} plays · shield on"
+                            "$fatigueLabel · shield on"
                         } else {
-                            "${breakdown.fatiguePlays} plays · fresh"
+                            "$fatigueLabel · fresh"
                         },
                         accentColor = if (breakdown.isOverplayed) studio.amber else MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f),

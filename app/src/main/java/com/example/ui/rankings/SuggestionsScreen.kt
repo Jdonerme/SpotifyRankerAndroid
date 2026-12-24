@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.ListenMoreCandidate
 import com.example.domain.ListenMoreGraduation
+import com.example.domain.formatCappedPlaysLabel
 import com.example.ui.components.AlbumArtworkThumbnail
 import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
@@ -676,7 +677,7 @@ private fun DiscoveryClearRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${graduation.recentPlays} recent plays · Ready to clear",
+                    text = "${formatCappedPlaysLabel(graduation.recentPlays, recent = true)} · Ready to clear",
                     style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                     color = studio.sky,
                 )

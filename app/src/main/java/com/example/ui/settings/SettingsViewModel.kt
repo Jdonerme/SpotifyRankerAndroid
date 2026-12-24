@@ -26,12 +26,15 @@ import com.example.domain.DriveBackupEngine
 import com.example.domain.HistorySyncWorker
 import com.example.domain.StagedDriveBackup
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class SettingsStatusFeedback(
     val id: Long,
@@ -63,6 +66,7 @@ data class SettingsUiState(
     val cacheSummary: CacheSummary = CacheSummary(),
     val trackCount: Int = 0,
     val isBusy: Boolean = false,
+    val triggeringModifierRuleId: String? = null,
     val pendingImportPreview: BackupPreview? = null,
     val statusFeedback: SettingsStatusFeedback? = null,
     val driveState: DriveBackupUiState = DriveBackupUiState(),
@@ -80,6 +84,7 @@ class SettingsViewModel(
 
     private val feedbackIdGen = AtomicLong(0L)
     private val isBusy = MutableStateFlow(false)
+    private val triggeringModifierRuleId = MutableStateFlow<String?>(null)
     private val pendingImportPreview = MutableStateFlow<BackupPreview?>(null)
     private val statusFeedback = MutableStateFlow<SettingsStatusFeedback?>(null)
     private val driveUiState = MutableStateFlow(DriveBackupUiState())
@@ -94,6 +99,11 @@ class SettingsViewModel(
         val tracks: Int,
     )
 
+    private data class ActivityState(
+        val isBusy: Boolean,
+        val triggeringRuleId: String?,
+    )
+
     private val coreFlow = combine(
         container.authManager.authState,
         container.settingsStore.settingsFlow,
@@ -103,19 +113,27 @@ class SettingsViewModel(
         CoreSettings(auth, settings, cache, tracks)
     }
 
+    private val activityFlow = combine(
+        isBusy,
+        triggeringModifierRuleId,
+    ) { busy, triggeringId ->
+        ActivityState(isBusy = busy, triggeringRuleId = triggeringId)
+    }
+
     val uiState: StateFlow<SettingsUiState> = combine(
         coreFlow,
-        isBusy,
+        activityFlow,
         pendingImportPreview,
         statusFeedback,
         driveUiState,
-    ) { core, busy, preview, feedback, drive ->
+    ) { core, activity, preview, feedback, drive ->
         SettingsUiState(
             authState = core.auth,
             settings = core.settings,
             cacheSummary = core.cache,
             trackCount = core.tracks,
-            isBusy = busy,
+            isBusy = activity.isBusy,
+            triggeringModifierRuleId = activity.triggeringRuleId,
             pendingImportPreview = preview,
             statusFeedback = feedback,
             driveState = drive,
@@ -195,11 +213,13 @@ class SettingsViewModel(
             val clean = rule.sanitized()
             val current = container.settingsStore.current().modifierRules
             val exists = current.any { it.id == clean.id }
-            val updated = if (exists) {
-                current.map { if (it.id == clean.id) clean else it }
-            } else {
-                current + clean
-            }
+            val updated = EloModifierRule.sortByEloDelta(
+                if (exists) {
+                    current.map { if (it.id == clean.id) clean else it }
+                } else {
+                    current + clean
+                },
+            )
             container.settingsStore.updateModifierRules(updated)
             if (exists) {
                 emitStatus("Updated modifier rule \"${clean.name}\".")
@@ -223,6 +243,62 @@ class SettingsViewModel(
         viewModelScope.launch {
             container.settingsStore.updateModifierRules(EloModifierRule.defaultRules())
             emitStatus("Elo modifier rules restored to defaults.")
+        }
+    }
+
+    fun triggerModifierRuleNow(rule: EloModifierRule) {
+        if (triggeringModifierRuleId.value != null || isBusy.value) return
+        viewModelScope.launch {
+            triggeringModifierRuleId.value = rule.id
+            try {
+                val settings = container.settingsStore.current()
+                val auth = container.authManager.authState.value
+                val accessToken = if (!settings.mockDevModeEnabled && auth.isConnected) {
+                    container.authManager.getValidAccessToken(settings.clientId)
+                } else {
+                    null
+                }
+
+                val summary = withContext(Dispatchers.IO) {
+                    container.eloSeedingEngine.applySingleModifierRule(
+                        accessToken = accessToken,
+                        rule = rule,
+                        playlistConfig = settings.playlistConfig,
+                        modifierConfig = settings.modifierConfig,
+                        cacheModeEnabled = settings.cacheModeEnabled,
+                        mockDevModeEnabled = settings.mockDevModeEnabled,
+                        freezeLocalDb = settings.freezeLocalDb,
+                    )
+                }
+
+                val rounded = summary.eloDelta.roundToInt()
+                val deltaText = if (rounded >= 0) "+$rounded Elo" else "$rounded Elo"
+                val songWord = if (summary.updatedCount == 1) "song" else "songs"
+                val details = buildList {
+                    if (summary.skippedTier1Count > 0) add("${summary.skippedTier1Count} Tier 1 skipped")
+                    if (summary.notInDatabaseCount > 0) add("${summary.notInDatabaseCount} not in DB")
+                }
+                val suffix = if (details.isNotEmpty()) " (${details.joinToString(", ")})" else ""
+                if (summary.updatedCount == 0) {
+                    emitStatus(
+                        "No seeded songs updated for \"${summary.ruleName}\"$suffix.",
+                        sectionKey = "modifiers",
+                    )
+                } else {
+                    emitStatus(
+                        "Applied \"${summary.ruleName}\" ($deltaText) to ${summary.updatedCount} $songWord$suffix.",
+                        sectionKey = "modifiers",
+                    )
+                }
+            } catch (err: Exception) {
+                emitStatus(
+                    err.message ?: "Failed to trigger modifier rule \"${rule.name}\".",
+                    isError = true,
+                    sectionKey = "modifiers",
+                )
+            } finally {
+                triggeringModifierRuleId.value = null
+            }
         }
     }
 
@@ -254,12 +330,13 @@ class SettingsViewModel(
 
     fun setBackgroundSyncMinutes(context: Context, minutes: Int) {
         viewModelScope.launch {
-            container.settingsStore.updateBackgroundSyncMinutes(minutes)
-            HistorySyncWorker.schedulePeriodic(context, minutes)
-            if (minutes <= 0) {
+            val normalized = AppSettings.normalizeBackgroundSyncMinutes(minutes)
+            container.settingsStore.updateBackgroundSyncMinutes(normalized)
+            HistorySyncWorker.schedulePeriodic(context, normalized)
+            if (normalized <= 0) {
                 emitStatus("Background play sync turned off.")
             } else {
-                emitStatus("Background play sync scheduled every ${minutes}m.")
+                emitStatus("Background play sync scheduled every ${AppSettings.formatSyncInterval(normalized)}.")
             }
         }
     }

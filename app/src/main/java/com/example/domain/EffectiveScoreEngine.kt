@@ -137,3 +137,22 @@ object EffectiveScoreEngine {
         return nowMs - clampedDays.toLong() * MS_PER_DAY
     }
 }
+
+/**
+ * Display-only cap for per-track play counts across the UI.
+ * Underlying play counts remain uncapped for Effective Score and Ear Fatigue calculations.
+ */
+const val PLAY_COUNT_DISPLAY_CAP = 10
+
+fun formatCappedPlayCount(count: Int): String {
+    val safe = count.coerceAtLeast(0)
+    return if (safe >= PLAY_COUNT_DISPLAY_CAP) "${PLAY_COUNT_DISPLAY_CAP}+" else safe.toString()
+}
+
+fun formatCappedPlaysLabel(count: Int, recent: Boolean = false): String {
+    val safe = count.coerceAtLeast(0)
+    val num = formatCappedPlayCount(safe)
+    val word = if (safe == 1) "play" else "plays"
+    return if (recent) "$num recent $word" else "$num $word"
+}
+

@@ -61,6 +61,24 @@ data class SeedSummary(
     val isSinglePlaylistMode: Boolean = false,
 )
 
+data class ModifierRuleApplySummary(
+    val ruleName: String,
+    val eloDelta: Double,
+    val totalPlaylistTracks: Int,
+    val updatedCount: Int,
+    val skippedTier1Count: Int,
+    val notInDatabaseCount: Int,
+    val fromCache: Boolean,
+    val sourceNote: String?,
+)
+
+data class SingleModifierComputeResult(
+    val updatedTracks: List<TrackEloEntity>,
+    val totalUniquePlaylistTracks: Int,
+    val skippedTier1Count: Int,
+    val notInDatabaseCount: Int,
+)
+
 /**
  * Phase 1 Elo Seeding Engine:
  * - Supports Phase 1A Offline / Mock Dev Mode (0 API calls) and Room `snapshot_id` caching
@@ -667,6 +685,74 @@ class EloSeedingEngine(
         )
     }
 
+    /**
+     * Fetches a single Elo modifier rule's playlist and applies its Elo adjustment directly to all
+     * matching songs already in the local Room database — without re-seeding globally or resetting
+     * match history, RD, or play counts.
+     */
+    suspend fun applySingleModifierRule(
+        accessToken: String?,
+        rule: com.example.data.store.EloModifierRule,
+        playlistConfig: PlaylistConfig,
+        modifierConfig: ModifierPlaylistConfig = ModifierPlaylistConfig(),
+        cacheModeEnabled: Boolean,
+        mockDevModeEnabled: Boolean = false,
+        freezeLocalDb: Boolean = false,
+    ): ModifierRuleApplySummary {
+        if (freezeLocalDb) {
+            throw IllegalStateException(
+                "Local Room DB is frozen in Settings. Turn off \"Freeze Local Room DB\" to apply modifier rules.",
+            )
+        }
+
+        val cleanRule = rule.sanitized()
+        if (cleanRule.playlistId.isBlank()) {
+            throw IllegalStateException("This modifier rule has no Spotify playlist ID configured.")
+        }
+
+        val existingTracks = rankerDao.getAllTracksOnce()
+        if (existingTracks.isEmpty()) {
+            throw IllegalStateException("Your Elo database is empty. Seed your database before triggering a modifier rule.")
+        }
+
+        val fetched = fetchPlaylistTracks(
+            accessToken = accessToken,
+            playlistId = cleanRule.playlistId,
+            playlistConfig = playlistConfig.sanitized(),
+            modifierConfig = modifierConfig.sanitized(),
+            cacheModeEnabled = cacheModeEnabled,
+            mockDevModeEnabled = mockDevModeEnabled,
+            priorLiveCount = 0,
+            onPage = { _, _ -> },
+            onRateLimit = { _, _, _ -> },
+        )
+
+        val now = System.currentTimeMillis()
+        val computed = computeSingleModifierUpdates(
+            rule = cleanRule,
+            playlistTracks = fetched.tracks,
+            existingTracks = existingTracks,
+            nowMs = now,
+        )
+
+        if (computed.updatedTracks.isNotEmpty()) {
+            for (chunk in computed.updatedTracks.chunked(500)) {
+                rankerDao.upsertTracks(chunk)
+            }
+        }
+
+        return ModifierRuleApplySummary(
+            ruleName = cleanRule.name,
+            eloDelta = cleanRule.eloDelta,
+            totalPlaylistTracks = computed.totalUniquePlaylistTracks,
+            updatedCount = computed.updatedTracks.size,
+            skippedTier1Count = computed.skippedTier1Count,
+            notInDatabaseCount = computed.notInDatabaseCount,
+            fromCache = fetched.fromCache,
+            sourceNote = fetched.sourceNote,
+        )
+    }
+
     companion object {
         const val TIER_1_TOP_ELO = 2000.0
         const val TIER_1_BOTTOM_ELO = 1600.0
@@ -705,6 +791,60 @@ class EloSeedingEngine(
         ): Double {
             if (useNeutral1500) return NEUTRAL_SINGLE_PLAYLIST_ELO
             return computeTier1BaseElo(position, totalCount)
+        }
+
+        /**
+         * Pure helper that computes updated [TrackEloEntity] rows when triggering a single
+         * modifier rule on demand, preserving all match counts, RD, and play history.
+         */
+        fun computeSingleModifierUpdates(
+            rule: com.example.data.store.EloModifierRule,
+            playlistTracks: List<NormalizedTrack>,
+            existingTracks: List<TrackEloEntity>,
+            nowMs: Long = System.currentTimeMillis(),
+        ): SingleModifierComputeResult {
+            val cleanRule = rule.sanitized()
+            val existingById = existingTracks.associateBy { it.trackId }
+            val existingByUri = existingTracks.associateBy { it.uri }
+
+            val seenPlaylistIds = mutableSetOf<String>()
+            val appliedTrackIds = mutableSetOf<String>()
+            val updatedTracks = mutableListOf<TrackEloEntity>()
+            var skippedTier1Count = 0
+            var notInDatabaseCount = 0
+
+            for (track in playlistTracks) {
+                if (!seenPlaylistIds.add(track.id)) continue
+                val existing = existingById[track.id]
+                    ?: track.linkedFromId?.let { existingById[it] }
+                    ?: existingByUri[track.uri]
+
+                if (existing == null) {
+                    notInDatabaseCount += 1
+                    continue
+                }
+                if (!appliedTrackIds.add(existing.trackId)) continue
+
+                if (cleanRule.excludeTier1 && existing.currentTier == 1) {
+                    skippedTier1Count += 1
+                    continue
+                }
+
+                updatedTracks.add(
+                    existing.copy(
+                        elo = existing.elo + cleanRule.eloDelta,
+                        modifierDelta = existing.modifierDelta + cleanRule.eloDelta,
+                        updatedAt = nowMs,
+                    ),
+                )
+            }
+
+            return SingleModifierComputeResult(
+                updatedTracks = updatedTracks,
+                totalUniquePlaylistTracks = seenPlaylistIds.size,
+                skippedTier1Count = skippedTier1Count,
+                notInDatabaseCount = notInDatabaseCount,
+            )
         }
     }
 }

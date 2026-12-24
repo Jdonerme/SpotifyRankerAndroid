@@ -6,6 +6,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -90,6 +92,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
@@ -1123,6 +1126,11 @@ fun SettingsScreen(
                         onUpsertRule = { viewModel.upsertModifierRule(it) },
                         onDeleteRule = { viewModel.deleteModifierRule(it) },
                         onResetDefaults = { viewModel.resetModifierRulesToDefaults() },
+                        triggeringRuleId = state.triggeringModifierRuleId,
+                        isAnyBusy = state.isBusy,
+                        hasSeededTracks = state.trackCount > 0,
+                        isDbFrozen = state.settings.freezeLocalDb,
+                        onTriggerRule = { viewModel.triggerModifierRuleNow(it) },
                     )
                 }
             }
@@ -1573,17 +1581,17 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Polls Spotify's last 50 played tracks automatically via battery-friendly WorkManager (15m catches up to ~200 plays/hr with zero special OS permissions).",
+                        text = "Polls Spotify's last 50 played tracks automatically via battery-friendly WorkManager (30m, 1h, 6h, 1d, or Off — zero special OS permissions).",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        val cadences = listOf(15 to "15m", 30 to "30m", 45 to "45m", 0 to "Off")
-                        for ((mins, label) in cadences) {
+                        for ((mins, label) in AppSettings.BACKGROUND_SYNC_OPTIONS) {
                             FilterChip(
                                 selected = state.settings.backgroundSyncMinutes == mins,
                                 onClick = { viewModel.setBackgroundSyncMinutes(context, mins) },
@@ -1592,7 +1600,9 @@ fun SettingsScreen(
                                     selectedContainerColor = studio.emeraldContainer,
                                     selectedLabelColor = studio.emerald,
                                 ),
-                                modifier = Modifier.testTag("bg_sync_chip_$mins"),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("bg_sync_chip_$mins"),
                             )
                         }
                     }

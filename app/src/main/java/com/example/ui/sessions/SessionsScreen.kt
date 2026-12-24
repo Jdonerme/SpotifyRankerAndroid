@@ -52,6 +52,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.db.FavoriteEntityType
 import com.example.data.db.RankingSessionEntity
+import com.example.data.store.AppSettings
+import com.example.domain.PairwiseMatchmaker
 import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatTimestamp
@@ -469,7 +471,7 @@ fun SessionsScreen(
                                     } else if (state.settings.backgroundSyncMinutes <= 0) {
                                         "Auto-sync off · Last sync ${formatTimestamp(state.settings.lastHistorySyncMs)}"
                                     } else {
-                                        "Auto-syncs every ${state.settings.backgroundSyncMinutes}m · Last sync ${formatTimestamp(state.settings.lastHistorySyncMs)}"
+                                        "Auto-syncs every ${AppSettings.formatSyncInterval(state.settings.backgroundSyncMinutes)} · Last sync ${formatTimestamp(state.settings.lastHistorySyncMs)}"
                                     },
                                     style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                                     color = if (isMockMode) studio.amber else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -693,7 +695,8 @@ private fun PendingSessionCard(
                     modifier = Modifier.size(16.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Rank (5–8)", style = MaterialTheme.typography.labelMedium)
+                val recommendedPairs = PairwiseMatchmaker.recommendedSessionBurstCount(item.previewTracks.size)
+                Text("Rank ($recommendedPairs)", style = MaterialTheme.typography.labelMedium)
             }
 
             if (item.canDragReorder) {

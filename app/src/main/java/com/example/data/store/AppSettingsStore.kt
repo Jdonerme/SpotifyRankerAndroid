@@ -60,6 +60,29 @@ data class AppSettings(
         const val SEED_STYLE_PLAYLIST_ORDER = "PLAYLIST_ORDER"
 
         const val DEFAULT_BACKGROUND_SYNC_MINUTES = 30
+
+        val BACKGROUND_SYNC_OPTIONS: List<Pair<Int, String>> = listOf(
+            30 to "30m",
+            60 to "1h",
+            360 to "6h",
+            1440 to "1d",
+            0 to "Off",
+        )
+
+        fun normalizeBackgroundSyncMinutes(minutes: Int): Int = when {
+            minutes <= 0 -> 0
+            minutes <= 45 -> 30
+            minutes <= 180 -> 60
+            minutes <= 720 -> 360
+            else -> 1440
+        }
+
+        fun formatSyncInterval(minutes: Int): String = when {
+            minutes <= 0 -> "Off"
+            minutes % 1440 == 0 -> "${minutes / 1440}d"
+            minutes % 60 == 0 -> "${minutes / 60}h"
+            else -> "${minutes}m"
+        }
     }
 }
 
@@ -162,9 +185,11 @@ class AppSettingsStore(
             demoteId = prefs[Keys.MOD_DEMOTE_ID] ?: ModifierPlaylistConfig.DEFAULT_DEMOTE_ID,
         )
 
-        val resolvedRules = prefs[Keys.MODIFIER_RULES_JSON]?.let { rawJson ->
-            runCatching { modifierListAdapter.fromJson(rawJson) }.getOrNull()
-        } ?: EloModifierRule.defaultRules(legacyModifiers)
+        val resolvedRules = EloModifierRule.sortByEloDelta(
+            prefs[Keys.MODIFIER_RULES_JSON]?.let { rawJson ->
+                runCatching { modifierListAdapter.fromJson(rawJson) }.getOrNull()
+            } ?: EloModifierRule.defaultRules(legacyModifiers),
+        )
 
         val resolvedListenMorePlaylistId = prefs[Keys.LM_TARGET_PLAYLIST_ID]
             ?: ListenMoreConfig.DEFAULT_TARGET_PLAYLIST_ID
@@ -180,8 +205,9 @@ class AppSettingsStore(
             singlePlaylistId = prefs[Keys.SINGLE_PLAYLIST_ID].orEmpty(),
             singlePlaylistSeedStyle = prefs[Keys.SINGLE_PLAYLIST_SEED_STYLE]
                 ?: AppSettings.SEED_STYLE_NEUTRAL_1500,
-            backgroundSyncMinutes = prefs[Keys.BACKGROUND_SYNC_MINUTES]
-                ?: AppSettings.DEFAULT_BACKGROUND_SYNC_MINUTES,
+            backgroundSyncMinutes = AppSettings.normalizeBackgroundSyncMinutes(
+                prefs[Keys.BACKGROUND_SYNC_MINUTES] ?: AppSettings.DEFAULT_BACKGROUND_SYNC_MINUTES,
+            ),
             playlistConfig = PlaylistConfig(
                 tier1Id = prefs[Keys.TIER_1_ID] ?: PlaylistConfig.DEFAULT_TIER_1_ID,
                 tier2Id = prefs[Keys.TIER_2_ID] ?: PlaylistConfig.DEFAULT_TIER_2_ID,
@@ -310,12 +336,7 @@ class AppSettingsStore(
     }
 
     suspend fun updateBackgroundSyncMinutes(minutes: Int) {
-        val allowed = when {
-            minutes <= 0 -> 0
-            minutes <= 15 -> 15
-            minutes <= 30 -> 30
-            else -> 45
-        }
+        val allowed = AppSettings.normalizeBackgroundSyncMinutes(minutes)
         context.settingsDataStore.edit { it[Keys.BACKGROUND_SYNC_MINUTES] = allowed }
     }
 
@@ -343,7 +364,7 @@ class AppSettingsStore(
     }
 
     suspend fun updateModifierRules(rules: List<EloModifierRule>) {
-        val cleanRules = rules.map { it.sanitized() }
+        val cleanRules = EloModifierRule.sortByEloDelta(rules.map { it.sanitized() })
         val json = modifierListAdapter.toJson(cleanRules)
         context.settingsDataStore.edit {
             it[Keys.MODIFIER_RULES_JSON] = json

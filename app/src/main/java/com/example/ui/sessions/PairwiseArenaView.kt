@@ -52,6 +52,7 @@ import com.example.data.db.TrackEloEntity
 import com.example.domain.ComparisonOutcome
 import com.example.domain.MatchupBucket
 import com.example.domain.PairwiseMatchup
+import com.example.domain.formatCappedPlayCount
 import com.example.ui.components.AlbumArtworkThumbnail
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatElo
@@ -501,7 +502,7 @@ private fun MatchupTrackCard(
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
-                            text = "Played ${recentPlays}× in ${earFatigueWindowDays}d · ${overplayLossShieldPct.roundToInt()}% loss shield active",
+                            text = "Played ${formatCappedPlayCount(recentPlays)}× in ${earFatigueWindowDays}d · ${overplayLossShieldPct.roundToInt()}% loss shield active",
                             style = MonoTabularStyle.copy(
                                 fontSize = MaterialTheme.typography.labelSmall.fontSize,
                                 fontWeight = FontWeight.Medium,

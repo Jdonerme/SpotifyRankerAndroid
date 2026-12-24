@@ -13,7 +13,7 @@ import com.example.data.store.AppSettings
 import java.util.concurrent.TimeUnit
 
 /**
- * Configurable Periodic WorkManager sync for Spotify `/recently-played` (15m / 30m / 45m / Off).
+ * Configurable Periodic WorkManager sync for Spotify `/recently-played` (30m / 1h / 6h / 1d / Off).
  * Uses Android's battery-friendly WorkManager (compliant with Google Play Creator Program) to
  * mitigate Spotify's 50-track rolling history cap without waking up in Offline Mock Dev Mode
  * or when signed out.
@@ -59,12 +59,13 @@ class HistorySyncWorker(
         ) {
             runCatching {
                 val wm = WorkManager.getInstance(context.applicationContext)
-                if (intervalMinutes <= 0) {
+                val normalized = AppSettings.normalizeBackgroundSyncMinutes(intervalMinutes)
+                if (normalized <= 0) {
                     wm.cancelUniqueWork(PERIODIC_WORK_NAME)
                     return@runCatching
                 }
 
-                val safeMinutes = intervalMinutes.coerceAtLeast(15).toLong()
+                val safeMinutes = normalized.coerceAtLeast(15).toLong()
                 val constraints = Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
                     .build()

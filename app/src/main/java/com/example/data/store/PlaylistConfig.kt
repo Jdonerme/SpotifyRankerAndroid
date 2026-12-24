@@ -51,43 +51,52 @@ data class EloModifierRule(
     )
 
     companion object {
+        fun sortByEloDelta(rules: List<EloModifierRule>): List<EloModifierRule> =
+            rules.sortedWith(
+                compareByDescending<EloModifierRule> { it.eloDelta }
+                    .thenBy { it.name.lowercase(java.util.Locale.US) }
+                    .thenBy { it.id },
+            )
+
         fun defaultRules(legacy: ModifierPlaylistConfig = ModifierPlaylistConfig()): List<EloModifierRule> {
             val clean = legacy.sanitized()
-            return listOf(
-                EloModifierRule(
-                    id = "promote",
-                    name = "Promote?",
-                    playlistId = clean.promoteId,
-                    eloDelta = 75.0,
-                    excludeTier1 = false,
-                ),
-                EloModifierRule(
-                    id = "rank_todo",
-                    name = "rank todo",
-                    playlistId = clean.rankTodoId,
-                    eloDelta = 50.0,
-                    excludeTier1 = true,
-                ),
-                EloModifierRule(
-                    id = "historic_favorites",
-                    name = "Historic Favorites",
-                    playlistId = clean.historicFavoritesId,
-                    eloDelta = 40.0,
-                    excludeTier1 = true,
-                ),
-                EloModifierRule(
-                    id = "listen_more",
-                    name = "Songs to Listen to More",
-                    playlistId = clean.listenMoreId,
-                    eloDelta = 40.0,
-                    excludeTier1 = false,
-                ),
-                EloModifierRule(
-                    id = "demote",
-                    name = "Demote?",
-                    playlistId = clean.demoteId,
-                    eloDelta = -75.0,
-                    excludeTier1 = false,
+            return sortByEloDelta(
+                listOf(
+                    EloModifierRule(
+                        id = "promote",
+                        name = "Promote?",
+                        playlistId = clean.promoteId,
+                        eloDelta = 75.0,
+                        excludeTier1 = false,
+                    ),
+                    EloModifierRule(
+                        id = "rank_todo",
+                        name = "rank todo",
+                        playlistId = clean.rankTodoId,
+                        eloDelta = 50.0,
+                        excludeTier1 = true,
+                    ),
+                    EloModifierRule(
+                        id = "historic_favorites",
+                        name = "Historic Favorites",
+                        playlistId = clean.historicFavoritesId,
+                        eloDelta = 40.0,
+                        excludeTier1 = true,
+                    ),
+                    EloModifierRule(
+                        id = "listen_more",
+                        name = "Songs to Listen to More",
+                        playlistId = clean.listenMoreId,
+                        eloDelta = 40.0,
+                        excludeTier1 = false,
+                    ),
+                    EloModifierRule(
+                        id = "demote",
+                        name = "Demote?",
+                        playlistId = clean.demoteId,
+                        eloDelta = -75.0,
+                        excludeTier1 = false,
+                    ),
                 ),
             )
         }

@@ -434,12 +434,13 @@ class SessionsViewModel(
                 if (sessionTracks.isEmpty()) {
                     emptyList()
                 } else {
+                    val recommendedCount = PairwiseMatchmaker.recommendedSessionBurstCount(sessionTracks.size)
                     PairwiseMatchmaker.generateSessionBurst(
                         sessionTracks = sessionTracks,
                         allTracks = allTracks,
                         recentLogs = recentLogs,
-                        targetCount = 6,
-                        maxCount = 8,
+                        targetCount = recommendedCount,
+                        maxCount = recommendedCount,
                     )
                 }
             }

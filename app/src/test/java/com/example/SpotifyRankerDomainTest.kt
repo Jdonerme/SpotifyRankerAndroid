@@ -1490,6 +1490,210 @@ class SpotifyRankerDomainTest {
         assertEquals(null, demote13WithoutTier4)
     }
 
+    @Test
+    fun `session burst keeps 6-comparison minimum for short sessions and scales to at least 1 comparison per track covering all tracks`() {
+        // Minimum floor of 6 for short sessions, 1:1 scaling for larger sessions up to cap
+        assertEquals(6, com.example.domain.PairwiseMatchmaker.recommendedSessionBurstCount(1))
+        assertEquals(6, com.example.domain.PairwiseMatchmaker.recommendedSessionBurstCount(3))
+        assertEquals(6, com.example.domain.PairwiseMatchmaker.recommendedSessionBurstCount(6))
+        assertEquals(14, com.example.domain.PairwiseMatchmaker.recommendedSessionBurstCount(14))
+        assertEquals(50, com.example.domain.PairwiseMatchmaker.recommendedSessionBurstCount(80))
+
+        // Build a 14-track listening session (including a high-Elo outlier at 2350) + 25 library anchors
+        val sessionTracks = (0 until 13).map { i ->
+            sampleTrackElo("sess_$i", "Session $i", tier = 2, elo = 1400.0 + i * 25.0, rd = 200.0, matches = 0)
+        } + sampleTrackElo("sess_outlier", "Outlier", tier = 1, elo = 2350.0, rd = 120.0, matches = 0)
+
+        val libraryAnchors = (0 until 25).map { i ->
+            sampleTrackElo("lib_$i", "Library $i", tier = 2, elo = 1350.0 + i * 22.0, rd = 100.0, matches = 8)
+        }
+        val allTracks = sessionTracks + libraryAnchors
+
+        val target = com.example.domain.PairwiseMatchmaker.recommendedSessionBurstCount(sessionTracks.size)
+        val burst = com.example.domain.PairwiseMatchmaker.generateSessionBurst(
+            sessionTracks = sessionTracks,
+            allTracks = allTracks,
+            targetCount = target,
+            maxCount = target,
+        )
+
+        assertEquals(14, burst.size)
+        assertEquals(14, burst.map { it.pairKey }.toSet().size)
+
+        // Every single distinct session track — including the Elo outlier — must appear at least once
+        val coveredIds = burst.flatMap { listOf(it.trackA.trackId, it.trackB.trackId) }.toSet()
+        for (track in sessionTracks) {
+            assertTrue("Expected session track ${track.trackId} to appear in burst", track.trackId in coveredIds)
+        }
+    }
+
+    @Test
+    fun `background sync cadence options normalize and format cleanly for 30m, 1h, 6h, 1d, and Off`() {
+        assertEquals(listOf(30, 60, 360, 1440, 0), com.example.data.store.AppSettings.BACKGROUND_SYNC_OPTIONS.map { it.first })
+
+        assertEquals(0, com.example.data.store.AppSettings.normalizeBackgroundSyncMinutes(0))
+        assertEquals(0, com.example.data.store.AppSettings.normalizeBackgroundSyncMinutes(-10))
+        assertEquals(30, com.example.data.store.AppSettings.normalizeBackgroundSyncMinutes(15)) // legacy 15m -> 30m
+        assertEquals(30, com.example.data.store.AppSettings.normalizeBackgroundSyncMinutes(30))
+        assertEquals(30, com.example.data.store.AppSettings.normalizeBackgroundSyncMinutes(45)) // legacy 45m -> 30m
+        assertEquals(60, com.example.data.store.AppSettings.normalizeBackgroundSyncMinutes(60))
+        assertEquals(360, com.example.data.store.AppSettings.normalizeBackgroundSyncMinutes(360))
+        assertEquals(1440, com.example.data.store.AppSettings.normalizeBackgroundSyncMinutes(1440))
+
+        assertEquals("Off", com.example.data.store.AppSettings.formatSyncInterval(0))
+        assertEquals("30m", com.example.data.store.AppSettings.formatSyncInterval(30))
+        assertEquals("1h", com.example.data.store.AppSettings.formatSyncInterval(60))
+        assertEquals("6h", com.example.data.store.AppSettings.formatSyncInterval(360))
+        assertEquals("1d", com.example.data.store.AppSettings.formatSyncInterval(1440))
+    }
+
+    @Test
+    fun `modifier rules stay sorted descending by Elo delta with alphabetical tie-breaker`() {
+        val unsorted = listOf(
+            com.example.data.store.EloModifierRule("r1", "Demote?", "p1", -75.0),
+            com.example.data.store.EloModifierRule("r2", "Zebra Boost", "p2", 40.0),
+            com.example.data.store.EloModifierRule("r3", "Mega Boost", "p3", 120.0),
+            com.example.data.store.EloModifierRule("r4", "Alpha Boost", "p4", 40.0),
+            com.example.data.store.EloModifierRule("r5", "Severe Penalty", "p5", -150.0),
+        )
+        val sorted = com.example.data.store.EloModifierRule.sortByEloDelta(unsorted)
+        assertEquals(
+            listOf("Mega Boost", "Alpha Boost", "Zebra Boost", "Demote?", "Severe Penalty"),
+            sorted.map { it.name },
+        )
+    }
+
+    @Test
+    fun `computeSingleModifierUpdates updates only matching seeded tracks, respects excludeTier1, and preserves history`() {
+        val existing = listOf(
+            sampleTrackElo("t1", "Tier 1 Song", tier = 1, elo = 1850.0, rd = 110.0, matches = 6).copy(playCount = 12),
+            sampleTrackElo("t2", "Tier 2 Song", tier = 2, elo = 1420.0, rd = 175.0, matches = 4).copy(playCount = 7, modifierDelta = 25.0),
+            sampleTrackElo("t3", "Untouched Song", tier = 3, elo = 1200.0, rd = 200.0, matches = 1),
+        )
+        val playlistTracks = listOf(
+            com.example.data.api.NormalizedTrack(id = "t1", uri = "spotify:track:t1", name = "Tier 1 Song", artists = "Artist", isLocal = false),
+            com.example.data.api.NormalizedTrack(id = "t2_relinked", uri = "spotify:track:t2_relinked", name = "Tier 2 Song", artists = "Artist", isLocal = false, linkedFromId = "t2"),
+            com.example.data.api.NormalizedTrack(id = "t2", uri = "spotify:track:t2", name = "Tier 2 Song", artists = "Artist", isLocal = false), // duplicate in playlist -> applied once
+            com.example.data.api.NormalizedTrack(id = "t_missing", uri = "spotify:track:t_missing", name = "Not In DB", artists = "Artist", isLocal = false),
+        )
+        val rule = com.example.data.store.EloModifierRule(
+            id = "custom_boost",
+            name = "Replay Boost",
+            playlistId = "pl_boost",
+            eloDelta = 60.0,
+            excludeTier1 = true,
+        )
+
+        val result = com.example.domain.EloSeedingEngine.computeSingleModifierUpdates(
+            rule = rule,
+            playlistTracks = playlistTracks,
+            existingTracks = existing,
+            nowMs = 9999L,
+        )
+
+        assertEquals(1, result.updatedTracks.size)
+        assertEquals(1, result.skippedTier1Count)
+        assertEquals(1, result.notInDatabaseCount)
+
+        val updatedT2 = result.updatedTracks.single()
+        assertEquals("t2", updatedT2.trackId)
+        assertEquals(1480.0, updatedT2.elo, 0.001)
+        assertEquals(85.0, updatedT2.modifierDelta, 0.001)
+        assertEquals(4, updatedT2.matchCount)
+        assertEquals(175.0, updatedT2.ratingDeviation, 0.001)
+        assertEquals(7, updatedT2.playCount)
+        assertEquals(9999L, updatedT2.updatedAt)
+    }
+
+    @Test
+    fun `eloMath scales Tier 1 and cross-tier upsets significantly above equal matchups and decays upset boost with matchCount`() {
+        val now = 1_700_000_000_000L
+
+        // 1. Within Tier 1 (0 matches, RD=120, K=18):
+        //    - Equal Elo -> calm ±9 (around ±10)
+        val t1EqA = sampleTrackElo("t1_eq_a", "T1 Eq A", tier = 1, elo = 1750.0, rd = 120.0, matches = 0)
+        val t1EqB = sampleTrackElo("t1_eq_b", "T1 Eq B", tier = 1, elo = 1750.0, rd = 120.0, matches = 0)
+        val t1EqRes = com.example.domain.EloMath.evaluateMatchup(t1EqA, t1EqB, com.example.domain.ComparisonOutcome.WINNER_A, null, now)
+        assertEquals(9.0, t1EqRes.deltaA, 0.05)
+        assertEquals(-9.0, t1EqRes.deltaB, 0.05)
+
+        //    - 200 Elo gap upset within Tier 1 (both 0 matches) -> around ±39 (±40 target)
+        val t1Low = sampleTrackElo("t1_low", "T1 Low", tier = 1, elo = 1650.0, rd = 120.0, matches = 0)
+        val t1High = sampleTrackElo("t1_high", "T1 High", tier = 1, elo = 1850.0, rd = 120.0, matches = 0)
+        val t1Upset200 = com.example.domain.EloMath.evaluateMatchup(t1Low, t1High, com.example.domain.ComparisonOutcome.WINNER_A, null, now)
+        assertTrue("Expected Tier 1 200-gap upset around +39, got ${t1Upset200.deltaA}", t1Upset200.deltaA in 37.0..42.0)
+        assertTrue("Expected Tier 1 200-gap upset loser around -39, got ${t1Upset200.deltaB}", t1Upset200.deltaB in -42.0..-37.0)
+
+        // 2. Tiers 2-4 (0 matches, RD=200, K=28): equal Elo stays ±14, 200-Elo upset calibrates aggressively (~+60.6),
+        //    while a battle-tested Tier 1 favorite (15 matches, K=12) only takes a calm standard loss (~-9.1)
+        val eqA = sampleTrackElo("eq_a", "Eq A", tier = 2, elo = 1400.0, rd = 200.0, matches = 0)
+        val eqB = sampleTrackElo("eq_b", "Eq B", tier = 2, elo = 1400.0, rd = 200.0, matches = 0)
+        val eqRes = com.example.domain.EloMath.evaluateMatchup(eqA, eqB, com.example.domain.ComparisonOutcome.WINNER_A, null, now)
+        assertEquals(14.0, eqRes.deltaA, 0.05)
+
+        val tier2Underdog = sampleTrackElo("u200", "Underdog 200", tier = 2, elo = 1400.0, rd = 200.0, matches = 0)
+        val veteranTier1 = sampleTrackElo("vet1600", "Veteran T1", tier = 1, elo = 1600.0, rd = 65.0, matches = 15)
+        val crossUpset = com.example.domain.EloMath.evaluateMatchup(
+            tier2Underdog, veteranTier1, com.example.domain.ComparisonOutcome.WINNER_A, null, now,
+        )
+        assertTrue("Expected unranked Tier 2 200-gap upset ~+60.6, got ${crossUpset.deltaA}", crossUpset.deltaA in 58.0..63.0)
+        assertTrue("Expected veteran 15-match Tier 1 loser to drop only ~-9.1, got ${crossUpset.deltaB}", crossUpset.deltaB in -10.5..-8.0)
+
+        // 3. 300 Elo gap upset jumps even more than 200 Elo gap
+        val tier3Underdog = sampleTrackElo("u300", "Underdog 300", tier = 3, elo = 1200.0, rd = 200.0, matches = 0)
+        val opp1500 = sampleTrackElo("o1500", "Opp 1500", tier = 2, elo = 1500.0, rd = 200.0, matches = 0)
+        val upset300 = com.example.domain.EloMath.evaluateMatchup(
+            tier3Underdog, opp1500, com.example.domain.ComparisonOutcome.WINNER_A, null, now,
+        )
+        assertTrue("Expected 300-gap upset > 200-gap upset", upset300.deltaA > crossUpset.deltaA)
+
+        // 4. Favorite wins by 200 Elo: no upset multiplier, stays small (~+4.3 for Tier 1 K=18)
+        val favWin = com.example.domain.EloMath.evaluateMatchup(
+            t1High, t1Low, com.example.domain.ComparisonOutcome.WINNER_A, null, now,
+        )
+        assertTrue("Expected favorite win to stay tiny (< 6 Elo), got ${favWin.deltaA}", favWin.deltaA in 3.0..6.0)
+
+        // 5. Upset multiplier decays smoothly as matchCount increases, reaching 1.0x at 15+ matches
+        val m0 = com.example.domain.EloMath.upsetMultiplierFor(200.0, matchCount = 0)
+        val m5 = com.example.domain.EloMath.upsetMultiplierFor(200.0, matchCount = 5)
+        val m10 = com.example.domain.EloMath.upsetMultiplierFor(200.0, matchCount = 10)
+        val m15 = com.example.domain.EloMath.upsetMultiplierFor(200.0, matchCount = 15)
+        assertTrue("Expected monotonic decay: $m0 > $m5 > $m10 > $m15", m0 > m5 && m5 > m10 && m10 > m15)
+        assertEquals(1.0, m15, 0.001)
+    }
+
+    @Test
+    fun `playCountDisplayCapsAtTenPlusWhileEffectiveScoreStaysUncapped`() {
+        assertEquals("0", com.example.domain.formatCappedPlayCount(-2))
+        assertEquals("0", com.example.domain.formatCappedPlayCount(0))
+        assertEquals("1", com.example.domain.formatCappedPlayCount(1))
+        assertEquals("9", com.example.domain.formatCappedPlayCount(9))
+        assertEquals("10+", com.example.domain.formatCappedPlayCount(10))
+        assertEquals("10+", com.example.domain.formatCappedPlayCount(42))
+
+        assertEquals("0 plays", com.example.domain.formatCappedPlaysLabel(0))
+        assertEquals("1 play", com.example.domain.formatCappedPlaysLabel(1))
+        assertEquals("9 plays", com.example.domain.formatCappedPlaysLabel(9))
+        assertEquals("10+ plays", com.example.domain.formatCappedPlaysLabel(10))
+        assertEquals("10+ plays", com.example.domain.formatCappedPlaysLabel(25))
+
+        assertEquals("1 recent play", com.example.domain.formatCappedPlaysLabel(1, recent = true))
+        assertEquals("10+ recent plays", com.example.domain.formatCappedPlaysLabel(10, recent = true))
+        assertEquals("10+ recent plays", com.example.domain.formatCappedPlaysLabel(30, recent = true))
+
+        // Underlying Effective Score math MUST stay uncapped past 10 plays
+        val tuning = com.example.data.store.Phase3TuningConfig()
+        val at10 = com.example.domain.EffectiveScoreEngine.compute(pureElo = 1500.0, recentPlays = 10, tuning = tuning)
+        val at25 = com.example.domain.EffectiveScoreEngine.compute(pureElo = 1500.0, recentPlays = 25, tuning = tuning)
+        assertEquals(10, at10.recentPlays)
+        assertEquals(25, at25.recentPlays)
+        assertTrue(
+            "Expected Effective Score at 25 plays (${at25.effectiveScore}) > at 10 plays (${at10.effectiveScore})",
+            at25.effectiveScore > at10.effectiveScore,
+        )
+    }
+
+
     private fun sampleTrackElo(
         id: String,
         title: String,

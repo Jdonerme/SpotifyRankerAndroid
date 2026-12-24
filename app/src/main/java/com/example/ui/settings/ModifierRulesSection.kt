@@ -3,10 +3,12 @@ package com.example.ui.settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -16,10 +18,12 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -58,10 +62,17 @@ fun ModifierRulesCard(
     onUpsertRule: (EloModifierRule) -> Unit,
     onDeleteRule: (String) -> Unit,
     onResetDefaults: () -> Unit,
+    triggeringRuleId: String? = null,
+    isAnyBusy: Boolean = false,
+    hasSeededTracks: Boolean = true,
+    isDbFrozen: Boolean = false,
+    onTriggerRule: (EloModifierRule) -> Unit = {},
 ) {
     val studio = LocalStudioColors.current
+    val sortedRules = remember(rules) { EloModifierRule.sortByEloDelta(rules) }
     var editingRule by remember { mutableStateOf<EloModifierRule?>(null) }
     var isAddingNew by remember { mutableStateOf(false) }
+    var confirmTriggerRule by remember { mutableStateOf<EloModifierRule?>(null) }
 
     if (isAddingNew || editingRule != null) {
         ModifierRuleEditorDialog(
@@ -78,6 +89,63 @@ fun ModifierRulesCard(
         )
     }
 
+    val pendingTrigger = confirmTriggerRule
+    if (pendingTrigger != null) {
+        val deltaRounded = pendingTrigger.eloDelta.roundToInt()
+        val deltaLabel = if (deltaRounded >= 0) "+$deltaRounded Elo" else "$deltaRounded Elo"
+        val accent = if (deltaRounded >= 0) studio.emerald else studio.amber
+        AlertDialog(
+            onDismissRequest = { confirmTriggerRule = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    text = "Trigger \"${pendingTrigger.name}\" Now?",
+                    style = MaterialTheme.typography.titleLarge,
+                )
+            },
+            text = {
+                Text(
+                    text = buildString {
+                        append("This will fetch playlist ${pendingTrigger.playlistId} and apply $deltaLabel ")
+                        append("to every matching song already in your Elo database without re-seeding globally or resetting match history.")
+                        if (pendingTrigger.excludeTier1) {
+                            append("\n\nTier 1 songs will be skipped (Exclude Tier 1 is enabled).")
+                        }
+                        append("\n\nNote: Running a rule more than once applies $deltaLabel again on top of current Elo.")
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val ruleToRun = pendingTrigger
+                        confirmTriggerRule = null
+                        onTriggerRule(ruleToRun)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = accent,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_trigger_modifier_rule_${pendingTrigger.id}"),
+                ) {
+                    Text("Apply $deltaLabel")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmTriggerRule = null },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     StudioCard {
         Text(
             text = "Elo Seeding Modifier Rules",
@@ -86,88 +154,135 @@ fun ModifierRulesCard(
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
-            text = "Optional playlists that add or subtract initial Elo when seeding your database. Matching rules stack additively.",
+            text = "Optional playlists sorted by Elo adjustment (highest boost to largest penalty). Trigger any rule on demand to adjust matching songs without re-seeding globally.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        if (rules.isEmpty()) {
+        if (sortedRules.isEmpty()) {
             Text(
                 text = "No modifier rules configured. Add a playlist rule below or restore the defaults.",
                 style = MaterialTheme.typography.bodySmall,
                 color = studio.muted,
             )
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                rules.forEachIndexed { idx, rule ->
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                sortedRules.forEachIndexed { idx, rule ->
                     if (idx > 0) {
                         HorizontalDivider(color = studio.border)
                     }
                     val deltaRounded = rule.eloDelta.roundToInt()
                     val deltaLabel = if (deltaRounded >= 0) "+$deltaRounded Elo" else "$deltaRounded Elo"
-                    Row(
+                    val accent = if (deltaRounded >= 0) studio.emerald else studio.amber
+                    val isThisTriggering = triggeringRuleId == rule.id
+                    val canTriggerThis = !isAnyBusy &&
+                        triggeringRuleId == null &&
+                        hasSeededTracks &&
+                        !isDbFrozen &&
+                        rule.playlistId.isNotBlank()
+
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = rule.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    Text(
+                                        text = deltaLabel,
+                                        style = MonoTabularStyle.copy(
+                                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = accent,
+                                    )
+                                }
                                 Text(
-                                    text = rule.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    text = buildString {
+                                        append(rule.playlistId.ifBlank { "No playlist ID" })
+                                        if (rule.excludeTier1) append(" · Excludes Tier 1")
+                                    },
+                                    style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                                    color = studio.muted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                Text(
-                                    text = deltaLabel,
-                                    style = MonoTabularStyle.copy(
-                                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    color = if (deltaRounded >= 0) studio.emerald else studio.amber,
                                 )
                             }
-                            Text(
-                                text = buildString {
-                                    append(rule.playlistId.ifBlank { "No playlist ID" })
-                                    if (rule.excludeTier1) append(" · Excludes Tier 1")
-                                },
-                                style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
-                                color = studio.muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            IconButton(
+                                onClick = { editingRule = rule },
+                                enabled = triggeringRuleId == null,
+                                modifier = Modifier.testTag("edit_modifier_rule_${rule.id}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Edit,
+                                    contentDescription = "Edit ${rule.name}",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = { onDeleteRule(rule.id) },
+                                enabled = triggeringRuleId == null,
+                                modifier = Modifier.testTag("delete_modifier_rule_${rule.id}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = "Delete ${rule.name}",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
-                        IconButton(
-                            onClick = { editingRule = rule },
-                            modifier = Modifier.testTag("edit_modifier_rule_${rule.id}"),
+
+                        OutlinedButton(
+                            onClick = { confirmTriggerRule = rule },
+                            enabled = canTriggerThis,
+                            border = BorderStroke(
+                                1.dp,
+                                if (canTriggerThis) accent.copy(alpha = 0.55f) else studio.border,
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = accent),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("trigger_modifier_rule_${rule.id}"),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Edit,
-                                contentDescription = "Edit ${rule.name}",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                        IconButton(
-                            onClick = { onDeleteRule(rule.id) },
-                            modifier = Modifier.testTag("delete_modifier_rule_${rule.id}"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.DeleteOutline,
-                                contentDescription = "Delete ${rule.name}",
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp),
-                            )
+                            if (isThisTriggering) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(15.dp),
+                                    strokeWidth = 2.dp,
+                                    color = accent,
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Applying $deltaLabel…", style = MaterialTheme.typography.labelMedium)
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Bolt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Trigger Rule Now", style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
                 }
@@ -181,6 +296,7 @@ fun ModifierRulesCard(
         ) {
             Button(
                 onClick = { isAddingNew = true },
+                enabled = triggeringRuleId == null,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = studio.emerald,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -196,6 +312,7 @@ fun ModifierRulesCard(
             }
             OutlinedButton(
                 onClick = onResetDefaults,
+                enabled = triggeringRuleId == null,
                 border = BorderStroke(1.dp, studio.borderStrong),
                 modifier = Modifier
                     .height(48.dp)

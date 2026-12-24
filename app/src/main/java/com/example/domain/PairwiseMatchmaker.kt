@@ -28,8 +28,9 @@ data class PairwiseMatchup(
 
 /**
  * Phase 2 Hybrid Pairwise Matchmaker (optimized for 12,000+ track libraries):
- * 1. Session Burst Generator (5-8 matchups):
+ * 1. Session Burst Generator (min 6 matchups, scaling to >= 1 comparison per distinct session track):
  *    - Enforces per-track cooldown (15 comparisons) with graceful fallback on small playlists
+ *    - Guarantees every distinct session track appears in at least 1 matchup whenever slots allow
  *    - Tier 1: Close in-session pairs (<= 150 Elo)
  *    - Tier 2: Least-recently-shown nearby library anchors (<= 200 Elo, O(N) minWithOrNull scan)
  *    - Tier 3: Progressive in-session widening (<= 250 -> <= 400 -> any) + widened anchor fallback
@@ -53,6 +54,18 @@ object PairwiseMatchmaker {
     const val TRACK_COOLDOWN_COMPARISONS = 15
     const val ANCHOR_CALIBRATED_MAX_RD = 145.0
     const val ANCHOR_CALIBRATED_MIN_MATCHES = 5
+    const val MIN_SESSION_BURST_COMPARISONS = 6
+    const val MAX_SESSION_BURST_COMPARISONS = 50
+
+    /**
+     * Computes the target comparison count for a listening session:
+     * keeps at least [MIN_SESSION_BURST_COMPARISONS] (6) for short sessions and scales up
+     * to at least 1 comparison per distinct session track (capped at [MAX_SESSION_BURST_COMPARISONS]).
+     */
+    fun recommendedSessionBurstCount(sessionTrackCount: Int): Int {
+        if (sessionTrackCount <= 0) return MIN_SESSION_BURST_COMPARISONS
+        return sessionTrackCount.coerceIn(MIN_SESSION_BURST_COMPARISONS, MAX_SESSION_BURST_COMPARISONS)
+    }
 
     fun canonicalPairKey(idA: String, idB: String): String =
         if (idA <= idB) "$idA|$idB" else "$idB|$idA"
@@ -116,7 +129,8 @@ object PairwiseMatchmaker {
             track.matchCount >= ANCHOR_CALIBRATED_MIN_MATCHES
 
     /**
-     * Generates a blended 5-8 matchup burst for a listening session while respecting the
+     * Generates a blended matchup burst for a listening session (minimum 6 for short sessions,
+     * scaling to at least 1 comparison per distinct session track) while respecting the
      * 15-comparison per-track cooldown (with graceful spacing fallback on small sessions)
      * and rotating least-recently-shown local anchors within ±200 Elo.
      */
@@ -124,8 +138,8 @@ object PairwiseMatchmaker {
         sessionTracks: List<TrackEloEntity>,
         allTracks: List<TrackEloEntity>,
         recentLogs: List<ComparisonLogEntity> = emptyList(),
-        targetCount: Int = 6,
-        maxCount: Int = 8,
+        targetCount: Int = MIN_SESSION_BURST_COMPARISONS,
+        maxCount: Int = maxOf(8, targetCount),
         nowMs: Long = System.currentTimeMillis(),
         trackCooldownComparisons: Int = TRACK_COOLDOWN_COMPARISONS,
     ): List<PairwiseMatchup> {
@@ -133,14 +147,15 @@ object PairwiseMatchmaker {
         val distinctAll = allTracks.distinctBy { it.trackId }
         if (distinctSession.isEmpty() || distinctAll.size < 2) return emptyList()
 
-        val desiredCount = targetCount.coerceIn(1, maxCount)
+        val effectiveMax = maxOf(targetCount, maxCount).coerceAtLeast(1)
+        val desiredCount = targetCount.coerceIn(1, effectiveMax)
         val cooldown = buildCooldownSet(recentLogs, nowMs)
         val initialRecency = buildTrackRecencyMap(recentLogs)
 
         // Clock-based O(1) recency tracking across both prior history and matchups added to this burst.
         // At currentClock = 0, a track with initialRecency = age has lastSeenAt = -1 - age,
         // so otherComparisonsPassed = currentClock - lastSeenAt - 1 == age.
-        val lastSeenClock = HashMap<String, Int>(initialRecency.size + maxCount * 2)
+        val lastSeenClock = HashMap<String, Int>(initialRecency.size + effectiveMax * 2)
         for ((trackId, age) in initialRecency) {
             lastSeenClock[trackId] = -1 - age
         }
@@ -157,6 +172,9 @@ object PairwiseMatchmaker {
         val result = mutableListOf<PairwiseMatchup>()
         val pairedSessionIds = mutableSetOf<String>()
         val sessionIdSet = distinctSession.mapTo(HashSet(distinctSession.size)) { it.trackId }
+
+        fun alreadyPairedCount(a: TrackEloEntity, b: TrackEloEntity): Int =
+            (if (a.trackId in pairedSessionIds) 1 else 0) + (if (b.trackId in pairedSessionIds) 1 else 0)
 
         fun tryAdd(a: TrackEloEntity, b: TrackEloEntity, bucket: MatchupBucket): Boolean {
             if (a.trackId == b.trackId) return false
@@ -180,7 +198,8 @@ object PairwiseMatchmaker {
             }
         }
 
-        // Step 1: Close In-Session Pairs (<= 150 Elo), max ~half the burst so anchors get room too
+        // Step 1: Close In-Session Pairs (<= 150 Elo), max ~half the burst so anchors get room too.
+        // Prioritize covering uncovered session tracks first so every track gets a turn.
         val maxCloseInSession = (desiredCount / 2).coerceAtLeast(2)
         val remainingClose = inSessionPairs
             .filter { (a, b) -> abs(a.elo - b.elo) <= CLOSE_WINDOW_ELO }
@@ -191,6 +210,8 @@ object PairwiseMatchmaker {
                 .filter { (a, b) -> canonicalPairKey(a.trackId, b.trackId) !in pickedKeys }
                 .minWithOrNull(
                     compareBy<Pair<TrackEloEntity, TrackEloEntity>> { (a, b) ->
+                        alreadyPairedCount(a, b)
+                    }.thenBy { (a, b) ->
                         isOnTrackCooldown(a.trackId) || isOnTrackCooldown(b.trackId)
                     }.thenBy { (a, b) ->
                         canonicalPairKey(a.trackId, b.trackId) in cooldown
@@ -206,31 +227,94 @@ object PairwiseMatchmaker {
             tryAdd(nextPair.first, nextPair.second, MatchupBucket.IN_SESSION_CLOSE)
         }
 
-        // Step 2: Least-recently-shown nearby library anchors (<= 200 Elo) — O(N) minWithOrNull scan
+        // Step 2a: Least-recently-shown nearby library anchors (<= 200 Elo) for UNCOVERED session tracks first
         val libraryNonSession = distinctAll.filter { it.trackId !in sessionIdSet }
-        val orderedSessionForAnchors = distinctSession.sortedWith(
-            compareBy<TrackEloEntity> { it.trackId in pairedSessionIds }
-                .thenBy { isOnTrackCooldown(it.trackId) }
-                .thenByDescending { trackAge(it.trackId) }
-                .thenByDescending { it.ratingDeviation },
-        )
-        for (sessionTrack in orderedSessionForAnchors) {
-            if (result.size >= desiredCount) break
+        fun findNearbyLibraryAnchor(sessionTrack: TrackEloEntity): TrackEloEntity? {
             val anchorComparator = compareBy<TrackEloEntity> { isOnTrackCooldown(it.trackId) }
                 .thenBy { canonicalPairKey(sessionTrack.trackId, it.trackId) in cooldown }
                 .thenBy { !isCalibratedAnchor(it) }
                 .thenByDescending { trackAge(it.trackId) }
                 .thenBy { abs(it.elo - sessionTrack.elo) }
 
-            val anchor = libraryNonSession
+            return libraryNonSession
                 .asSequence()
                 .filter { candidate ->
                     abs(candidate.elo - sessionTrack.elo) <= ANCHOR_ELO_WINDOW &&
                         canonicalPairKey(sessionTrack.trackId, candidate.trackId) !in pickedKeys
                 }
                 .minWithOrNull(anchorComparator)
+        }
+
+        val uncoveredForNearbyAnchors = distinctSession
+            .filter { it.trackId !in pairedSessionIds }
+            .sortedWith(
+                compareBy<TrackEloEntity> { isOnTrackCooldown(it.trackId) }
+                    .thenByDescending { trackAge(it.trackId) }
+                    .thenByDescending { it.ratingDeviation },
+            )
+        for (sessionTrack in uncoveredForNearbyAnchors) {
+            if (result.size >= desiredCount) break
+            if (sessionTrack.trackId in pairedSessionIds) continue
+            val anchor = findNearbyLibraryAnchor(sessionTrack)
             if (anchor != null) {
                 tryAdd(sessionTrack, anchor, MatchupBucket.LIBRARY_ANCHOR)
+            }
+        }
+
+        // Step 2b: Guarantee every remaining uncovered session track gets at least 1 matchup (even Elo outliers
+        // that lacked a <=150 in-session match and <=200 library anchor) before giving extra matchups to covered tracks.
+        if (result.size < desiredCount) {
+            val stillUncovered = distinctSession
+                .filter { it.trackId !in pairedSessionIds }
+                .sortedWith(
+                    compareBy<TrackEloEntity> { isOnTrackCooldown(it.trackId) }
+                        .thenByDescending { trackAge(it.trackId) }
+                        .thenByDescending { it.ratingDeviation },
+                )
+            for (sessionTrack in stillUncovered) {
+                if (result.size >= desiredCount) break
+                if (sessionTrack.trackId in pairedSessionIds) continue
+                val opponent = distinctAll
+                    .asSequence()
+                    .filter { candidate ->
+                        candidate.trackId != sessionTrack.trackId &&
+                            canonicalPairKey(sessionTrack.trackId, candidate.trackId) !in pickedKeys
+                    }
+                    .minWithOrNull(
+                        compareBy<TrackEloEntity> { candidate ->
+                            // Prefer pairing two uncovered session tracks together if reasonably close,
+                            // otherwise pick the closest non-cooldown opponent.
+                            !(candidate.trackId in sessionIdSet && candidate.trackId !in pairedSessionIds &&
+                                abs(candidate.elo - sessionTrack.elo) <= WIDENED_WINDOW_2_ELO)
+                        }.thenBy { isOnTrackCooldown(it.trackId) }
+                            .thenBy { canonicalPairKey(sessionTrack.trackId, it.trackId) in cooldown }
+                            .thenBy { abs(it.elo - sessionTrack.elo) }
+                            .thenByDescending { trackAge(it.trackId) },
+                    )
+                if (opponent != null) {
+                    val bucket = if (opponent.trackId in sessionIdSet) {
+                        MatchupBucket.IN_SESSION_WIDENED
+                    } else {
+                        MatchupBucket.LIBRARY_ANCHOR
+                    }
+                    tryAdd(sessionTrack, opponent, bucket)
+                }
+            }
+        }
+
+        // Step 2c: Fill remaining slots with least-recently-shown nearby library anchors (<= 200 Elo) for covered tracks
+        if (result.size < desiredCount) {
+            val coveredForAnchors = distinctSession.sortedWith(
+                compareBy<TrackEloEntity> { isOnTrackCooldown(it.trackId) }
+                    .thenByDescending { trackAge(it.trackId) }
+                    .thenByDescending { it.ratingDeviation },
+            )
+            for (sessionTrack in coveredForAnchors) {
+                if (result.size >= desiredCount) break
+                val anchor = findNearbyLibraryAnchor(sessionTrack)
+                if (anchor != null) {
+                    tryAdd(sessionTrack, anchor, MatchupBucket.LIBRARY_ANCHOR)
+                }
             }
         }
 
@@ -247,6 +331,8 @@ object PairwiseMatchmaker {
                     }
                     .minWithOrNull(
                         compareBy<Pair<TrackEloEntity, TrackEloEntity>> { (a, b) ->
+                            alreadyPairedCount(a, b)
+                        }.thenBy { (a, b) ->
                             isOnTrackCooldown(a.trackId) || isOnTrackCooldown(b.trackId)
                         }.thenBy { (a, b) ->
                             canonicalPairKey(a.trackId, b.trackId) in cooldown
@@ -262,13 +348,16 @@ object PairwiseMatchmaker {
             }
         }
 
-        // Step 4: If session was tiny (1-2 tracks), fill remaining slots via O(N) widened anchor scans
+        // Step 4: If session was tiny (1-2 tracks) or still below desiredCount, fill remaining slots via O(N) widened anchor scans
         if (result.size < desiredCount && libraryNonSession.isNotEmpty()) {
             var guard = 0
             while (result.size < desiredCount && guard < desiredCount * 2) {
                 guard++
                 var addedAny = false
-                val sessionOrder = distinctSession.sortedByDescending { trackAge(it.trackId) }
+                val sessionOrder = distinctSession.sortedWith(
+                    compareBy<TrackEloEntity> { it.trackId in pairedSessionIds }
+                        .thenByDescending { trackAge(it.trackId) },
+                )
                 for (sessionTrack in sessionOrder) {
                     if (result.size >= desiredCount) break
                     val widenedComparator = compareBy<TrackEloEntity> { isOnTrackCooldown(it.trackId) }

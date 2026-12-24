@@ -345,8 +345,7 @@ class ListenMoreSyncEngine(
                     val reason = when {
                         recent == 0 && daysAgo == null -> "Unplayed in history"
                         recent == 0 && daysAgo != null -> "0 plays (${lookbackDays}d) · last played ${daysAgo}d ago"
-                        recent == 1 -> "1 play in ${lookbackDays}d"
-                        else -> "$recent plays in ${lookbackDays}d"
+                        else -> "${formatCappedPlaysLabel(recent)} in ${lookbackDays}d"
                     }
                     ListenMoreCandidate(
                         track = track,

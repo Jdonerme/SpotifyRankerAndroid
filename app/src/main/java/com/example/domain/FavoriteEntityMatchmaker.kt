@@ -85,8 +85,15 @@ object FavoriteEntityMatchmaker {
         val kA = EloMath.kFactorFor(entityA.matchCount, entityA.ratingDeviation)
         val kB = EloMath.kFactorFor(entityB.matchCount, entityB.ratingDeviation)
 
-        val deltaA = kA * (scoreA - expectedA)
-        val deltaB = kB * (scoreB - expectedB)
+        val baseDeltaA = kA * (scoreA - expectedA)
+        val baseDeltaB = kB * (scoreB - expectedB)
+        val upsetGap = when (outcome) {
+            ComparisonOutcome.WINNER_A -> (entityB.elo - entityA.elo).coerceAtLeast(0.0)
+            ComparisonOutcome.WINNER_B -> (entityA.elo - entityB.elo).coerceAtLeast(0.0)
+            ComparisonOutcome.TIE -> abs(entityA.elo - entityB.elo)
+        }
+        val deltaA = baseDeltaA * EloMath.upsetMultiplierFor(upsetGap, entityA.matchCount)
+        val deltaB = baseDeltaB * EloMath.upsetMultiplierFor(upsetGap, entityB.matchCount)
 
         val nextRdA = max(FavoriteEntityElo.MIN_RATING_DEVIATION, EloMath.nextRatingDeviation(entityA.ratingDeviation, entityB.ratingDeviation))
         val nextRdB = max(FavoriteEntityElo.MIN_RATING_DEVIATION, EloMath.nextRatingDeviation(entityB.ratingDeviation, entityA.ratingDeviation))
