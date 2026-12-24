@@ -797,6 +797,15 @@ private fun TierChangedDiffRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (change.migratedFromTrackId != null) {
+                    Text(
+                        text = "Matched alternate Spotify version · Elo preserved",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = studio.sky,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Column(horizontalAlignment = Alignment.End) {
                 Text(

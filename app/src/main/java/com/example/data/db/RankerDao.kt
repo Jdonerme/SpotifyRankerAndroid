@@ -280,11 +280,35 @@ interface RankerDao {
     @Query("DELETE FROM ranking_session WHERE sessionId IN (:sessionIds)")
     suspend fun deleteSessionsByIds(sessionIds: List<String>)
 
+    @Query("UPDATE play_event SET trackId = :newTrackId WHERE trackId = :oldTrackId")
+    suspend fun migratePlayEventTrackId(oldTrackId: String, newTrackId: String)
+
+    @Query("UPDATE comparison_log SET winnerTrackId = :newTrackId WHERE winnerTrackId = :oldTrackId")
+    suspend fun migrateComparisonLogWinner(oldTrackId: String, newTrackId: String)
+
+    @Query("UPDATE comparison_log SET loserTrackId = :newTrackId WHERE loserTrackId = :oldTrackId")
+    suspend fun migrateComparisonLogLoser(oldTrackId: String, newTrackId: String)
+
     @Transaction
     suspend fun applyLibrarySync(
         tracksToUpsert: List<TrackEloEntity>,
         trackIdsToDelete: List<String>,
+        trackIdMigrations: Map<String, String> = emptyMap(),
     ) {
+        if (trackIdMigrations.isNotEmpty()) {
+            val oldIdsToRemove = mutableListOf<String>()
+            for ((oldId, newId) in trackIdMigrations) {
+                if (oldId != newId) {
+                    migratePlayEventTrackId(oldId, newId)
+                    migrateComparisonLogWinner(oldId, newId)
+                    migrateComparisonLogLoser(oldId, newId)
+                    oldIdsToRemove.add(oldId)
+                }
+            }
+            for (chunk in oldIdsToRemove.chunked(500)) {
+                deleteTracksByIds(chunk)
+            }
+        }
         for (chunk in tracksToUpsert.chunked(500)) {
             upsertTracks(chunk)
         }

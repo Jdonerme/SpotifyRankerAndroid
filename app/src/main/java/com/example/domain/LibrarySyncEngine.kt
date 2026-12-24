@@ -32,6 +32,7 @@ data class LibrarySyncTierChange(
     val updated: TrackEloEntity,
     val oldTier: Int,
     val newTier: Int,
+    val migratedFromTrackId: String? = null,
 )
 
 data class LibrarySyncDiff(
@@ -39,6 +40,7 @@ data class LibrarySyncDiff(
     val tierChangedTracks: List<LibrarySyncTierChange>,
     val metadataUpdatedTracks: List<TrackEloEntity>,
     val removedTracks: List<TrackEloEntity>,
+    val trackIdMigrations: Map<String, String> = emptyMap(),
     val crossTierDuplicates: List<String> = emptyList(),
     val removalsBlockedReason: String? = null,
     val isSinglePlaylistMode: Boolean = false,
@@ -52,7 +54,7 @@ data class LibrarySyncDiff(
         get() = visibleChangeCount > 0
 
     val hasAnyChanges: Boolean
-        get() = hasVisibleChanges || metadataUpdatedTracks.isNotEmpty()
+        get() = hasVisibleChanges || metadataUpdatedTracks.isNotEmpty() || trackIdMigrations.isNotEmpty()
 }
 
 data class LibrarySyncApplyResult(
@@ -92,7 +94,7 @@ class LibrarySyncEngine(
                 TierSlotSpec(
                     tierNumber = 1,
                     label = "Single Playlist",
-                    playlistId = sanitizePlaylistId(settings.singlePlaylistId),
+                    playlistId = sanitizePlaylistId(settings.effectiveSinglePlaylistId),
                     auditRole = PlaylistRole.TIER_1,
                 ),
             )
@@ -141,7 +143,6 @@ class LibrarySyncEngine(
                 else -> {
                     if (spec.playlistId.isBlank()) null
                     else snapshotCache.getLatestCached(spec.playlistId)?.tracks
-                        ?: cacheStore.get(cacheStore.playlistKey(spec.playlistId))?.tracks
                 }
             }
             if (tracks == null) return null
@@ -154,11 +155,13 @@ class LibrarySyncEngine(
         } else {
             emptyList()
         }
+        val knownIsrcByTrackId = loadKnownIsrcsFromCache()
 
         return computeDiff(
             tierTracksByNumber = tierTracksByNumber,
             existingTracks = existingTracks,
             modifierTracksByRule = modifierTracksByRule,
+            knownIsrcByTrackId = knownIsrcByTrackId,
             isSinglePlaylistMode = settings.isSinglePlaylistMode,
             singlePlaylistSeedStyle = settings.singlePlaylistSeedStyle,
             removalsBlockedReason = null,
@@ -225,12 +228,15 @@ class LibrarySyncEngine(
             null
         }
 
+        val knownIsrcByTrackId = loadKnownIsrcsFromCache()
+
         // First compute diff without modifiers to see if there are any newly added songs at all.
         // If 0 songs were added, skip fetching modifier playlists entirely (saves Spotify API calls).
         val prelimDiff = computeDiff(
             tierTracksByNumber = tierTracksByNumber,
             existingTracks = existingTracks,
             modifierTracksByRule = emptyList(),
+            knownIsrcByTrackId = knownIsrcByTrackId,
             isSinglePlaylistMode = settings.isSinglePlaylistMode,
             singlePlaylistSeedStyle = settings.singlePlaylistSeedStyle,
             removalsBlockedReason = removalsBlockedReason,
@@ -277,6 +283,7 @@ class LibrarySyncEngine(
             tierTracksByNumber = tierTracksByNumber,
             existingTracks = existingTracks,
             modifierTracksByRule = modifierTracksByRule,
+            knownIsrcByTrackId = knownIsrcByTrackId,
             isSinglePlaylistMode = settings.isSinglePlaylistMode,
             singlePlaylistSeedStyle = settings.singlePlaylistSeedStyle,
             removalsBlockedReason = removalsBlockedReason,
@@ -312,10 +319,11 @@ class LibrarySyncEngine(
             emptyList()
         }
 
-        if (toUpsert.isNotEmpty() || toDelete.isNotEmpty()) {
+        if (toUpsert.isNotEmpty() || toDelete.isNotEmpty() || diff.trackIdMigrations.isNotEmpty()) {
             rankerDao.applyLibrarySync(
                 tracksToUpsert = toUpsert,
                 trackIdsToDelete = toDelete,
+                trackIdMigrations = diff.trackIdMigrations,
             )
         }
 
@@ -325,6 +333,18 @@ class LibrarySyncEngine(
             metadataUpdatedCount = diff.metadataUpdatedTracks.size,
             removedCount = toDelete.size,
         )
+    }
+
+    private suspend fun loadKnownIsrcsFromCache(): Map<String, String> {
+        val cached = runCatching { snapshotCache.getAllCachedTracksById() }.getOrDefault(emptyMap())
+        if (cached.isEmpty()) return emptyMap()
+        val result = HashMap<String, String>(cached.size)
+        for ((id, track) in cached) {
+            val isrc = normalizeIsrc(track.isrc) ?: continue
+            result[id] = isrc
+            track.linkedFromId?.let { result.putIfAbsent(it, isrc) }
+        }
+        return result
     }
 
     private suspend fun loadLocalModifierTracks(
@@ -456,15 +476,48 @@ class LibrarySyncEngine(
             val tierNumber: Int,
             val tier1Position: Int?,
             val baseElo: Double,
+            val normalizedIsrc: String?,
+            val recordingKey: RecordingKey?,
         )
 
+        private data class RecordingKey(
+            val primaryArtist: String,
+            val baseTitle: String,
+            val variantSignature: String,
+        )
+
+        private fun normalizeIsrc(raw: String?): String? =
+            raw?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+
+        private fun buildRecordingKey(
+            artists: String,
+            title: String,
+            albumName: String?,
+        ): RecordingKey? {
+            val primaryArtist = VersionDuplicateDetector.normalizePrimaryArtist(artists)
+            val baseTitle = VersionDuplicateDetector.normalizeBaseTitle(title)
+            if (primaryArtist.isEmpty() || baseTitle.isEmpty()) return null
+            val variantSig = VersionDuplicateDetector.extractVariantSignature(title, albumName.orEmpty())
+            return RecordingKey(primaryArtist, baseTitle, variantSig)
+        }
+
         /**
-         * Pure relink-aware diff computation shared by Live Sync, Post-Audit Sync, and unit tests.
+         * Pure multi-pass relink- & version-aware diff computation shared by Live Sync,
+         * Post-Audit Sync, and unit tests:
+         * - Pass 0: Deduplicates incoming Tier playlists (highest tier wins across exact ID,
+         *   linked_from, ISRC, and same-recording title/artist/variant).
+         * - Pass 1: Matches existing `track_elo` rows by exact trackId, URI, or linkedFromId.
+         * - Pass 2: Matches remaining unmatched incoming tracks against unmatched existing tracks
+         *   by ISRC or normalized recording key (primary artist + base title + variant signature),
+         *   so tracks moved between tiers with a different Spotify release/version ID (Single vs.
+         *   Album, Deluxe, Remaster, Relink, Local↔Spotify) register as Tier Moved (Elo preserved)
+         *   with a clean trackId migration instead of false Added + Removed!
          */
         fun computeDiff(
             tierTracksByNumber: Map<Int, List<NormalizedTrack>>,
             existingTracks: List<TrackEloEntity>,
             modifierTracksByRule: List<Pair<EloModifierRule, List<NormalizedTrack>>> = emptyList(),
+            knownIsrcByTrackId: Map<String, String> = emptyMap(),
             isSinglePlaylistMode: Boolean = false,
             singlePlaylistSeedStyle: String = AppSettings.SEED_STYLE_NEUTRAL_1500,
             removalsBlockedReason: String? = null,
@@ -472,13 +525,17 @@ class LibrarySyncEngine(
             nowMs: Long = System.currentTimeMillis(),
         ): LibrarySyncDiff {
             val desiredById = linkedMapOf<String, DesiredTrack>()
+            val uriToCanonical = mutableMapOf<String, String>()
             val linkedToCanonical = mutableMapOf<String, String>()
+            val isrcToCanonical = mutableMapOf<String, String>()
+            val recordingKeyToCanonical = mutableMapOf<RecordingKey, String>()
             val crossTierDuplicates = linkedMapOf<String, String>()
 
             val sortedTiers = tierTracksByNumber.keys.sorted()
             val useSingleNeutral = isSinglePlaylistMode &&
                 singlePlaylistSeedStyle != AppSettings.SEED_STYLE_PLAYLIST_ORDER
 
+            // Pass 0: Build deduplicated desired tracks (highest tier / lowest tier number wins)
             for (tierNum in sortedTiers) {
                 val rawList = tierTracksByNumber[tierNum].orEmpty()
                 val uniqueInTier = mutableListOf<NormalizedTrack>()
@@ -491,15 +548,29 @@ class LibrarySyncEngine(
 
                 val totalInTier = uniqueInTier.size
                 for ((pos, track) in uniqueInTier.withIndex()) {
+                    val isrc = normalizeIsrc(track.isrc)
+                    val recKey = buildRecordingKey(track.artists, track.name, track.albumName)
+
                     val existingDesired = desiredById[track.id]
+                        ?: uriToCanonical[track.uri]?.let { desiredById[it] }
                         ?: track.linkedFromId?.let { linkedToCanonical[it] }?.let { desiredById[it] }
                         ?: linkedToCanonical[track.id]?.let { desiredById[it] }
+                        ?: isrc?.let { isrcToCanonical[it] }?.let { desiredById[it] }
+                        ?: recKey?.let { key ->
+                            val candidate = recordingKeyToCanonical[key]?.let { desiredById[it] }
+                            // Only merge by RecordingKey if ISRCs do not conflict
+                            val canMerge = candidate != null &&
+                                (isrc == null || candidate.normalizedIsrc == null || isrc == candidate.normalizedIsrc)
+                            if (canMerge) candidate else null
+                        }
 
                     if (existingDesired != null) {
-                        crossTierDuplicates.putIfAbsent(
-                            existingDesired.track.id,
-                            "${track.name} (Tier ${existingDesired.tierNumber} & Tier $tierNum)",
-                        )
+                        if (existingDesired.tierNumber != tierNum) {
+                            crossTierDuplicates.putIfAbsent(
+                                existingDesired.track.id,
+                                "${track.name} (Tier ${existingDesired.tierNumber} & Tier $tierNum)",
+                            )
+                        }
                         continue
                     }
 
@@ -512,13 +583,19 @@ class LibrarySyncEngine(
                         else -> EloSeedingEngine.TIER_4_BASE_ELO
                     }
 
-                    desiredById[track.id] = DesiredTrack(
+                    val desired = DesiredTrack(
                         track = track,
                         tierNumber = tierNum,
                         tier1Position = if (tierNum == 1) pos else null,
                         baseElo = baseElo,
+                        normalizedIsrc = isrc,
+                        recordingKey = recKey,
                     )
-                    track.linkedFromId?.let { linkedToCanonical[it] = track.id }
+                    desiredById[track.id] = desired
+                    if (track.uri.isNotBlank()) uriToCanonical.putIfAbsent(track.uri, track.id)
+                    track.linkedFromId?.let { linkedToCanonical.putIfAbsent(it, track.id) }
+                    isrc?.let { isrcToCanonical.putIfAbsent(it, track.id) }
+                    recKey?.let { recordingKeyToCanonical.putIfAbsent(it, track.id) }
                 }
             }
 
@@ -533,120 +610,201 @@ class LibrarySyncEngine(
             }
 
             val existingById = existingTracks.associateBy { it.trackId }
+            val existingByUri = existingTracks
+                .filter { it.uri.isNotBlank() }
+                .associateBy { it.uri }
             val matchedExistingIds = mutableSetOf<String>()
+            val matchedPairs = mutableListOf<Pair<DesiredTrack, TrackEloEntity>>()
+            val unmatchedDesired = mutableListOf<DesiredTrack>()
+
+            // Pass 1: Exact ID / URI / forward linked_from match
+            for (desired in desiredById.values) {
+                val track = desired.track
+                val exactMatch = existingById[track.id]
+                    ?: existingByUri[track.uri]
+                    ?: track.linkedFromId?.let { existingById[it] }
+
+                if (exactMatch != null && matchedExistingIds.add(exactMatch.trackId)) {
+                    matchedPairs.add(desired to exactMatch)
+                } else {
+                    unmatchedDesired.add(desired)
+                }
+            }
+
+            // Pass 2: Same-recording / version-swap matching (unmatched desired vs unmatched existing)
+            val unmatchedExisting = existingTracks
+                .filterNot { it.trackId in matchedExistingIds }
+                .sortedWith(
+                    compareByDescending<TrackEloEntity> { it.matchCount }
+                        .thenByDescending { it.elo },
+                )
+
+            val existingByIsrc = mutableMapOf<String, MutableList<TrackEloEntity>>()
+            val existingByRecKey = mutableMapOf<RecordingKey, MutableList<TrackEloEntity>>()
+            for (entity in unmatchedExisting) {
+                normalizeIsrc(knownIsrcByTrackId[entity.trackId])?.let { isrc ->
+                    existingByIsrc.getOrPut(isrc) { mutableListOf() }.add(entity)
+                }
+                buildRecordingKey(entity.artist, entity.title, entity.albumName)?.let { key ->
+                    existingByRecKey.getOrPut(key) { mutableListOf() }.add(entity)
+                }
+            }
+
+            val trulyAddedDesired = mutableListOf<DesiredTrack>()
+            for (desired in unmatchedDesired) {
+                // Pass 2a: Exact ISRC match
+                val isrcMatch = desired.normalizedIsrc?.let { isrc ->
+                    existingByIsrc[isrc]?.firstOrNull { it.trackId !in matchedExistingIds }
+                }
+                // Pass 2b: Normalized RecordingKey match (skipping if both have distinct ISRCs)
+                val recKeyMatch = if (isrcMatch == null && desired.recordingKey != null) {
+                    existingByRecKey[desired.recordingKey]?.firstOrNull { candidate ->
+                        if (candidate.trackId in matchedExistingIds) return@firstOrNull false
+                        val candidateIsrc = normalizeIsrc(knownIsrcByTrackId[candidate.trackId])
+                        desired.normalizedIsrc == null || candidateIsrc == null || desired.normalizedIsrc == candidateIsrc
+                    }
+                } else {
+                    null
+                }
+
+                val versionMatch = isrcMatch ?: recKeyMatch
+                if (versionMatch != null && matchedExistingIds.add(versionMatch.trackId)) {
+                    matchedPairs.add(desired to versionMatch)
+                } else {
+                    trulyAddedDesired.add(desired)
+                }
+            }
 
             val addedTracks = mutableListOf<LibrarySyncAddedTrack>()
             val tierChangedTracks = mutableListOf<LibrarySyncTierChange>()
             val metadataUpdatedTracks = mutableListOf<TrackEloEntity>()
+            val trackIdMigrations = linkedMapOf<String, String>()
 
-            for (desired in desiredById.values) {
+            // Process matched tracks (preserving 100% of Elo, RD, matchCount, playCount, lastPlayedAt)
+            for ((desired, matchedExisting) in matchedPairs) {
                 val track = desired.track
-                val matchedExisting = existingById[track.id]
-                    ?: track.linkedFromId?.let { existingById[it] }
-
                 val resolvedAlbumName = track.albumName.takeIf { it.isNotBlank() }
                 val resolvedAlbumArtist = FavoriteEntityNormalizer.resolveAlbumArtist(track).takeIf { it.isNotBlank() }
                 val resolvedArtistsSerialized = FavoriteEntityNormalizer.serializeArtistNames(
                     FavoriteEntityNormalizer.extractCreditedArtists(track),
                 )
 
-                if (matchedExisting != null) {
-                    matchedExistingIds.add(matchedExisting.trackId)
-
-                    val tierChanged = matchedExisting.currentTier != desired.tierNumber
-                    val updated = matchedExisting.copy(
-                        uri = track.uri.ifBlank { matchedExisting.uri },
-                        title = track.name.ifBlank { matchedExisting.title },
-                        artist = track.artists.ifBlank { matchedExisting.artist },
-                        albumArtUrl = track.albumImageUrl ?: matchedExisting.albumArtUrl,
-                        albumName = resolvedAlbumName ?: matchedExisting.albumName,
-                        albumArtist = resolvedAlbumArtist ?: matchedExisting.albumArtist,
-                        artistNamesSerialized = resolvedArtistsSerialized ?: matchedExisting.artistNamesSerialized,
-                        currentTier = desired.tierNumber,
-                        tier1Position = desired.tier1Position,
-                        updatedAt = nowMs,
-                    )
-
-                    if (tierChanged) {
-                        tierChangedTracks.add(
-                            LibrarySyncTierChange(
-                                existing = matchedExisting,
-                                updated = updated,
-                                oldTier = matchedExisting.currentTier,
-                                newTier = desired.tierNumber,
-                            ),
-                        )
-                    } else {
-                        val metadataOrPosChanged =
-                            matchedExisting.tier1Position != updated.tier1Position ||
-                                matchedExisting.title != updated.title ||
-                                matchedExisting.artist != updated.artist ||
-                                matchedExisting.albumArtUrl != updated.albumArtUrl ||
-                                matchedExisting.albumName != updated.albumName ||
-                                matchedExisting.albumArtist != updated.albumArtist ||
-                                matchedExisting.artistNamesSerialized != updated.artistNamesSerialized ||
-                                matchedExisting.uri != updated.uri
-                        if (metadataOrPosChanged) {
-                            metadataUpdatedTracks.add(updated)
-                        }
-                    }
+                val idChanged = matchedExisting.trackId != track.id
+                // Migrate trackId when a version-swapped / relinked track took a new Spotify ID
+                val effectiveTrackId = if (idChanged && track.id.isNotBlank() && !track.isLocal) {
+                    trackIdMigrations[matchedExisting.trackId] = track.id
+                    track.id
                 } else {
-                    val (initialRd, initialMatches) = if (isSinglePlaylistMode && useSingleNeutral) {
-                        TrackEloEntity.DEFAULT_RATING_DEVIATION to 0
-                    } else {
-                        EloSeedingEngine.initialMaturityForTier(desired.tierNumber)
-                    }
+                    matchedExisting.trackId
+                }
+                val migratedFrom = if (effectiveTrackId != matchedExisting.trackId) matchedExisting.trackId else null
 
-                    var modifierDelta = 0.0
-                    val matchedRuleNames = mutableListOf<String>()
-                    for ((rule, idSet) in ruleTrackIdSets) {
-                        val matchesRule = track.id in idSet ||
-                            (track.linkedFromId != null && track.linkedFromId in idSet)
-                        if (!matchesRule) continue
-                        if (rule.excludeTier1 && desired.tierNumber == 1) continue
-                        modifierDelta += rule.eloDelta
-                        matchedRuleNames.add(rule.name)
-                    }
+                val tierChanged = matchedExisting.currentTier != desired.tierNumber
+                val updated = matchedExisting.copy(
+                    trackId = effectiveTrackId,
+                    uri = track.uri.ifBlank { matchedExisting.uri },
+                    title = track.name.ifBlank { matchedExisting.title },
+                    artist = track.artists.ifBlank { matchedExisting.artist },
+                    albumArtUrl = track.albumImageUrl ?: matchedExisting.albumArtUrl,
+                    albumName = resolvedAlbumName ?: matchedExisting.albumName,
+                    albumArtist = resolvedAlbumArtist ?: matchedExisting.albumArtist,
+                    artistNamesSerialized = resolvedArtistsSerialized ?: matchedExisting.artistNamesSerialized,
+                    currentTier = desired.tierNumber,
+                    tier1Position = desired.tier1Position,
+                    updatedAt = nowMs,
+                )
 
-                    val baseEntity = TrackEloEntity(
-                        trackId = track.id,
-                        uri = track.uri,
-                        title = track.name,
-                        artist = track.artists,
-                        albumArtUrl = track.albumImageUrl,
-                        albumName = resolvedAlbumName,
-                        albumArtist = resolvedAlbumArtist,
-                        artistNamesSerialized = resolvedArtistsSerialized,
-                        currentTier = desired.tierNumber,
-                        tier1Position = desired.tier1Position,
-                        elo = desired.baseElo,
-                        ratingDeviation = initialRd,
-                        baseElo = desired.baseElo,
-                        modifierDelta = 0.0,
-                        matchCount = initialMatches,
-                        playCount = 0,
-                        lastPlayedAt = null,
-                        updatedAt = nowMs,
-                    )
-
-                    val withModifiers = if (modifierDelta != 0.0) {
-                        baseEntity.copy(
-                            elo = desired.baseElo + modifierDelta,
-                            modifierDelta = modifierDelta,
-                        )
-                    } else {
-                        baseEntity
-                    }
-
-                    addedTracks.add(
-                        LibrarySyncAddedTrack(
-                            baseEntity = baseEntity,
-                            entityWithModifiers = withModifiers,
-                            modifierDelta = modifierDelta,
-                            matchedModifierNames = matchedRuleNames,
+                if (tierChanged) {
+                    tierChangedTracks.add(
+                        LibrarySyncTierChange(
+                            existing = matchedExisting,
+                            updated = updated,
+                            oldTier = matchedExisting.currentTier,
+                            newTier = desired.tierNumber,
+                            migratedFromTrackId = migratedFrom,
                         ),
                     )
+                } else {
+                    val metadataOrPosChanged =
+                        migratedFrom != null ||
+                            matchedExisting.tier1Position != updated.tier1Position ||
+                            matchedExisting.title != updated.title ||
+                            matchedExisting.artist != updated.artist ||
+                            matchedExisting.albumArtUrl != updated.albumArtUrl ||
+                            matchedExisting.albumName != updated.albumName ||
+                            matchedExisting.albumArtist != updated.albumArtist ||
+                            matchedExisting.artistNamesSerialized != updated.artistNamesSerialized ||
+                            matchedExisting.uri != updated.uri
+                    if (metadataOrPosChanged) {
+                        metadataUpdatedTracks.add(updated)
+                    }
                 }
+            }
+
+            // Process genuinely new tracks
+            for (desired in trulyAddedDesired) {
+                val track = desired.track
+                val resolvedAlbumName = track.albumName.takeIf { it.isNotBlank() }
+                val resolvedAlbumArtist = FavoriteEntityNormalizer.resolveAlbumArtist(track).takeIf { it.isNotBlank() }
+                val resolvedArtistsSerialized = FavoriteEntityNormalizer.serializeArtistNames(
+                    FavoriteEntityNormalizer.extractCreditedArtists(track),
+                )
+
+                val (initialRd, initialMatches) = if (isSinglePlaylistMode && useSingleNeutral) {
+                    TrackEloEntity.DEFAULT_RATING_DEVIATION to 0
+                } else {
+                    EloSeedingEngine.initialMaturityForTier(desired.tierNumber)
+                }
+
+                var modifierDelta = 0.0
+                val matchedRuleNames = mutableListOf<String>()
+                for ((rule, idSet) in ruleTrackIdSets) {
+                    val matchesRule = track.id in idSet ||
+                        (track.linkedFromId != null && track.linkedFromId in idSet)
+                    if (!matchesRule) continue
+                    if (rule.excludeTier1 && desired.tierNumber == 1) continue
+                    modifierDelta += rule.eloDelta
+                    matchedRuleNames.add(rule.name)
+                }
+
+                val baseEntity = TrackEloEntity(
+                    trackId = track.id,
+                    uri = track.uri,
+                    title = track.name,
+                    artist = track.artists,
+                    albumArtUrl = track.albumImageUrl,
+                    albumName = resolvedAlbumName,
+                    albumArtist = resolvedAlbumArtist,
+                    artistNamesSerialized = resolvedArtistsSerialized,
+                    currentTier = desired.tierNumber,
+                    tier1Position = desired.tier1Position,
+                    elo = desired.baseElo,
+                    ratingDeviation = initialRd,
+                    baseElo = desired.baseElo,
+                    modifierDelta = 0.0,
+                    matchCount = initialMatches,
+                    playCount = 0,
+                    lastPlayedAt = null,
+                    updatedAt = nowMs,
+                )
+
+                val withModifiers = if (modifierDelta != 0.0) {
+                    baseEntity.copy(
+                        elo = desired.baseElo + modifierDelta,
+                        modifierDelta = modifierDelta,
+                    )
+                } else {
+                    baseEntity
+                }
+
+                addedTracks.add(
+                    LibrarySyncAddedTrack(
+                        baseEntity = baseEntity,
+                        entityWithModifiers = withModifiers,
+                        modifierDelta = modifierDelta,
+                        matchedModifierNames = matchedRuleNames,
+                    ),
+                )
             }
 
             val removedTracks = if (removalsBlockedReason == null) {
@@ -675,6 +833,7 @@ class LibrarySyncEngine(
                 tierChangedTracks = tierChangedTracks,
                 metadataUpdatedTracks = metadataUpdatedTracks,
                 removedTracks = removedTracks,
+                trackIdMigrations = trackIdMigrations,
                 crossTierDuplicates = crossTierDuplicates.values.toList(),
                 removalsBlockedReason = removalsBlockedReason,
                 isSinglePlaylistMode = isSinglePlaylistMode,

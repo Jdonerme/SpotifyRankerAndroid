@@ -1734,12 +1734,13 @@ class SpotifyRankerDomainTest {
             nowMs = now,
         )
 
-        // 1. Relinked song must NOT appear as removed or added; its Elo/RD/matches/playCount stay intact
+        // 1. Relinked song must NOT appear as removed or added; its Elo/RD/matches/playCount stay intact & ID migrates cleanly
         assertEquals(2, diff.addedTracks.size)
         assertEquals(setOf("tr_new_t1", "tr_new_t2"), diff.addedTracks.map { it.baseEntity.trackId }.toSet())
         assertEquals(2, diff.removedTracks.size)
         assertEquals(listOf("tr_rem_hi", "tr_rem_lo"), diff.removedTracks.map { it.trackId }) // sorted by Elo DESC
-        assertTrue(diff.metadataUpdatedTracks.any { it.trackId == "tr_old_id" && it.elo == 1490.0 && it.matchCount == 9 && it.playCount == 4 })
+        assertEquals("tr_new_relink_id", diff.trackIdMigrations["tr_old_id"])
+        assertTrue(diff.metadataUpdatedTracks.any { it.trackId == "tr_new_relink_id" && it.elo == 1490.0 && it.matchCount == 9 && it.playCount == 4 })
 
         // 2. External tier move updates tier 3 -> 2 while strictly preserving Elo, RD, matchCount, playCount
         assertEquals(1, diff.tierChangedTracks.size)
@@ -1770,6 +1771,69 @@ class SpotifyRankerDomainTest {
         )
         assertTrue("Removals must be empty when removalsBlockedReason is set", partialDiff.removedTracks.isEmpty())
         assertEquals("Tier 2 failed to fetch", partialDiff.removalsBlockedReason)
+    }
+
+    @Test
+    fun `librarySyncEngineMatchesMovedSongsAcrossDifferentSpotifyVersionIdsWithoutTreatingAsAdded`() {
+        val now = 1_700_000_000_000L
+
+        // Existing DB has single release in Tier 3, plus another song in Tier 3 whose old copy is still in Tier 3
+        val singleRelease = sampleTrackElo("id_single_1", "Midnight City", tier = 3, elo = 1485.0, rd = 92.0, matches = 11)
+            .copy(artist = "M83", playCount = 8)
+        val dupVersionOld = sampleTrackElo("id_orig_2", "Motion Sickness", tier = 3, elo = 1420.0, rd = 105.0, matches = 6)
+            .copy(artist = "Phoebe Bridgers", playCount = 4)
+
+        fun norm(id: String, name: String, artist: String, isrc: String? = null) = com.example.data.api.NormalizedTrack(
+            id = id,
+            uri = "spotify:track:$id",
+            name = name,
+            artists = artist,
+            isrc = isrc,
+        )
+
+        // User moved Midnight City to Tier 2 using the Album/Remastered Spotify ID (no linkedFromId!)
+        // User also added Motion Sickness (Deluxe ID) to Tier 2 while leaving the old ID in Tier 3
+        // User also added a genuinely distinct Live version of Midnight City to Tier 2
+        val tier2 = listOf(
+            norm("id_album_1", "Midnight City (2021 Remaster)", "M83", isrc = "FRZ011100001"),
+            norm("id_deluxe_2", "Motion Sickness", "Phoebe Bridgers", isrc = "USJ5G1710001"),
+            norm("id_live_1", "Midnight City - Live", "M83", isrc = "FRZ011299999"),
+        )
+        val tier3 = listOf(
+            norm("id_orig_2", "Motion Sickness", "Phoebe Bridgers", isrc = "USJ5G1710001"),
+        )
+
+        val diff = com.example.domain.LibrarySyncEngine.computeDiff(
+            tierTracksByNumber = mapOf(2 to tier2, 3 to tier3),
+            existingTracks = listOf(singleRelease, dupVersionOld),
+            nowMs = now,
+        )
+
+        // Both moved songs MUST appear in tierChangedTracks (NOT added, NOT removed!), preserving Elo & migrating IDs
+        assertEquals(2, diff.tierChangedTracks.size)
+        assertTrue(diff.removedTracks.isEmpty())
+
+        val movedMidnight = diff.tierChangedTracks.first { it.existing.trackId == "id_single_1" }
+        assertEquals(3, movedMidnight.oldTier)
+        assertEquals(2, movedMidnight.newTier)
+        assertEquals("id_album_1", movedMidnight.updated.trackId)
+        assertEquals("id_single_1", movedMidnight.migratedFromTrackId)
+        assertEquals(1485.0, movedMidnight.updated.elo, 0.001)
+        assertEquals(11, movedMidnight.updated.matchCount)
+        assertEquals(8, movedMidnight.updated.playCount)
+        assertEquals("id_album_1", diff.trackIdMigrations["id_single_1"])
+
+        val movedMotion = diff.tierChangedTracks.first { it.existing.trackId == "id_orig_2" }
+        assertEquals(3, movedMotion.oldTier)
+        assertEquals(2, movedMotion.newTier)
+        assertEquals("id_deluxe_2", movedMotion.updated.trackId)
+        assertEquals(1420.0, movedMotion.updated.elo, 0.001)
+        assertEquals("id_deluxe_2", diff.trackIdMigrations["id_orig_2"])
+        assertEquals(1, diff.crossTierDuplicates.size)
+
+        // The Live recording is a distinct musical variant, so ONLY it should appear as newly added!
+        assertEquals(1, diff.addedTracks.size)
+        assertEquals("id_live_1", diff.addedTracks.single().baseEntity.trackId)
     }
 
 
