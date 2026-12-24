@@ -129,7 +129,7 @@ class Tier1ReorderEngine(
 
         val allDbTracks = rankerDao.getAllTracksOnce().associateBy { it.trackId }
         val recentPlaysByTrack = if (useEffectiveScore) {
-            val sinceMs = EffectiveScoreEngine.windowStartMs(tuning.recencyWindowDays)
+            val sinceMs = EffectiveScoreEngine.windowStartMs(tuning.recentBoostWindowDays)
             rankerDao.getRecentPlayCountsSinceOnce(sinceMs).associate { it.trackId to it.recentPlays }
         } else {
             emptyMap()

@@ -136,8 +136,11 @@ interface RankerDao {
     @Query("SELECT * FROM ranking_session WHERE sessionId = :sessionId LIMIT 1")
     suspend fun getSessionById(sessionId: String): RankingSessionEntity?
 
-    @Query("SELECT * FROM comparison_log WHERE createdAt >= :sinceMs ORDER BY createdAt DESC")
+    @Query("SELECT * FROM comparison_log WHERE createdAt >= :sinceMs ORDER BY createdAt DESC, id DESC")
     suspend fun getComparisonLogsSince(sinceMs: Long): List<ComparisonLogEntity>
+
+    @Query("SELECT * FROM comparison_log ORDER BY createdAt DESC, id DESC LIMIT :limit")
+    suspend fun getRecentComparisonLogs(limit: Int): List<ComparisonLogEntity>
 
     @Query("SELECT COUNT(*) FROM comparison_log")
     fun observeComparisonCount(): Flow<Int>

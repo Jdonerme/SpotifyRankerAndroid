@@ -78,6 +78,8 @@ import com.example.data.store.Phase3TuningConfig
 import com.example.data.store.PlaylistConfig
 import com.example.data.store.isValidSpotifyClientId
 import com.example.data.store.sanitizeClientId
+import androidx.compose.foundation.layout.heightIn
+import com.example.domain.EffectiveScoreEngine
 import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatTimestamp
@@ -116,7 +118,9 @@ fun SettingsScreen(
     var p3RecentBoostInput by remember { mutableStateOf(state.settings.phase3Config.momentumWeightW1.roundToInt().toString()) }
     var p3LossShieldInput by remember { mutableStateOf(state.settings.phase3Config.overplayLossShieldPct.roundToInt().toString()) }
     var p3OverplayThresholdInput by remember { mutableStateOf(state.settings.phase3Config.overplayThresholdPlays.toString()) }
-    var p3WindowInput by remember { mutableStateOf(state.settings.phase3Config.recencyWindowDays.toString()) }
+    var p3EarFatigueWindowInput by remember { mutableStateOf(state.settings.phase3Config.earFatigueWindowDays.toString()) }
+    var p3RecentBoostWindowInput by remember { mutableStateOf(state.settings.phase3Config.recentBoostWindowDays.toString()) }
+    var p3BoostCurveInput by remember { mutableStateOf(Phase3TuningConfig.normalizeBoostCurve(state.settings.phase3Config.boostCurveType)) }
     var p3T1Input by remember { mutableStateOf(state.settings.phase3Config.tier1Boundary.roundToInt().toString()) }
     var p3T2Input by remember { mutableStateOf(state.settings.phase3Config.tier2Boundary.roundToInt().toString()) }
     var p3T3Input by remember { mutableStateOf(state.settings.phase3Config.tier3Boundary.roundToInt().toString()) }
@@ -180,7 +184,9 @@ fun SettingsScreen(
         p3RecentBoostInput = p3.momentumWeightW1.roundToInt().toString()
         p3LossShieldInput = p3.overplayLossShieldPct.roundToInt().toString()
         p3OverplayThresholdInput = p3.overplayThresholdPlays.toString()
-        p3WindowInput = p3.recencyWindowDays.toString()
+        p3EarFatigueWindowInput = p3.earFatigueWindowDays.toString()
+        p3RecentBoostWindowInput = p3.recentBoostWindowDays.toString()
+        p3BoostCurveInput = Phase3TuningConfig.normalizeBoostCurve(p3.boostCurveType)
         p3T1Input = p3.tier1Boundary.roundToInt().toString()
         p3T2Input = p3.tier2Boundary.roundToInt().toString()
         p3T3Input = p3.tier3Boundary.roundToInt().toString()
@@ -240,13 +246,13 @@ fun SettingsScreen(
                     Text(
                         text = when {
                             isSinglePlaylist && state.settings.mockDevModeEnabled ->
-                                "Seeds your mock single playlist (0 API calls), resets RD to 200, and resets match counts to 0."
+                                "Seeds your mock single playlist (0 API calls) using your selected seed style (Playlist Order: 2000 → 1600, pre-calibrated RD 120 / 15 matches; Neutral: 1500, RD 200 / 0 matches)."
                             isSinglePlaylist ->
-                                "Recomputes Elo ratings from your configured playlist using your selected seed style, resets RD to 200, and resets match counts to 0."
+                                "Recomputes Elo ratings from your configured playlist using your selected seed style (Playlist Order: 2000 → 1600, pre-calibrated RD 120 / 15 matches; Neutral: 1500, RD 200 / 0 matches)."
                             state.settings.mockDevModeEnabled ->
-                                "Recomputes baseline Elo ratings from Offline Mock Dev Mode playlists (0 API calls) for your $tierCount-tier setup and ${state.settings.modifierRules.size} modifier rule(s)."
+                                "Recomputes baseline Elo ratings from Offline Mock Dev Mode playlists (0 API calls) for your $tierCount-tier setup and ${state.settings.modifierRules.size} modifier rule(s). Tier 1 seeds 2000 → 1600 pre-calibrated (RD 120, 15 matches); Tiers 2–$tierCount start at RD 200, 0 matches."
                             else ->
-                                "Recomputes baseline Elo ratings from Tiers 1–$tierCount and ${state.settings.modifierRules.size} modifier rule(s), resets RD to 200, and resets match counts to 0."
+                                "Recomputes baseline Elo ratings from Tiers 1–$tierCount and ${state.settings.modifierRules.size} modifier rule(s). Tier 1 seeds 2000 → 1600 pre-calibrated (RD 120, 15 matches); Tiers 2–$tierCount start at RD 200, 0 matches."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -755,7 +761,7 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Text(
-                                text = "• RD (Rating Deviation) — Rating uncertainty from 200 (newly seeded, moves quickly) down to 45 (high confidence, moves gently).",
+                                text = "• RD (Rating Deviation) — Rating uncertainty from 200 (newly seeded Tiers 2–4) or 120 (pre-calibrated Tier 1) down to 45 (high confidence, moves gently).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1148,16 +1154,73 @@ fun SettingsScreen(
                         label = "Recent Play Boost Weight",
                         value = p3RecentBoostInput,
                         onValueChange = { p3RecentBoostInput = it },
-                        helper = "Adds weight × ln(1 + recent plays) to Effective Score, capping at 6 plays. Example: 15 adds up to +29 sort pts; 0 turns boost off. Pure Elo never changes.",
+                        helper = "Uncapped boost added to Effective Sort Score from recent listens. Pure Elo never changes; set to 0 to turn boost off.",
                         testTag = "input_p3_w1",
                     )
                     Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Boost Curve (Uncapped)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val curves = listOf(
+                            Phase3TuningConfig.BOOST_CURVE_LOGARITHMIC to "Logarithmic",
+                            Phase3TuningConfig.BOOST_CURVE_SQRT to "Square Root",
+                            Phase3TuningConfig.BOOST_CURVE_LINEAR to "Linear",
+                        )
+                        curves.forEach { (curveId, label) ->
+                            val selected = p3BoostCurveInput == curveId
+                            FilterChip(
+                                selected = selected,
+                                onClick = { p3BoostCurveInput = curveId },
+                                label = {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = studio.skyContainer,
+                                    selectedLabelColor = studio.sky,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("p3_boost_curve_${curveId.lowercase()}"),
+                            )
+                        }
+                    }
+                    val previewWeight = p3RecentBoostInput.toDoubleOrNull()?.coerceIn(0.0, 200.0)
+                        ?: state.settings.phase3Config.momentumWeightW1
+                    val p5 = EffectiveScoreEngine.computeBoostPoints(5, previewWeight, p3BoostCurveInput).roundToInt()
+                    val p20 = EffectiveScoreEngine.computeBoostPoints(20, previewWeight, p3BoostCurveInput).roundToInt()
+                    val p50 = EffectiveScoreEngine.computeBoostPoints(50, previewWeight, p3BoostCurveInput).roundToInt()
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = when (p3BoostCurveInput) {
+                            Phase3TuningConfig.BOOST_CURVE_SQRT ->
+                                "Formula: weight × √plays · Preview: 5 plays = +$p5, 20 = +$p20, 50 = +$p50 pts"
+                            Phase3TuningConfig.BOOST_CURVE_LINEAR ->
+                                "Formula: weight × plays · Preview: 5 plays = +$p5, 20 = +$p20, 50 = +$p50 pts"
+                            else ->
+                                "Formula: weight × ln(1 + plays) · Preview: 5 plays = +$p5, 20 = +$p20, 50 = +$p50 pts"
+                        },
+                        style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                        color = studio.sky,
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
                     LabeledNumberSetting(
-                        label = "Listening Window (days)",
-                        value = p3WindowInput,
-                        onValueChange = { p3WindowInput = it },
-                        helper = "Number of past days of Spotify plays counted for Recent Play Boost and Ear-Fatigue Protection.",
-                        testTag = "input_p3_window",
+                        label = "Recent Listening Boost Window (days)",
+                        value = p3RecentBoostWindowInput,
+                        onValueChange = { p3RecentBoostWindowInput = it },
+                        helper = "Past days of Spotify listens counted toward the uncapped Recent Play Boost (default 180d).",
+                        testTag = "input_p3_boost_window",
                     )
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -1172,18 +1235,26 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(8.dp))
 
                     LabeledNumberSetting(
+                        label = "Ear Fatigue Window (days)",
+                        value = p3EarFatigueWindowInput,
+                        onValueChange = { p3EarFatigueWindowInput = it },
+                        helper = "Independent shorter lookback window for detecting overplayed tracks (default 60d).",
+                        testTag = "input_p3_fatigue_window",
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LabeledNumberSetting(
                         label = "Overplay Loss Reduction (%)",
                         value = p3LossShieldInput,
                         onValueChange = { p3LossShieldInput = it },
-                        helper = "Percentage cut to Elo losses when a song is overplayed. Example: 50% reduces a −20 loss to −10 while wins still earn 100%.",
+                        helper = "Percentage cut to Elo losses when a song is overplayed. Example: 50% reduces a −14 loss to −7 while wins still earn 100%.",
                         testTag = "input_p3_loss_shield",
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     LabeledNumberSetting(
-                        label = "Overplay Trigger (recent plays)",
+                        label = "Overplay Trigger (plays in fatigue window)",
                         value = p3OverplayThresholdInput,
                         onValueChange = { p3OverplayThresholdInput = it },
-                        helper = "Plays within the listening window before loss reduction activates and the song is skipped in Quick Compare while fresher songs are available.",
+                        helper = "Plays within the Ear Fatigue Window before loss reduction activates and the song is skipped in Quick Compare while fresher songs are available.",
                         testTag = "input_p3_overplay_threshold",
                     )
 
@@ -1260,7 +1331,9 @@ fun SettingsScreen(
                                         rediscoveryBoostWeight = 0.0,
                                         overplayLossShieldPct = p3LossShieldInput.toDoubleOrNull() ?: fallback.overplayLossShieldPct,
                                         overplayThresholdPlays = p3OverplayThresholdInput.toIntOrNull() ?: fallback.overplayThresholdPlays,
-                                        recencyWindowDays = p3WindowInput.toIntOrNull() ?: fallback.recencyWindowDays,
+                                        earFatigueWindowDays = p3EarFatigueWindowInput.toIntOrNull() ?: fallback.earFatigueWindowDays,
+                                        recentBoostWindowDays = p3RecentBoostWindowInput.toIntOrNull() ?: fallback.recentBoostWindowDays,
+                                        boostCurveType = p3BoostCurveInput,
                                         tier1Boundary = p3T1Input.toDoubleOrNull() ?: fallback.tier1Boundary,
                                         tier2Boundary = p3T2Input.toDoubleOrNull() ?: fallback.tier2Boundary,
                                         tier3Boundary = p3T3Input.toDoubleOrNull() ?: fallback.tier3Boundary,

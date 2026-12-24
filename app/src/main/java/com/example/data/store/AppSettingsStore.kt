@@ -103,7 +103,9 @@ class AppSettingsStore(
         val P3_REDISCOVERY_BOOST = doublePreferencesKey("phase3_rediscovery_boost")
         val P3_LOSS_SHIELD_PCT = doublePreferencesKey("phase3_loss_shield_pct")
         val P3_OVERPLAY_THRESHOLD = intPreferencesKey("phase3_overplay_threshold")
-        val P3_RECENCY_DAYS = intPreferencesKey("phase3_recency_days")
+        val P3_EAR_FATIGUE_WINDOW_DAYS = intPreferencesKey("phase3_ear_fatigue_window_days")
+        val P3_RECENT_BOOST_WINDOW_DAYS = intPreferencesKey("phase3_recent_boost_window_days")
+        val P3_BOOST_CURVE_TYPE = stringPreferencesKey("phase3_boost_curve_type")
         val P3_T1_BOUNDARY = doublePreferencesKey("phase3_t1_boundary")
         val P3_T2_BOUNDARY = doublePreferencesKey("phase3_t2_boundary")
         val P3_T3_BOUNDARY = doublePreferencesKey("phase3_t3_boundary")
@@ -196,7 +198,11 @@ class AppSettingsStore(
                 rediscoveryBoostWeight = prefs[Keys.P3_REDISCOVERY_BOOST] ?: 0.0,
                 overplayLossShieldPct = prefs[Keys.P3_LOSS_SHIELD_PCT] ?: 50.0,
                 overplayThresholdPlays = prefs[Keys.P3_OVERPLAY_THRESHOLD] ?: 5,
-                recencyWindowDays = prefs[Keys.P3_RECENCY_DAYS] ?: 30,
+                earFatigueWindowDays = prefs[Keys.P3_EAR_FATIGUE_WINDOW_DAYS]
+                    ?: Phase3TuningConfig.DEFAULT_EAR_FATIGUE_WINDOW_DAYS,
+                recentBoostWindowDays = prefs[Keys.P3_RECENT_BOOST_WINDOW_DAYS]
+                    ?: Phase3TuningConfig.DEFAULT_RECENT_BOOST_WINDOW_DAYS,
+                boostCurveType = Phase3TuningConfig.normalizeBoostCurve(prefs[Keys.P3_BOOST_CURVE_TYPE]),
                 tier1Boundary = prefs[Keys.P3_T1_BOUNDARY] ?: 1600.0,
                 tier2Boundary = prefs[Keys.P3_T2_BOUNDARY] ?: 1400.0,
                 tier3Boundary = prefs[Keys.P3_T3_BOUNDARY] ?: 1200.0,
@@ -351,7 +357,9 @@ class AppSettingsStore(
             it[Keys.P3_REDISCOVERY_BOOST] = config.rediscoveryBoostWeight
             it[Keys.P3_LOSS_SHIELD_PCT] = config.overplayLossShieldPct
             it[Keys.P3_OVERPLAY_THRESHOLD] = config.overplayThresholdPlays
-            it[Keys.P3_RECENCY_DAYS] = config.recencyWindowDays
+            it[Keys.P3_EAR_FATIGUE_WINDOW_DAYS] = config.earFatigueWindowDays.coerceIn(1, 3650)
+            it[Keys.P3_RECENT_BOOST_WINDOW_DAYS] = config.recentBoostWindowDays.coerceIn(1, 3650)
+            it[Keys.P3_BOOST_CURVE_TYPE] = Phase3TuningConfig.normalizeBoostCurve(config.boostCurveType)
             it[Keys.P3_T1_BOUNDARY] = config.tier1Boundary
             it[Keys.P3_T2_BOUNDARY] = config.tier2Boundary
             it[Keys.P3_T3_BOUNDARY] = config.tier3Boundary

@@ -166,7 +166,7 @@ fun RankingsScreen(
             EffectiveRotationView(
                 state = state.effectiveRotation,
                 isDbFrozen = isDbFrozen,
-                recencyWindowDays = state.settings.phase3Config.recencyWindowDays,
+                recencyWindowDays = state.settings.phase3Config.recentBoostWindowDays,
                 onRefreshPlan = { viewModel.refreshEffectiveRotationPlan() },
                 onExecuteSync = { viewModel.executeEffectiveRotationSync() },
                 onOpenSettings = {
@@ -196,13 +196,13 @@ fun RankingsScreen(
                     Text(
                         text = when {
                             isSinglePlaylistMode && isMockMode ->
-                                "Seeds your mock single playlist (0 API calls) using your selected Single-Playlist seed style, resets RD to 200, and resets match counts to 0."
+                                "Seeds your mock single playlist (0 API calls) using your selected Single-Playlist seed style (Playlist Order: 2000 → 1600, pre-calibrated RD 120 / 15m; Neutral: 1500, RD 200 / 0m)."
                             isSinglePlaylistMode ->
-                                "Fetches your configured single playlist using your selected seed style (Neutral 1500 or Playlist Order), resets RD to 200, and resets match counts to 0."
+                                "Fetches your configured single playlist using your selected seed style (Neutral 1500 / RD 200 or Playlist Order 2000 → 1600 / pre-calibrated RD 120, 15m)."
                             isMockMode ->
-                                "Uses deterministic Offline Mock Dev Mode playlists (0 API calls) for your ${state.settings.tierCount}-tier setup and ${state.settings.modifierRules.size} modifier rule(s), resets RD to 200, and resets match counts to 0."
+                                "Uses deterministic Offline Mock Dev Mode playlists (0 API calls) for your ${state.settings.tierCount}-tier setup and ${state.settings.modifierRules.size} modifier rule(s). Tier 1 seeds 2000 → 1600 pre-calibrated (RD 120, 15m); Tiers 2–${state.settings.tierCount} start at RD 200, 0m."
                             else ->
-                                "Fetches Tiers 1–${state.settings.tierCount} and ${state.settings.modifierRules.size} modifier rule(s) to compute fresh baseline Elo ratings, resets RD to 200, and resets match counts to 0."
+                                "Fetches Tiers 1–${state.settings.tierCount} and ${state.settings.modifierRules.size} modifier rule(s) to compute fresh baseline Elo ratings. Tier 1 seeds 2000 → 1600 pre-calibrated (RD 120, 15m); Tiers 2–${state.settings.tierCount} start at RD 200, 0m."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -291,6 +291,8 @@ fun RankingsScreen(
             row = selectedRow,
             showTierBadge = !isSinglePlaylistMode,
             showLocateAction = isFiltered,
+            recentBoostWindowDays = state.settings.phase3Config.recentBoostWindowDays,
+            earFatigueWindowDays = state.settings.phase3Config.earFatigueWindowDays,
             onLocateClick = { viewModel.locateTrackInFullList(selectedRow.entity.trackId) },
             onDismiss = { detailTrackRow = null },
         )
@@ -857,7 +859,7 @@ fun RankingsScreen(
                             for (mode in RankingsSortMode.entries) {
                                 val label = if (mode == RankingsSortMode.EFFECTIVE_SCORE) {
                                     val p3 = state.settings.phase3Config
-                                    "Effective Score (${p3.recencyWindowDays}d)"
+                                    "Effective Score (${p3.recentBoostWindowDays}d)"
                                 } else {
                                     mode.label
                                 }
@@ -1000,14 +1002,14 @@ private fun RankingsEmptyStateCard(
         Text(
             text = if (isSinglePlaylistMode) {
                 val styleDesc = if (seedStyle == com.example.data.store.AppSettings.SEED_STYLE_PLAYLIST_ORDER) {
-                    "Playlist Order: linear 1800 (#1) → 1600 (last)"
+                    "Playlist Order: linear 2000 (#1) → 1600 (last) · pre-calibrated (RD 120, 15m)"
                 } else {
                     "Neutral Start: every song begins at 1500 Elo (RD 200)"
                 }
                 "$styleDesc\nChange playlist ID, seed style, or tier count (1–4) anytime in Settings."
             } else {
                 buildString {
-                    append("Tier 1: linear 1800 (#1) → 1600 (last)\n")
+                    append("Tier 1: linear 2000 (#1) → 1600 (last) · pre-calibrated (RD 120, 15m)\n")
                     append("Tier 2: 1400")
                     if (tierCount >= 3) append(" · Tier 3: 1200")
                     if (tierCount >= 4) append(" · Tier 4: 1000")

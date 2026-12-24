@@ -224,7 +224,8 @@ class RankingsViewModel(
         val settings: AppSettings,
         val cache: CacheSummary,
         val tracks: List<TrackEloEntity>,
-        val recentPlaysByTrack: Map<String, Int>,
+        val boostPlaysByTrack: Map<String, Int>,
+        val fatiguePlaysByTrack: Map<String, Int>,
     )
 
     private data class SeedingData(
@@ -238,8 +239,8 @@ class RankingsViewModel(
         val error: String?,
     )
 
-    private val recentPlaysFlow = container.settingsStore.settingsFlow
-        .map { it.phase3Config.recencyWindowDays }
+    private val boostPlaysFlow = container.settingsStore.settingsFlow
+        .map { it.phase3Config.recentBoostWindowDays }
         .distinctUntilChanged()
         .flatMapLatest { windowDays ->
             val sinceMs = EffectiveScoreEngine.windowStartMs(windowDays)
@@ -248,14 +249,28 @@ class RankingsViewModel(
             }
         }
 
+    private val fatiguePlaysFlow = container.settingsStore.settingsFlow
+        .map { it.phase3Config.earFatigueWindowDays }
+        .distinctUntilChanged()
+        .flatMapLatest { windowDays ->
+            val sinceMs = EffectiveScoreEngine.windowStartMs(windowDays)
+            container.rankerDao.observeRecentPlayCountsSince(sinceMs).map { rows ->
+                rows.associate { it.trackId to it.recentPlays }
+            }
+        }
+
+    private val telemetryPlaysFlow = combine(boostPlaysFlow, fatiguePlaysFlow) { boost, fatigue ->
+        boost to fatigue
+    }
+
     private val baseFlow = combine(
         container.authManager.authState,
         container.settingsStore.settingsFlow,
         container.cacheStore.summary,
         container.rankerDao.observeAllTracks(),
-        recentPlaysFlow,
-    ) { auth, settings, cache, tracks, recentPlays ->
-        BaseData(auth, settings, cache, tracks, recentPlays)
+        telemetryPlaysFlow,
+    ) { auth, settings, cache, tracks, (boostPlays, fatiguePlays) ->
+        BaseData(auth, settings, cache, tracks, boostPlays, fatiguePlays)
     }
 
     // Instant emission when clearing search (e.g., Locate in Full List), smooth 150ms debounce while typing
@@ -335,8 +350,14 @@ class RankingsViewModel(
                 3 -> t3++
                 4 -> t4++
             }
-            val recentPlays = base.recentPlaysByTrack[entity.trackId] ?: 0
-            val breakdown = EffectiveScoreEngine.compute(entity, recentPlays, tuning)
+            val boostPlays = base.boostPlaysByTrack[entity.trackId] ?: 0
+            val fatiguePlays = base.fatiguePlaysByTrack[entity.trackId] ?: 0
+            val breakdown = EffectiveScoreEngine.compute(
+                track = entity,
+                recentPlays = boostPlays,
+                tuning = tuning,
+                fatiguePlays = fatiguePlays,
+            )
             scored.add(entity to breakdown)
         }
 
@@ -729,9 +750,9 @@ class RankingsViewModel(
                     Triple("m_t3_04", tuning.tier2Boundary + buffer + 25.0, 6),
                     // Tier 3 -> Tier 4 demotion (-50 past T3 cutoff)
                     Triple("m_t3_08", tuning.tier3Boundary - buffer - 20.0, 6),
-                    // Also bump Tier 1 #5 (Emerald Pulse) above #1 so LIS Auto-Sort has clear moves!
-                    Triple("m_t1_05", 1835.0, 8),
-                    Triple("m_t1_08", 1790.0, 7),
+                    // Also bump Tier 1 #5 (Emerald Pulse) above #1 (2000) so LIS Auto-Sort has clear moves!
+                    Triple("m_t1_05", 2035.0, 18),
+                    Triple("m_t1_08", 1990.0, 17),
                 )
                 for ((trackId, targetElo, matches) in adjustments) {
                     val existing = container.rankerDao.getTrackById(trackId) ?: continue

@@ -126,13 +126,30 @@ data class Phase3TuningConfig(
     val rediscoveryBoostWeight: Double = 0.0,
     val overplayLossShieldPct: Double = 50.0,
     val overplayThresholdPlays: Int = 5,
-    val recencyWindowDays: Int = 30,
+    val earFatigueWindowDays: Int = DEFAULT_EAR_FATIGUE_WINDOW_DAYS,
+    val recentBoostWindowDays: Int = DEFAULT_RECENT_BOOST_WINDOW_DAYS,
+    val boostCurveType: String = BOOST_CURVE_LOGARITHMIC,
     val tier1Boundary: Double = 1600.0,
     val tier2Boundary: Double = 1400.0,
     val tier3Boundary: Double = 1200.0,
     val hysteresisBufferElo: Double = 30.0,
     val minMatchesForTierMove: Int = 5,
-)
+) {
+    companion object {
+        const val DEFAULT_EAR_FATIGUE_WINDOW_DAYS = 60
+        const val DEFAULT_RECENT_BOOST_WINDOW_DAYS = 180
+
+        const val BOOST_CURVE_LOGARITHMIC = "LOG"
+        const val BOOST_CURVE_SQRT = "SQRT"
+        const val BOOST_CURVE_LINEAR = "LINEAR"
+
+        fun normalizeBoostCurve(raw: String?): String = when (raw?.uppercase()) {
+            BOOST_CURVE_SQRT -> BOOST_CURVE_SQRT
+            BOOST_CURVE_LINEAR -> BOOST_CURVE_LINEAR
+            else -> BOOST_CURVE_LOGARITHMIC
+        }
+    }
+}
 
 @JsonClass(generateAdapter = true)
 data class ListenMoreConfig(

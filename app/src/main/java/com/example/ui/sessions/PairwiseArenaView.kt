@@ -285,6 +285,7 @@ fun PairwiseArenaView(
                     tierLabel = tierDisplayLabels[matchup.trackA.currentTier] ?: "Tier ${matchup.trackA.currentTier}",
                     track = matchup.trackA,
                     recentPlays = arena.trackARecentPlays,
+                    earFatigueWindowDays = arena.earFatigueWindowDays,
                     overplayThreshold = arena.overplayThreshold,
                     overplayLossShieldPct = arena.overplayLossShieldPct,
                     onSelect = { onVote(ComparisonOutcome.WINNER_A) },
@@ -316,6 +317,7 @@ fun PairwiseArenaView(
                     tierLabel = tierDisplayLabels[matchup.trackB.currentTier] ?: "Tier ${matchup.trackB.currentTier}",
                     track = matchup.trackB,
                     recentPlays = arena.trackBRecentPlays,
+                    earFatigueWindowDays = arena.earFatigueWindowDays,
                     overplayThreshold = arena.overplayThreshold,
                     overplayLossShieldPct = arena.overplayLossShieldPct,
                     onSelect = { onVote(ComparisonOutcome.WINNER_B) },
@@ -401,6 +403,7 @@ private fun MatchupTrackCard(
     tierLabel: String,
     track: TrackEloEntity,
     recentPlays: Int,
+    earFatigueWindowDays: Int,
     overplayThreshold: Int,
     overplayLossShieldPct: Double,
     onSelect: () -> Unit,
@@ -498,7 +501,7 @@ private fun MatchupTrackCard(
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
-                            text = "Played ${recentPlays}× recently · ${overplayLossShieldPct.roundToInt()}% loss shield active",
+                            text = "Played ${recentPlays}× in ${earFatigueWindowDays}d · ${overplayLossShieldPct.roundToInt()}% loss shield active",
                             style = MonoTabularStyle.copy(
                                 fontSize = MaterialTheme.typography.labelSmall.fontSize,
                                 fontWeight = FontWeight.Medium,

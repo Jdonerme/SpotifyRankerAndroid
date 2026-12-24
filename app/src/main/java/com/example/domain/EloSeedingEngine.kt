@@ -65,8 +65,9 @@ data class SeedSummary(
  * Phase 1 Elo Seeding Engine:
  * - Supports Phase 1A Offline / Mock Dev Mode (0 API calls) and Room `snapshot_id` caching
  * - Respects Freeze Local DB lock when enabled in Settings
- * - Tiers 1-4 sequentially (Tier 1 linear 1800 -> 1600, T2 = 1400, T3 = 1200, T4 = 1000)
- * - Initializes every seeded track with `ratingDeviation = 200.0` (high uncertainty) & `matchCount = 0`
+ * - Tiers 1-4 sequentially (Tier 1 linear 2000 -> 1600, T2 = 1400, T3 = 1200, T4 = 1000)
+ * - Pre-calibrates seeded Tier 1 tracks with `matchCount = 15` and `ratingDeviation = 120.0`;
+ *   Tiers 2-4 initialize with `ratingDeviation = 200.0` (high uncertainty) & `matchCount = 0`
  * - Highest tier (lowest tier number) wins on cross-tier duplicates, surfacing a non-blocking warning
  * - All 5 modifier playlists stack additively while respecting the "NOT in Tier 1" guard
  *   on `rank todo` (+50) and `Historic Favorites` (+40)
@@ -134,13 +135,13 @@ class EloSeedingEngine(
         val activeTiers = tierCount.coerceIn(2, 4)
 
         val tierSpecs = buildList {
-            add(TierSeedSpec("tier1", 1, "Tier 1 (1800 → 1600)", cleanPlaylists.tier1Id, null))
-            add(TierSeedSpec("tier2", 2, "Tier 2 (1400)", cleanPlaylists.tier2Id, 1400.0))
+            add(TierSeedSpec("tier1", 1, "Tier 1 (2000 → 1600)", cleanPlaylists.tier1Id, null))
+            add(TierSeedSpec("tier2", 2, "Tier 2 (1400)", cleanPlaylists.tier2Id, TIER_2_BASE_ELO))
             if (activeTiers >= 3) {
-                add(TierSeedSpec("tier3", 3, "Tier 3 (1200)", cleanPlaylists.tier3Id, 1200.0))
+                add(TierSeedSpec("tier3", 3, "Tier 3 (1200)", cleanPlaylists.tier3Id, TIER_3_BASE_ELO))
             }
             if (activeTiers >= 4) {
-                add(TierSeedSpec("tier4", 4, "Tier 4 (1000)", cleanPlaylists.tier4Id, 1000.0))
+                add(TierSeedSpec("tier4", 4, "Tier 4 (1000)", cleanPlaylists.tier4Id, TIER_4_BASE_ELO))
             }
         }
 
@@ -232,13 +233,9 @@ class EloSeedingEngine(
                 }
 
                 val baseElo = if (spec.tierNumber == 1) {
-                    if (totalInTier <= 1) {
-                        1800.0
-                    } else {
-                        1800.0 - (pos.toDouble() / (totalInTier - 1).toDouble()) * 200.0
-                    }
+                    computeTier1BaseElo(pos, totalInTier)
                 } else {
-                    spec.fixedBaseElo ?: 1000.0
+                    spec.fixedBaseElo ?: TIER_4_BASE_ELO
                 }
 
                 draftsById[track.id] = SeedTrackDraft(
@@ -366,6 +363,7 @@ class EloSeedingEngine(
         val entities = draftsById.values.map { draft ->
             val prior = existingTracksById[draft.track.id]
             val finalElo = draft.baseElo + draft.modifierDelta
+            val (initialRd, initialMatchCount) = initialMaturityForTier(draft.currentTier)
             TrackEloEntity(
                 trackId = draft.track.id,
                 uri = draft.track.uri,
@@ -380,10 +378,10 @@ class EloSeedingEngine(
                 currentTier = draft.currentTier,
                 tier1Position = draft.tier1Position,
                 elo = finalElo,
-                ratingDeviation = TrackEloEntity.DEFAULT_RATING_DEVIATION,
+                ratingDeviation = initialRd,
                 baseElo = draft.baseElo,
                 modifierDelta = draft.modifierDelta,
-                matchCount = 0,
+                matchCount = initialMatchCount,
                 playCount = prior?.playCount ?: 0,
                 lastPlayedAt = prior?.lastPlayedAt,
                 updatedAt = now,
@@ -445,7 +443,7 @@ class EloSeedingEngine(
         val stepLabel = if (useNeutral) {
             "Single Playlist (Neutral 1500 Elo)"
         } else {
-            "Single Playlist (Order 1800 → 1600)"
+            "Single Playlist (Order 2000 → 1600)"
         }
 
         val steps = mutableListOf(
@@ -512,6 +510,8 @@ class EloSeedingEngine(
         val entities = uniqueTracks.mapIndexed { pos, track ->
             val prior = existingTracksById[track.id]
             val baseElo = computeSinglePlaylistBaseElo(pos, total, useNeutral)
+            val initialRd = if (useNeutral) TrackEloEntity.DEFAULT_RATING_DEVIATION else TIER_1_SEEDED_RD
+            val initialMatches = if (useNeutral) 0 else TIER_1_SEEDED_MATCH_COUNT
             TrackEloEntity(
                 trackId = track.id,
                 uri = track.uri,
@@ -526,10 +526,10 @@ class EloSeedingEngine(
                 currentTier = 1,
                 tier1Position = pos,
                 elo = baseElo,
-                ratingDeviation = TrackEloEntity.DEFAULT_RATING_DEVIATION,
+                ratingDeviation = initialRd,
                 baseElo = baseElo,
                 modifierDelta = 0.0,
-                matchCount = 0,
+                matchCount = initialMatches,
                 playCount = prior?.playCount ?: 0,
                 lastPlayedAt = prior?.lastPlayedAt,
                 updatedAt = now,
@@ -668,7 +668,35 @@ class EloSeedingEngine(
     }
 
     companion object {
+        const val TIER_1_TOP_ELO = 2000.0
+        const val TIER_1_BOTTOM_ELO = 1600.0
+        const val TIER_1_SPREAD_ELO = TIER_1_TOP_ELO - TIER_1_BOTTOM_ELO
+        const val TIER_1_SEEDED_MATCH_COUNT = 15
+        const val TIER_1_SEEDED_RD = 120.0
+
+        const val TIER_2_BASE_ELO = 1400.0
+        const val TIER_3_BASE_ELO = 1200.0
+        const val TIER_4_BASE_ELO = 1000.0
+
         const val NEUTRAL_SINGLE_PLAYLIST_ELO = 1500.0
+
+        fun computeTier1BaseElo(position: Int, totalCount: Int): Double {
+            if (totalCount <= 1) return TIER_1_TOP_ELO
+            val clamped = position.coerceIn(0, totalCount - 1)
+            return TIER_1_TOP_ELO - (clamped.toDouble() / (totalCount - 1).toDouble()) * TIER_1_SPREAD_ELO
+        }
+
+        /**
+         * Returns `(ratingDeviation, matchCount)` for a freshly seeded track in [tierNumber].
+         * Seeded Tier 1 tracks are treated as pre-calibrated (`RD = 120`, `matchCount = 15`)
+         * so their Elo doesn't swing wildly on a single early comparison.
+         */
+        fun initialMaturityForTier(tierNumber: Int): Pair<Double, Int> =
+            if (tierNumber == 1) {
+                TIER_1_SEEDED_RD to TIER_1_SEEDED_MATCH_COUNT
+            } else {
+                TrackEloEntity.DEFAULT_RATING_DEVIATION to 0
+            }
 
         fun computeSinglePlaylistBaseElo(
             position: Int,
@@ -676,9 +704,7 @@ class EloSeedingEngine(
             useNeutral1500: Boolean,
         ): Double {
             if (useNeutral1500) return NEUTRAL_SINGLE_PLAYLIST_ELO
-            if (totalCount <= 1) return 1800.0
-            val clamped = position.coerceIn(0, totalCount - 1)
-            return 1800.0 - (clamped.toDouble() / (totalCount - 1).toDouble()) * 200.0
+            return computeTier1BaseElo(position, totalCount)
         }
     }
 }

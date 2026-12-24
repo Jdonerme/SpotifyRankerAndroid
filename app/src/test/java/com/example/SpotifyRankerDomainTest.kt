@@ -238,23 +238,23 @@ class SpotifyRankerDomainTest {
 
     @Test
     fun `eloMath computes dynamic chess K-factors, wins, ties, RD contraction, and ordered list deltas`() {
-        assertEquals(40.0, com.example.domain.EloMath.kFactorFor(0), 0.001)
-        assertEquals(40.0, com.example.domain.EloMath.kFactorFor(9), 0.001)
-        assertEquals(24.0, com.example.domain.EloMath.kFactorFor(10), 0.001)
-        assertEquals(24.0, com.example.domain.EloMath.kFactorFor(25), 0.001)
-        assertEquals(16.0, com.example.domain.EloMath.kFactorFor(26), 0.001)
+        assertEquals(28.0, com.example.domain.EloMath.kFactorFor(0), 0.001)
+        assertEquals(28.0, com.example.domain.EloMath.kFactorFor(9), 0.001)
+        assertEquals(18.0, com.example.domain.EloMath.kFactorFor(10), 0.001)
+        assertEquals(18.0, com.example.domain.EloMath.kFactorFor(25), 0.001)
+        assertEquals(12.0, com.example.domain.EloMath.kFactorFor(26), 0.001)
 
         val now = 1_700_000_000_000L
         val a = sampleTrackElo("a", "Track A", tier = 2, elo = 1400.0, rd = 200.0, matches = 0)
         val b = sampleTrackElo("b", "Track B", tier = 2, elo = 1400.0, rd = 200.0, matches = 0)
 
-        // Equal ratings: win yields +20 / -20 with K=40, RD contracts from 200 -> 180
+        // Equal ratings: win yields +14 / -14 with softer K=28, RD contracts from 200 -> 180
         val winRes = com.example.domain.EloMath.evaluateMatchup(
             a, b, com.example.domain.ComparisonOutcome.WINNER_A, sessionId = "s1", nowMs = now,
         )
-        assertEquals(20.0, winRes.deltaA, 0.01)
-        assertEquals(-20.0, winRes.deltaB, 0.01)
-        assertEquals(1420.0, winRes.updatedTrackA.elo, 0.01)
+        assertEquals(14.0, winRes.deltaA, 0.01)
+        assertEquals(-14.0, winRes.deltaB, 0.01)
+        assertEquals(1414.0, winRes.updatedTrackA.elo, 0.01)
         assertEquals(180.0, winRes.updatedTrackA.ratingDeviation, 0.01)
         assertEquals(1, winRes.updatedTrackA.matchCount)
         assertFalse(winRes.log.isTie)
@@ -354,12 +354,15 @@ class SpotifyRankerDomainTest {
     }
 
     @Test
-    fun `effectiveScoreEngine caps recent play boost, keeps rediscovery out of effective score, and computes standalone discovery gap`() {
+    fun `effectiveScoreEngine uses uncapped boost curves, independent fatigue window, and computes standalone discovery gap`() {
         val now = 1_750_000_000_000L
         val dayMs = 86_400_000L
         val tuning = com.example.data.store.Phase3TuningConfig(
             momentumWeightW1 = 15.0,
             overplayThresholdPlays = 5,
+            earFatigueWindowDays = 60,
+            recentBoostWindowDays = 180,
+            boostCurveType = com.example.data.store.Phase3TuningConfig.BOOST_CURVE_LOGARITHMIC,
             tier2Boundary = 1400.0,
         )
         // High-Elo favorite with 0 recent plays stays strictly at pure Elo (no rediscovery mixed into Effective Score)
@@ -374,13 +377,40 @@ class SpotifyRankerDomainTest {
         assertEquals(1500.0 + warm.momentumBoost, warm.effectiveScore, 0.001)
         assertFalse(warm.isOverplayed)
 
-        // Heavy listening (20 plays): plateaus at cap (6 plays) with NO penalty lowering Effective Score
-        val cappedAt6 = com.example.domain.EffectiveScoreEngine.compute(1500.0, recentPlays = 6, tuning = tuning)
-        val overplayed = com.example.domain.EffectiveScoreEngine.compute(1500.0, recentPlays = 20, tuning = tuning)
-        assertEquals(cappedAt6.effectiveScore, overplayed.effectiveScore, 0.001)
-        assertTrue(overplayed.effectiveScore >= warm.effectiveScore)
-        assertTrue(overplayed.isOverplayed)
-        assertEquals(1500.0, overplayed.pureElo, 0.001)
+        // Heavy listening (20 plays): UNCAPPED boost continues growing past 6 plays with gentle diminishing returns
+        val at6 = com.example.domain.EffectiveScoreEngine.compute(1500.0, recentPlays = 6, tuning = tuning)
+        val at20 = com.example.domain.EffectiveScoreEngine.compute(1500.0, recentPlays = 20, tuning = tuning)
+        val at50 = com.example.domain.EffectiveScoreEngine.compute(1500.0, recentPlays = 50, tuning = tuning)
+        assertTrue(at20.effectiveScore > at6.effectiveScore)
+        assertTrue(at50.effectiveScore > at20.effectiveScore)
+        assertTrue(at20.isOverplayed)
+        assertEquals(1500.0, at20.pureElo, 0.001)
+
+        // Independent Ear Fatigue Window vs Recent Boost Window:
+        // 20 plays over 180d earns full boost, while only 2 plays in the 60d fatigue window keeps isOverplayed == false!
+        val longTermFavorite = com.example.domain.EffectiveScoreEngine.compute(
+            pureElo = 1500.0,
+            recentPlays = 20,
+            fatiguePlays = 2,
+            tuning = tuning,
+        )
+        assertEquals(at20.momentumBoost, longTermFavorite.momentumBoost, 0.001)
+        assertEquals(2, longTermFavorite.fatiguePlays)
+        assertFalse(longTermFavorite.isOverplayed)
+
+        // Verify alternative uncapped boost curves (SQRT and LINEAR)
+        val sqrtBoost = com.example.domain.EffectiveScoreEngine.computeBoostPoints(
+            plays = 16,
+            weight = 10.0,
+            curveType = com.example.data.store.Phase3TuningConfig.BOOST_CURVE_SQRT,
+        )
+        assertEquals(40.0, sqrtBoost, 0.001)
+        val linearBoost = com.example.domain.EffectiveScoreEngine.computeBoostPoints(
+            plays = 16,
+            weight = 3.0,
+            curveType = com.example.data.store.Phase3TuningConfig.BOOST_CURVE_LINEAR,
+        )
+        assertEquals(48.0, linearBoost, 0.001)
 
         // Standalone Discovery Gap ranks unplayed high-Elo songs above played or lower-Elo songs
         val gapHighUnplayed = com.example.domain.EffectiveScoreEngine.computeDiscoveryGap(
@@ -418,7 +448,7 @@ class SpotifyRankerDomainTest {
         val overplayed = sampleTrackElo("hot", "Overplayed Favorite", tier = 1, elo = 1600.0, rd = 100.0, matches = 5)
         val fresh = sampleTrackElo("fresh", "Fresh Challenger", tier = 1, elo = 1600.0, rd = 100.0, matches = 5)
 
-        // When the overplayed track LOSES (equal Elo, K=40 -> raw -20), 50% shield dampens loss to -10
+        // When the overplayed track LOSES (equal Elo, K=28 -> raw -14), 50% shield dampens loss to -7
         val lossResult = com.example.domain.EloMath.evaluateMatchup(
             trackA = overplayed,
             trackB = fresh,
@@ -430,12 +460,12 @@ class SpotifyRankerDomainTest {
             overplayThreshold = 5,
             overplayLossShieldPct = 50.0,
         )
-        assertEquals(-10.0, lossResult.deltaA, 0.01)
-        assertEquals(20.0, lossResult.deltaB, 0.01)
+        assertEquals(-7.0, lossResult.deltaA, 0.01)
+        assertEquals(14.0, lossResult.deltaB, 0.01)
         assertTrue(lossResult.trackALossShielded)
         assertFalse(lossResult.trackBLossShielded)
 
-        // When the overplayed track WINS, it gets full 100% +20 Elo (no dampening on wins!)
+        // When the overplayed track WINS, it gets full 100% +14 Elo (no dampening on wins!)
         val winResult = com.example.domain.EloMath.evaluateMatchup(
             trackA = overplayed,
             trackB = fresh,
@@ -447,8 +477,8 @@ class SpotifyRankerDomainTest {
             overplayThreshold = 5,
             overplayLossShieldPct = 50.0,
         )
-        assertEquals(20.0, winResult.deltaA, 0.01)
-        assertEquals(-20.0, winResult.deltaB, 0.01)
+        assertEquals(14.0, winResult.deltaA, 0.01)
+        assertEquals(-14.0, winResult.deltaB, 0.01)
         assertFalse(winResult.trackALossShielded)
         assertFalse(winResult.trackBLossShielded)
     }
@@ -665,18 +695,27 @@ class SpotifyRankerDomainTest {
     }
 
     @Test
-    fun `eloSeedingEngine single-playlist base Elo supports neutral 1500 and linear 1800-to-1600 order`() {
+    fun `eloSeedingEngine Tier 1 scales 2000-to-1600 pre-calibrated while Tiers 2-4 start uncalibrated`() {
         // Neutral 1500 mode: every position starts at 1500.0
         assertEquals(1500.0, com.example.domain.EloSeedingEngine.computeSinglePlaylistBaseElo(0, 50, true), 0.001)
         assertEquals(1500.0, com.example.domain.EloSeedingEngine.computeSinglePlaylistBaseElo(25, 50, true), 0.001)
         assertEquals(1500.0, com.example.domain.EloSeedingEngine.computeSinglePlaylistBaseElo(49, 50, true), 0.001)
 
-        // Playlist Order mode: linear 1800 (#1) -> 1700 (middle) -> 1600 (last)
-        assertEquals(1800.0, com.example.domain.EloSeedingEngine.computeSinglePlaylistBaseElo(0, 11, false), 0.001)
-        assertEquals(1700.0, com.example.domain.EloSeedingEngine.computeSinglePlaylistBaseElo(5, 11, false), 0.001)
+        // Tier 1 / Playlist Order mode: linear 2000 (#1) -> 1800 (middle) -> 1600 (last)
+        assertEquals(2000.0, com.example.domain.EloSeedingEngine.computeTier1BaseElo(0, 11), 0.001)
+        assertEquals(1800.0, com.example.domain.EloSeedingEngine.computeTier1BaseElo(5, 11), 0.001)
+        assertEquals(1600.0, com.example.domain.EloSeedingEngine.computeTier1BaseElo(10, 11), 0.001)
+        assertEquals(2000.0, com.example.domain.EloSeedingEngine.computeSinglePlaylistBaseElo(0, 11, false), 0.001)
+        assertEquals(1800.0, com.example.domain.EloSeedingEngine.computeSinglePlaylistBaseElo(5, 11, false), 0.001)
         assertEquals(1600.0, com.example.domain.EloSeedingEngine.computeSinglePlaylistBaseElo(10, 11, false), 0.001)
-        // Single-track edge case -> 1800.0
-        assertEquals(1800.0, com.example.domain.EloSeedingEngine.computeSinglePlaylistBaseElo(0, 1, false), 0.001)
+        // Single-track edge case -> 2000.0
+        assertEquals(2000.0, com.example.domain.EloSeedingEngine.computeSinglePlaylistBaseElo(0, 1, false), 0.001)
+
+        // Tier 1 pre-calibrated maturity (RD=120, matchCount=15) vs Tiers 2-4 (RD=200, matchCount=0)
+        assertEquals(120.0 to 15, com.example.domain.EloSeedingEngine.initialMaturityForTier(1))
+        assertEquals(200.0 to 0, com.example.domain.EloSeedingEngine.initialMaturityForTier(2))
+        assertEquals(200.0 to 0, com.example.domain.EloSeedingEngine.initialMaturityForTier(3))
+        assertEquals(200.0 to 0, com.example.domain.EloSeedingEngine.initialMaturityForTier(4))
     }
 
     @Test
@@ -1054,6 +1093,112 @@ class SpotifyRankerDomainTest {
 
         // Secondary leaderboard stats toggle defaults to OFF
         assertFalse(com.example.data.store.AppSettings().showSecondaryStats)
+    }
+
+    @Test
+    fun `pairwiseMatchmaker enforces 15-comparison track cooldown, small-pool fallback, and local least-recently-shown anchors`() {
+        // 1. 40-track pool: over 16 consecutive Quick Compare comparisons, NO track may reappear within 15 comparisons
+        val largePool = (0 until 40).map { i ->
+            sampleTrackElo(
+                id = "tr_$i",
+                title = "Track $i",
+                tier = if (i < 15) 1 else 2,
+                elo = 1980.0 - i * 15.0,
+                rd = if (i < 15) 120.0 else 200.0,
+                matches = if (i < 15) 15 else 0,
+            )
+        }
+        val historyNewestFirst = ArrayDeque<Pair<String, String>>()
+        val seenPairs = mutableSetOf<String>()
+        val lastSeenStep = mutableMapOf<String, Int>()
+
+        for (step in 0 until 16) {
+            val recency = com.example.domain.PairwiseMatchmaker.buildTrackRecencyMapFromHistory(historyNewestFirst)
+            val pick = com.example.domain.PairwiseMatchmaker.pickNextQuickCompareFromPool(
+                pool = largePool,
+                cooldownPairKeys = emptySet(),
+                sessionSeenPairKeys = seenPairs,
+                slotIndex = step,
+                trackRecency = recency,
+            )
+            assertTrue("Expected non-null matchup at step $step", pick != null)
+            val aId = pick!!.trackA.trackId
+            val bId = pick.trackB.trackId
+            lastSeenStep[aId]?.let { prev ->
+                assertTrue(
+                    "Track $aId reappeared after only ${step - prev} comparisons (min 15)",
+                    step - prev >= com.example.domain.PairwiseMatchmaker.TRACK_COOLDOWN_COMPARISONS,
+                )
+            }
+            lastSeenStep[bId]?.let { prev ->
+                assertTrue(
+                    "Track $bId reappeared after only ${step - prev} comparisons (min 15)",
+                    step - prev >= com.example.domain.PairwiseMatchmaker.TRACK_COOLDOWN_COMPARISONS,
+                )
+            }
+            lastSeenStep[aId] = step
+            lastSeenStep[bId] = step
+            seenPairs.add(pick.pairKey)
+            historyNewestFirst.addFirst(aId to bId)
+        }
+
+        // 2. Small 6-track pool: falls back gracefully when all tracks are within cooldown, without repeating immediately prior pair
+        val smallPool = (0 until 6).map { i ->
+            sampleTrackElo("sm_$i", "Small $i", tier = 2, elo = 1450.0 - i * 10.0, rd = 180.0, matches = 1)
+        }
+        val smallHistory = ArrayDeque<Pair<String, String>>()
+        var prevPairKey: String? = null
+        for (step in 0 until 8) {
+            val recency = com.example.domain.PairwiseMatchmaker.buildTrackRecencyMapFromHistory(smallHistory)
+            val pick = com.example.domain.PairwiseMatchmaker.pickNextQuickCompareFromPool(
+                pool = smallPool,
+                cooldownPairKeys = emptySet(),
+                sessionSeenPairKeys = emptySet(),
+                slotIndex = step,
+                trackRecency = recency,
+            )
+            assertTrue("Small pool must always produce a matchup at step $step", pick != null)
+            if (prevPairKey != null) {
+                assertTrue("Small pool should not repeat exact same pair back-to-back", pick!!.pairKey != prevPairKey)
+            }
+            prevPairKey = pick!!.pairKey
+            smallHistory.addFirst(pick.trackA.trackId to pick.trackB.trackId)
+        }
+
+        // 3. Anchor Calibration slot (slotIndex = 9, 19, 29): must NOT lock onto the global #1 track (2000 Elo, 50 matches)
+        //    when calibrating mid-range candidates (~1400 Elo), and must choose least-recently-shown anchors within ±200 Elo.
+        val globalKing = sampleTrackElo("king", "Global #1", tier = 1, elo = 2000.0, rd = 50.0, matches = 50)
+        val localAnchor1 = sampleTrackElo("anch1", "Local Anchor 1", tier = 2, elo = 1460.0, rd = 90.0, matches = 12)
+        val localAnchor2 = sampleTrackElo("anch2", "Local Anchor 2", tier = 2, elo = 1430.0, rd = 95.0, matches = 10)
+        val localAnchor3 = sampleTrackElo("anch3", "Local Anchor 3", tier = 2, elo = 1380.0, rd = 100.0, matches = 9)
+        val candidates = (1..10).map { i ->
+            sampleTrackElo("cand_$i", "Candidate $i", tier = 2, elo = 1400.0 + i * 2.0, rd = 200.0, matches = 0)
+        }
+        val anchorPool = listOf(globalKing, localAnchor1, localAnchor2, localAnchor3) + candidates
+        val anchorHistory = ArrayDeque<Pair<String, String>>()
+        val pickedAnchorIds = mutableListOf<String>()
+
+        for (slot in listOf(9, 19, 29)) {
+            val recency = com.example.domain.PairwiseMatchmaker.buildTrackRecencyMapFromHistory(anchorHistory)
+            val pick = com.example.domain.PairwiseMatchmaker.pickNextQuickCompareFromPool(
+                pool = anchorPool,
+                cooldownPairKeys = emptySet(),
+                sessionSeenPairKeys = emptySet(),
+                slotIndex = slot,
+                trackRecency = recency,
+            )
+            assertTrue(pick != null)
+            assertEquals(com.example.domain.MatchupBucket.ANCHOR_CALIBRATION, pick!!.bucket)
+            assertTrue("Global #1 (2000 Elo) must not be picked against a ~1400 Elo candidate", pick.trackB.trackId != "king")
+            assertTrue(
+                "Anchor must be within ±200 Elo of candidate (was ${pick.eloGap})",
+                pick.eloGap <= com.example.domain.PairwiseMatchmaker.ANCHOR_ELO_WINDOW,
+            )
+            pickedAnchorIds.add(pick.trackB.trackId)
+            anchorHistory.addFirst(pick.trackA.trackId to pick.trackB.trackId)
+        }
+        // All 3 anchor slots should rotate across the 3 distinct local anchors instead of repeating one!
+        assertEquals(3, pickedAnchorIds.toSet().size)
     }
 
     private fun sampleTrackElo(

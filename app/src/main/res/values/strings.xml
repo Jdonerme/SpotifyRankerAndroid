@@ -45,7 +45,7 @@
     <string name="rankings_reseed_cta">Re-Seed</string>
     <string name="rankings_search_placeholder">Search by title or artist…</string>
     <string name="rankings_empty_title">Initialize Your Elo Leaderboard</string>
-    <string name="rankings_empty_body">Seed initial ratings from Tiers 1–4 (Tier 1 scaled linearly 1800 → 1600, Tier 2 at 1400, Tier 3 at 1200, Tier 4 at 1000) with additive modifier boosts and penalties.</string>
+    <string name="rankings_empty_body">Seed initial ratings from Tiers 1–4 (Tier 1 scaled linearly 2000 → 1600, Tier 2 at 1400, Tier 3 at 1200, Tier 4 at 1000) with additive modifier boosts and penalties.</string>
 
     <!-- Settings Screen -->
     <string name="settings_title">Settings</string>

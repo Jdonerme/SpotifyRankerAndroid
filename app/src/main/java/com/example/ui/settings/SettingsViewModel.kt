@@ -234,7 +234,9 @@ class SettingsViewModel(
                 rediscoveryBoostWeight = 0.0,
                 overplayLossShieldPct = config.overplayLossShieldPct.coerceIn(0.0, 90.0),
                 overplayThresholdPlays = config.overplayThresholdPlays.coerceIn(1, 50),
-                recencyWindowDays = config.recencyWindowDays.coerceIn(1, 3650),
+                earFatigueWindowDays = config.earFatigueWindowDays.coerceIn(1, 3650),
+                recentBoostWindowDays = config.recentBoostWindowDays.coerceIn(1, 3650),
+                boostCurveType = Phase3TuningConfig.normalizeBoostCurve(config.boostCurveType),
                 hysteresisBufferElo = config.hysteresisBufferElo.coerceIn(0.0, 200.0),
                 minMatchesForTierMove = config.minMatchesForTierMove.coerceIn(1, 50),
             )

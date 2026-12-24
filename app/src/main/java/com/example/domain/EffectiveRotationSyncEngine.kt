@@ -131,9 +131,16 @@ class EffectiveRotationSyncEngine(
         }
 
         val allTracks = rankerDao.getAllTracksOnce()
-        val sinceMs = EffectiveScoreEngine.windowStartMs(tuning.recencyWindowDays)
-        val recentPlaysByTrack = rankerDao.getRecentPlayCountsSinceOnce(sinceMs)
+        val boostSinceMs = EffectiveScoreEngine.windowStartMs(tuning.recentBoostWindowDays)
+        val recentPlaysByTrack = rankerDao.getRecentPlayCountsSinceOnce(boostSinceMs)
             .associate { it.trackId to it.recentPlays }
+        val fatigueSinceMs = EffectiveScoreEngine.windowStartMs(tuning.earFatigueWindowDays)
+        val fatiguePlaysByTrack = if (tuning.earFatigueWindowDays == tuning.recentBoostWindowDays) {
+            recentPlaysByTrack
+        } else {
+            rankerDao.getRecentPlayCountsSinceOnce(fatigueSinceMs)
+                .associate { it.trackId to it.recentPlays }
+        }
 
         return computePlan(
             allTracks = allTracks,
@@ -144,6 +151,7 @@ class EffectiveRotationSyncEngine(
             playlistName = playlistName,
             initialSnapshotId = initialSnapshotId,
             usedMockData = mockDevModeEnabled,
+            fatiguePlaysByTrack = fatiguePlaysByTrack,
         )
     }
 
@@ -359,6 +367,7 @@ class EffectiveRotationSyncEngine(
             playlistName: String = "Effective Score Rotation",
             initialSnapshotId: String? = null,
             usedMockData: Boolean = false,
+            fatiguePlaysByTrack: Map<String, Int> = recentPlaysByTrack,
         ): EffectiveRotationPlan {
             val cleanConfig = config.sanitized()
             val topN = cleanConfig.topN
@@ -370,10 +379,12 @@ class EffectiveRotationSyncEngine(
                 }
                 .map { track ->
                     val recentPlays = recentPlaysByTrack[track.trackId] ?: 0
+                    val fatiguePlays = fatiguePlaysByTrack[track.trackId] ?: 0
                     val breakdown = EffectiveScoreEngine.compute(
                         track = track,
                         recentPlays = recentPlays,
                         tuning = tuning,
+                        fatiguePlays = fatiguePlays,
                     )
                     track to breakdown
                 }

@@ -787,6 +787,8 @@ fun TrackDetailBottomSheet(
     row: RankedTrackRow,
     showTierBadge: Boolean,
     showLocateAction: Boolean,
+    recentBoostWindowDays: Int = 180,
+    earFatigueWindowDays: Int = 60,
     onLocateClick: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -886,11 +888,33 @@ fun TrackDetailBottomSheet(
                     modifier = Modifier.weight(1f),
                 )
                 DetailMetricTile(
-                    label = "Recent Plays",
-                    value = if (breakdown.isOverplayed) "${breakdown.recentPlays} (shield)" else "${breakdown.recentPlays}",
-                    accentColor = if (breakdown.isOverplayed) studio.amber else MaterialTheme.colorScheme.onSurface,
+                    label = "Boost (${recentBoostWindowDays}d)",
+                    value = if (breakdown.momentumBoost > 0.5) {
+                        "${breakdown.recentPlays} (+${breakdown.momentumBoost.roundToInt()})"
+                    } else {
+                        "${breakdown.recentPlays}"
+                    },
+                    accentColor = if (breakdown.momentumBoost > 0.5) studio.sky else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
+            }
+
+            if (breakdown.fatiguePlays > 0 || breakdown.isOverplayed) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DetailMetricTile(
+                        label = "Ear Fatigue (${earFatigueWindowDays}d)",
+                        value = if (breakdown.isOverplayed) {
+                            "${breakdown.fatiguePlays} plays · shield on"
+                        } else {
+                            "${breakdown.fatiguePlays} plays · fresh"
+                        },
+                        accentColor = if (breakdown.isOverplayed) studio.amber else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
 
             // Plain-English RD Legend / Tooltip box
@@ -912,7 +936,7 @@ fun TrackDetailBottomSheet(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = "What is RD? Rating Deviation measures rating uncertainty from 200 (newly seeded) down to 45 (high confidence). As you compare this song more, RD shrinks and its Elo stabilizes.",
+                        text = "What is RD? Rating Deviation measures rating uncertainty from 200 (newly seeded Tiers 2–4) or 120 (pre-calibrated Tier 1) down to 45 (high confidence). As you compare this song more, RD shrinks and its Elo stabilizes.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

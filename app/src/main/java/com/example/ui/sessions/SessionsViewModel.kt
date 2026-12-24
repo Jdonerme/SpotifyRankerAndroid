@@ -92,6 +92,7 @@ data class ArenaState(
     val currentMatchup: PairwiseMatchup? = null,
     val trackARecentPlays: Int = 0,
     val trackBRecentPlays: Int = 0,
+    val earFatigueWindowDays: Int = com.example.data.store.Phase3TuningConfig.DEFAULT_EAR_FATIGUE_WINDOW_DAYS,
     val overplayThreshold: Int = 5,
     val overplayLossShieldPct: Double = 50.0,
     val sessionQueue: List<PairwiseMatchup> = emptyList(),
@@ -137,11 +138,13 @@ class SessionsViewModel(
     private val quickSeenPairKeys = mutableSetOf<String>()
     private val runMovers = mutableMapOf<String, Pair<String, Double>>()
 
-    // Cached in-memory pool, cooldown set, and recent play counts for the active ranking run
-    // so consecutive taps never re-read 12,000 rows from SQLite.
+    // Cached in-memory pool, cooldown set, per-track recency history, and fatigue play counts
+    // for the active ranking run so consecutive taps never re-read 12,000 rows from SQLite.
     private val quickPoolById = LinkedHashMap<String, TrackEloEntity>()
     private val quickCooldownKeys = mutableSetOf<String>()
+    private val quickTrackHistoryNewestFirst = ArrayDeque<Pair<String, String>>()
     private var activeRecentPlaysByTrack: Map<String, Int> = emptyMap()
+    private var activeEarFatigueWindowDays: Int = com.example.data.store.Phase3TuningConfig.DEFAULT_EAR_FATIGUE_WINDOW_DAYS
     private var activeOverplayThreshold: Int = 5
     private var activeLossShieldPct: Double = 50.0
 
@@ -334,9 +337,7 @@ class SessionsViewModel(
             val sameTierOnly = scope.sameTierOnly
             val loaded = withContext(Dispatchers.IO) {
                 val allTracks = container.rankerDao.getAllTracksOnce()
-                val recentLogs = container.rankerDao.getComparisonLogsSince(
-                    System.currentTimeMillis() - PairwiseMatchmaker.COOLDOWN_DAYS_MS,
-                )
+                val recentLogs = container.rankerDao.getRecentComparisonLogs(limit = 500)
                 allTracks to recentLogs
             }
             val (allTracks, recentLogs) = loaded
@@ -364,9 +365,16 @@ class SessionsViewModel(
             pool.forEach { quickPoolById[it.trackId] = it }
             quickCooldownKeys.clear()
             quickCooldownKeys.addAll(PairwiseMatchmaker.buildCooldownSet(recentLogs))
+            quickTrackHistoryNewestFirst.clear()
+            recentLogs.forEach { log ->
+                quickTrackHistoryNewestFirst.addLast(log.winnerTrackId to log.loserTrackId)
+            }
 
             val recentPlaysSnapshot = activeRecentPlaysByTrack
             val overplayThreshold = activeOverplayThreshold
+            val trackRecencySnapshot = PairwiseMatchmaker.buildTrackRecencyMapFromHistory(
+                quickTrackHistoryNewestFirst.toList(),
+            )
             val firstMatch = withContext(Dispatchers.Default) {
                 PairwiseMatchmaker.pickNextQuickCompareFromPool(
                     pool = quickPoolById.values.toList(),
@@ -376,6 +384,7 @@ class SessionsViewModel(
                     recentPlaysByTrack = recentPlaysSnapshot,
                     overplayThreshold = overplayThreshold,
                     sameTierOnly = sameTierOnly,
+                    trackRecency = trackRecencySnapshot,
                 )
             }
             if (firstMatch == null) {
@@ -391,6 +400,7 @@ class SessionsViewModel(
                 currentMatchup = firstMatch,
                 trackARecentPlays = recentPlaysSnapshot[firstMatch.trackA.trackId] ?: 0,
                 trackBRecentPlays = recentPlaysSnapshot[firstMatch.trackB.trackId] ?: 0,
+                earFatigueWindowDays = activeEarFatigueWindowDays,
                 overplayThreshold = overplayThreshold,
                 overplayLossShieldPct = activeLossShieldPct,
                 comparisonsInRun = prevComparisons,
@@ -408,9 +418,7 @@ class SessionsViewModel(
             val loaded = withContext(Dispatchers.IO) {
                 val allTracks = container.rankerDao.getAllTracksOnce()
                 val events = container.rankerDao.getPlayEventsForSession(sessionId)
-                val recentLogs = container.rankerDao.getComparisonLogsSince(
-                    System.currentTimeMillis() - PairwiseMatchmaker.COOLDOWN_DAYS_MS,
-                )
+                val recentLogs = container.rankerDao.getRecentComparisonLogs(limit = 500)
                 Triple(allTracks, events, recentLogs)
             }
             val (allTracks, events, recentLogs) = loaded
@@ -450,6 +458,7 @@ class SessionsViewModel(
                 currentMatchup = first,
                 trackARecentPlays = activeRecentPlaysByTrack[first.trackA.trackId] ?: 0,
                 trackBRecentPlays = activeRecentPlaysByTrack[first.trackB.trackId] ?: 0,
+                earFatigueWindowDays = activeEarFatigueWindowDays,
                 overplayThreshold = activeOverplayThreshold,
                 overplayLossShieldPct = activeLossShieldPct,
                 sessionQueue = burst,
@@ -614,11 +623,15 @@ class SessionsViewModel(
             )
             if (undoStack.size > 20) undoStack.removeFirst()
 
-            // Keep in-memory Quick Compare pool & cooldown in sync without touching Room again
+            // Keep in-memory Quick Compare pool, pair cooldown & per-track recency history in sync
             if (current.mode == ActiveRankingMode.QUICK_COMPARE) {
                 if (freshA.trackId in quickPoolById) quickPoolById[freshA.trackId] = eval.updatedTrackA
                 if (freshB.trackId in quickPoolById) quickPoolById[freshB.trackId] = eval.updatedTrackB
                 quickCooldownKeys.add(matchup.pairKey)
+                quickTrackHistoryNewestFirst.addFirst(freshA.trackId to freshB.trackId)
+                while (quickTrackHistoryNewestFirst.size > 500) {
+                    quickTrackHistoryNewestFirst.removeLast()
+                }
             }
 
             runMovers[freshA.trackId] = freshA.title to ((runMovers[freshA.trackId]?.second ?: 0.0) + eval.deltaA)
@@ -670,6 +683,9 @@ class SessionsViewModel(
                 val cooldownSnapshot = quickCooldownKeys.toSet()
                 val seenSnapshot = quickSeenPairKeys.toSet()
                 val recentPlaysSnapshot = activeRecentPlaysByTrack
+                val trackRecencySnapshot = PairwiseMatchmaker.buildTrackRecencyMapFromHistory(
+                    quickTrackHistoryNewestFirst.toList(),
+                )
                 val nextQuick = withContext(Dispatchers.Default) {
                     PairwiseMatchmaker.pickNextQuickCompareFromPool(
                         pool = poolSnapshot,
@@ -679,6 +695,7 @@ class SessionsViewModel(
                         recentPlaysByTrack = recentPlaysSnapshot,
                         overplayThreshold = threshold,
                         sameTierOnly = current.quickCompareScope.sameTierOnly,
+                        trackRecency = trackRecencySnapshot,
                     )
                 }
                 if (nextQuick != null) {
@@ -740,11 +757,20 @@ class SessionsViewModel(
                     )
                 }
             } else if (current.mode == ActiveRankingMode.QUICK_COMPARE) {
+                current.currentMatchup?.let { skipped ->
+                    quickTrackHistoryNewestFirst.addFirst(skipped.trackA.trackId to skipped.trackB.trackId)
+                    while (quickTrackHistoryNewestFirst.size > 500) {
+                        quickTrackHistoryNewestFirst.removeLast()
+                    }
+                }
                 val poolSnapshot = quickPoolById.values.toList()
                 val cooldownSnapshot = quickCooldownKeys.toSet()
                 val seenSnapshot = quickSeenPairKeys.toSet()
                 val recentPlaysSnapshot = activeRecentPlaysByTrack
                 val threshold = activeOverplayThreshold
+                val trackRecencySnapshot = PairwiseMatchmaker.buildTrackRecencyMapFromHistory(
+                    quickTrackHistoryNewestFirst.toList(),
+                )
                 val nextQuick = withContext(Dispatchers.Default) {
                     PairwiseMatchmaker.pickNextQuickCompareFromPool(
                         pool = poolSnapshot,
@@ -754,6 +780,7 @@ class SessionsViewModel(
                         recentPlaysByTrack = recentPlaysSnapshot,
                         overplayThreshold = threshold,
                         sameTierOnly = current.quickCompareScope.sameTierOnly,
+                        trackRecency = trackRecencySnapshot,
                     )
                 }
                 if (nextQuick != null) {
@@ -792,6 +819,12 @@ class SessionsViewModel(
                     quickPoolById[last.previousTrackB.trackId] = last.previousTrackB
                 }
                 quickCooldownKeys.remove(last.matchup.pairKey)
+                val latestHistory = quickTrackHistoryNewestFirst.firstOrNull()
+                if (latestHistory != null &&
+                    PairwiseMatchmaker.canonicalPairKey(latestHistory.first, latestHistory.second) == last.matchup.pairKey
+                ) {
+                    quickTrackHistoryNewestFirst.removeFirst()
+                }
             }
 
             arenaState.value = current.copy(
@@ -813,18 +846,20 @@ class SessionsViewModel(
         runMovers.clear()
         quickPoolById.clear()
         quickCooldownKeys.clear()
+        quickTrackHistoryNewestFirst.clear()
         activeRecentPlaysByTrack = emptyMap()
         arenaState.value = ArenaState()
     }
 
     private suspend fun refreshActiveFatigueContext() {
         val tuning = container.settingsStore.current().phase3Config
-        val sinceMs = EffectiveScoreEngine.windowStartMs(tuning.recencyWindowDays)
+        val sinceMs = EffectiveScoreEngine.windowStartMs(tuning.earFatigueWindowDays)
         val counts = withContext(Dispatchers.IO) {
             container.rankerDao.getRecentPlayCountsSinceOnce(sinceMs)
                 .associate { it.trackId to it.recentPlays }
         }
         activeRecentPlaysByTrack = counts
+        activeEarFatigueWindowDays = tuning.earFatigueWindowDays
         activeOverplayThreshold = tuning.overplayThresholdPlays
         activeLossShieldPct = tuning.overplayLossShieldPct
     }

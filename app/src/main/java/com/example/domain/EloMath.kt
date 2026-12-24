@@ -30,19 +30,19 @@ data class OrderedRankingResult(
 
 /**
  * Dynamic Chess Elo + Glicko-2-inspired Rating Deviation (RD) math engine:
- * - Dynamic K-factors: K=40 (<10 matches), K=24 (10-25 matches), K=16 (>25 matches)
+ * - Dynamic K-factors: K=28 (<10 matches), K=18 (10-25 matches), K=12 (>25 matches)
  * - Supports decisive wins (1.0 / 0.0) and Too Close to Call ties (0.5 / 0.5)
- * - Asymmetric Overplay Loss Shield: when a track has been played heavily recently
- *   (`recentPlays > overplayThreshold`), negative Elo deltas are dampened by
+ * - Asymmetric Overplay Loss Shield: when a track has been played heavily within the Ear Fatigue
+ *   window (`recentPlays > overplayThreshold`), negative Elo deltas are dampened by
  *   `overplayLossShieldPct` to protect against temporary ear fatigue while wins remain 100%
- * - Shrinks per-track ratingDeviation from 200.0 toward 45.0 with each comparison
+ * - Shrinks per-track ratingDeviation toward 45.0 with each comparison
  */
 object EloMath {
 
     fun kFactorFor(matchCount: Int): Double = when {
-        matchCount < 10 -> 40.0
-        matchCount <= 25 -> 24.0
-        else -> 16.0
+        matchCount < 10 -> 28.0
+        matchCount <= 25 -> 18.0
+        else -> 12.0
     }
 
     fun expectedScore(ratingA: Double, ratingB: Double): Double {
