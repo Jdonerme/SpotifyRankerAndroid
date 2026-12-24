@@ -68,10 +68,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.db.FavoriteEntityType
 import com.example.domain.SeedProgress
 import com.example.domain.SeedStepStatus
 import com.example.domain.SeedSummary
+import com.example.ui.components.LeaderboardFastScrollOverlay
+import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
+import com.example.ui.favorites.FavoriteEntitiesViewModel
+import com.example.ui.favorites.FavoriteEntityLeaderboardContent
+import com.example.ui.favorites.FavoriteEntityReorderView
+import com.example.ui.favorites.FavoriteEntitySuggestionsView
+import com.example.ui.favorites.FavoriteLeaderboardSubView
+import com.example.ui.favorites.RankingCategorySubTabBar
+import com.example.ui.favorites.RankingCategoryTab
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
 import kotlinx.coroutines.delay
@@ -79,22 +89,62 @@ import kotlinx.coroutines.delay
 @Composable
 fun RankingsScreen(
     viewModel: RankingsViewModel,
+    favoriteEntitiesViewModel: FavoriteEntitiesViewModel,
     onNavigateToAudit: () -> Unit,
     onOpenTierMoveSuggestions: () -> Unit,
     onNavigateToSettings: () -> Unit,
+    onReconnectSpotify: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val favoriteState by favoriteEntitiesViewModel.uiState.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQueryState.collectAsStateWithLifecycle()
+    val favoriteSearchQuery by favoriteEntitiesViewModel.leaderboardSearchState.collectAsStateWithLifecycle()
     val studio = LocalStudioColors.current
+    var selectedCategory by remember { mutableStateOf(RankingCategoryTab.SONGS) }
     var showReseedDialog by remember { mutableStateOf(false) }
     var preserveHistoryChecked by remember { mutableStateOf(true) }
+    var alsoSeedFavoritesChecked by remember { mutableStateOf(true) }
+    var detailTrackRow by remember { mutableStateOf<RankedTrackRow?>(null) }
 
     val isMockMode = state.settings.mockDevModeEnabled
     val isDbFrozen = state.settings.freezeLocalDb
     val isSinglePlaylistMode = state.settings.isSinglePlaylistMode
     val canSeed = isMockMode || state.authState.isConnected ||
         (state.settings.cacheModeEnabled && state.cacheSummary.playlistCount > 0)
+
+    if (selectedCategory != RankingCategoryTab.SONGS) {
+        val activeEntityType = if (selectedCategory == RankingCategoryTab.ALBUMS) {
+            FavoriteEntityType.ALBUM
+        } else {
+            FavoriteEntityType.ARTIST
+        }
+        when (favoriteState.leaderboardSubView) {
+            FavoriteLeaderboardSubView.SUGGESTIONS -> {
+                FavoriteEntitySuggestionsView(
+                    entityType = activeEntityType,
+                    state = favoriteState,
+                    onApplySuggestion = { favoriteEntitiesViewModel.applySuggestion(it) },
+                    onDismissSuggestion = { favoriteEntitiesViewModel.dismissSuggestion(it) },
+                    onRestoreDismissed = { favoriteEntitiesViewModel.restoreDismissedSuggestions() },
+                    onReconnectSpotify = onReconnectSpotify,
+                    onBack = { favoriteEntitiesViewModel.closeLeaderboardSubView() },
+                )
+                return
+            }
+            FavoriteLeaderboardSubView.REORDER -> {
+                FavoriteEntityReorderView(
+                    entityType = activeEntityType,
+                    reorderState = favoriteState.reorderState,
+                    onRefreshPlan = { favoriteEntitiesViewModel.refreshReorderPlan(activeEntityType) },
+                    onExecutePlan = { favoriteEntitiesViewModel.executeReorderPlan() },
+                    onBack = { favoriteEntitiesViewModel.closeLeaderboardSubView() },
+                )
+                return
+            }
+            FavoriteLeaderboardSubView.LIST -> Unit
+        }
+    }
 
     when (state.subView) {
         RankingsSubView.TIER1_AUTO_SORT -> {
@@ -175,13 +225,32 @@ fun RankingsScreen(
                             )
                         }
                     }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Checkbox(
+                            checked = alsoSeedFavoritesChecked,
+                            onCheckedChange = { alsoSeedFavoritesChecked = it },
+                            modifier = Modifier.testTag("reseed_also_favorites_checkbox"),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Also seed Favorite Albums & Artists together",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         showReseedDialog = false
-                        viewModel.seedEloDatabase(wipeHistory = !preserveHistoryChecked)
+                        viewModel.seedEloDatabase(
+                            wipeHistory = !preserveHistoryChecked,
+                            alsoSeedFavorites = alsoSeedFavoritesChecked,
+                        )
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = studio.emerald,
@@ -201,14 +270,13 @@ fun RankingsScreen(
     }
 
     val lazyListState = rememberLazyListState()
-    val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val density = LocalDensity.current
-    val autoScrollEdgePx = remember(density) { with(density) { 88.dp.toPx() } }
+    val autoScrollEdgePx = remember(density) { with(density) { 112.dp.toPx() } }
 
-    val dragController = rememberLeaderboardDragController(
+    val dragController = rememberLeaderboardDragController<RankedTrackRow>(
         lazyListState = lazyListState,
-        scope = coroutineScope,
+        keyOf = { it.entity.trackId },
         onCommit = { snapshot, fromIndex, toIndex ->
             viewModel.commitDragReorder(snapshot, fromIndex, toIndex)
         },
@@ -218,12 +286,22 @@ fun RankingsScreen(
     val isFiltered = state.searchQuery.isNotBlank() || state.selectedTier != TierFilter.ALL
     val renderedTracks = dragController.activeRows(state.displayedTracks)
 
-    // Continuous edge auto-scroll loop while dragging a track near the top/bottom of the viewport
-    LaunchedEffect(dragController.draggingTrackId) {
-        if (dragController.draggingTrackId == null) return@LaunchedEffect
+    detailTrackRow?.let { selectedRow ->
+        TrackDetailBottomSheet(
+            row = selectedRow,
+            showTierBadge = !isSinglePlaylistMode,
+            showLocateAction = isFiltered,
+            onLocateClick = { viewModel.locateTrackInFullList(selectedRow.entity.trackId) },
+            onDismiss = { detailTrackRow = null },
+        )
+    }
+
+    // Continuous velocity-scaled edge auto-scroll loop while dragging a track near top/bottom edge
+    LaunchedEffect(dragController.draggingKey) {
+        if (dragController.draggingKey == null) return@LaunchedEffect
         while (dragController.isDragging) {
             val scrolled = dragController.performAutoScrollStep(autoScrollEdgePx)
-            delay(if (scrolled) 16L else 40L)
+            delay(if (scrolled) 16L else 24L)
         }
     }
 
@@ -238,7 +316,8 @@ fun RankingsScreen(
         if (state.searchQuery.isNotEmpty() || state.selectedTier != TierFilter.ALL) return@LaunchedEffect
         val trackIndex = state.displayedTracks.indexOfFirst { it.entity.trackId == targetId }
         if (trackIndex >= 0) {
-            var headerItemsBeforeTracks = 1 // header
+            var headerItemsBeforeTracks = 2 // header + category_subtabs
+            if (state.authState.needsScopeUpgrade && !isMockMode) headerItemsBeforeTracks += 1
             if (isDbFrozen) headerItemsBeforeTracks += 1
             if (state.isSeeding && state.seedProgress != null) headerItemsBeforeTracks += 1
             if (!state.seedError.isNullOrBlank()) headerItemsBeforeTracks += 1
@@ -258,7 +337,7 @@ fun RankingsScreen(
         viewModel.clearRowHighlight(highlighted)
     }
 
-    // Show Undo / informational snackbars for drag-to-rank actions
+    // Show Undo / informational snackbars for drag-to-rank actions (Songs)
     LaunchedEffect(state.dragState.transientNotice?.id) {
         val notice = state.dragState.transientNotice ?: return@LaunchedEffect
         snackbarHostState.currentSnackbarData?.dismiss()
@@ -274,15 +353,112 @@ fun RankingsScreen(
         }
     }
 
+    // Show Undo / informational snackbars for Albums & Artists actions
+    LaunchedEffect(favoriteState.notice?.id) {
+        val favNotice = favoriteState.notice ?: return@LaunchedEffect
+        snackbarHostState.currentSnackbarData?.dismiss()
+        val result = snackbarHostState.showSnackbar(
+            message = favNotice.message,
+            actionLabel = if (favNotice.showUndoDrag) "Undo" else null,
+            duration = if (favNotice.showUndoDrag) SnackbarDuration.Long else SnackbarDuration.Short,
+        )
+        if (result == SnackbarResult.ActionPerformed && favNotice.showUndoDrag) {
+            favoriteEntitiesViewModel.undoLastDragReorder()
+        } else {
+            favoriteEntitiesViewModel.dismissNotice()
+        }
+    }
+
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
-        LazyColumn(
-            state = lazyListState,
+        if (selectedCategory != RankingCategoryTab.SONGS) {
+            val activeEntityType = if (selectedCategory == RankingCategoryTab.ALBUMS) {
+                FavoriteEntityType.ALBUM
+            } else {
+                FavoriteEntityType.ARTIST
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 720.dp)
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "Leaderboard",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    val entities = favoriteState.entitiesFor(activeEntityType)
+                    val inPl = entities.count { it.inPlaylist }
+                    Text(
+                        text = "${entities.size} ${activeEntityType.pluralLabel.lowercase()} · $inPl in playlist · ${entities.size - inPl} library candidates",
+                        style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                RankingCategorySubTabBar(
+                    selected = selectedCategory,
+                    onSelect = {
+                        selectedCategory = it
+                        favoriteEntitiesViewModel.closeLeaderboardSubView()
+                    },
+                    testTagPrefix = "leaderboard_subtab",
+                )
+
+                FavoriteEntityLeaderboardContent(
+                    entityType = activeEntityType,
+                    state = favoriteState,
+                    searchQuery = favoriteSearchQuery,
+                    onSelectFilter = { favoriteEntitiesViewModel.selectLeaderboardFilter(it) },
+                    onSearchChange = { favoriteEntitiesViewModel.updateLeaderboardSearch(it) },
+                    onToggleEditMode = { favoriteEntitiesViewModel.setEditMode(it) },
+                    onMoveEntity = { rows, from, to ->
+                        favoriteEntitiesViewModel.moveEntityInLeaderboard(activeEntityType, rows, from, to)
+                    },
+                    onUndoDrag = { favoriteEntitiesViewModel.undoLastDragReorder() },
+                    onOpenSuggestions = { favoriteEntitiesViewModel.openSuggestionsView() },
+                    onOpenReorder = { favoriteEntitiesViewModel.openReorderView(activeEntityType) },
+                    onSeedFavoritesOnly = { favoriteEntitiesViewModel.seedFavoritesOnly(wipeEntityLogs = false) },
+                    onManualAddCandidate = { favoriteEntitiesViewModel.manualAddCandidateToPlaylist(it) },
+                    onNavigateToSettings = onNavigateToSettings,
+                    onReconnectSpotify = onReconnectSpotify,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        } else {
+        val songsHeaderCount = remember(
+            state.authState.needsScopeUpgrade,
+            isMockMode,
+            isDbFrozen,
+            state.isSeeding,
+            state.seedProgress,
+            state.seedError,
+            state.lastSeedSummary,
+            state.allTrackCount,
+        ) {
+            var count = 2 // header + category_subtabs
+            if (state.authState.needsScopeUpgrade && !isMockMode) count += 1
+            if (isDbFrozen) count += 1
+            if (state.isSeeding && state.seedProgress != null) count += 1
+            if (!state.seedError.isNullOrBlank()) count += 1
+            if (state.lastSeedSummary != null) count += 1
+            if (state.allTrackCount > 0) count += 2 // phase3_actions + controls
+            count
+        }
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 720.dp),
+        ) {
+        LazyColumn(
+            state = lazyListState,
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -336,6 +512,26 @@ fun RankingsScreen(
                             )
                         }
                     }
+                }
+            }
+
+            item(key = "category_subtabs") {
+                RankingCategorySubTabBar(
+                    selected = selectedCategory,
+                    onSelect = {
+                        selectedCategory = it
+                        favoriteEntitiesViewModel.closeLeaderboardSubView()
+                    },
+                    testTagPrefix = "leaderboard_subtab",
+                )
+            }
+
+            if (state.authState.needsScopeUpgrade && !isMockMode) {
+                item(key = "rankings_scope_banner") {
+                    ScopeUpgradeBanner(
+                        missingScopes = state.authState.missingScopes,
+                        onReconnect = onReconnectSpotify,
+                    )
                 }
             }
 
@@ -421,8 +617,13 @@ fun RankingsScreen(
                         seedStyle = state.settings.singlePlaylistSeedStyle,
                         onSeed = {
                             preserveHistoryChecked = true
-                            viewModel.seedEloDatabase(wipeHistory = false)
+                            viewModel.seedEloDatabase(
+                                wipeHistory = false,
+                                alsoSeedFavorites = alsoSeedFavoritesChecked,
+                            )
                         },
+                        alsoSeedFavorites = alsoSeedFavoritesChecked,
+                        onAlsoSeedFavoritesChange = { alsoSeedFavoritesChecked = it },
                         onConfigureSettings = onNavigateToSettings,
                     )
                 }
@@ -697,16 +898,19 @@ fun RankingsScreen(
                         contentType = { "ranking_track_row" },
                     ) { row ->
                         val trackId = row.entity.trackId
-                        val isRowDragging = dragController.draggingTrackId == trackId
+                        val isRowDragging = dragController.draggingKey == trackId
                         DraggableRankingTrackRow(
                             row = row,
                             sortMode = state.sortMode,
                             isEditMode = isEditMode,
+                            showSecondaryStats = state.settings.showSecondaryStats,
+                            showTierBadge = !isSinglePlaylistMode,
                             showLocateAction = isFiltered,
                             isDragging = isRowDragging,
                             dragOffsetY = if (isRowDragging) dragController.dragOffsetY else 0f,
                             isHighlighted = state.dragState.highlightedTrackId == trackId,
                             recentDragDelta = state.dragState.recentDeltaByTrackId[trackId],
+                            onRowClick = { detailTrackRow = row },
                             onLocateClick = { viewModel.locateTrackInFullList(trackId) },
                             onDragStart = { dragController.startDrag(trackId, state.displayedTracks) },
                             onDragDelta = { deltaY -> dragController.onDragDelta(deltaY, autoScrollEdgePx) },
@@ -721,6 +925,19 @@ fun RankingsScreen(
             item(key = "bottom_spacer") {
                 Spacer(modifier = Modifier.height(72.dp))
             }
+        }
+
+        LeaderboardFastScrollOverlay(
+            lazyListState = lazyListState,
+            itemCount = renderedTracks.size,
+            headerItemCount = songsHeaderCount,
+            isDraggingRow = dragController.isDragging,
+            rankLabelForItemIndex = { idx ->
+                renderedTracks.getOrNull(idx)?.let { "#${it.globalRank}" } ?: "#${idx + 1}"
+            },
+            testTagPrefix = "songs_leaderboard",
+        )
+        }
         }
 
         SnackbarHost(
@@ -749,6 +966,8 @@ private fun RankingsEmptyStateCard(
     tierCount: Int,
     modifierRuleCount: Int,
     seedStyle: String,
+    alsoSeedFavorites: Boolean,
+    onAlsoSeedFavoritesChange: (Boolean) -> Unit,
     onSeed: () -> Unit,
     onConfigureSettings: () -> Unit,
 ) {
@@ -801,8 +1020,25 @@ private fun RankingsEmptyStateCard(
             ),
             color = MaterialTheme.colorScheme.onSurface,
         )
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         if (canSeed) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Checkbox(
+                    checked = alsoSeedFavorites,
+                    onCheckedChange = onAlsoSeedFavoritesChange,
+                    modifier = Modifier.testTag("empty_seed_also_favorites_checkbox"),
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "Also seed Favorite Albums & Artists at once",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
             Button(
                 onClick = onSeed,
                 enabled = !isDbFrozen,

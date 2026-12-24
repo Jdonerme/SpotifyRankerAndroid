@@ -17,6 +17,7 @@ import com.example.data.store.AppSettings
 import com.example.data.store.CacheSummary
 import com.example.data.store.EffectiveRotationConfig
 import com.example.data.store.EloModifierRule
+import com.example.data.store.FavoriteEntitiesConfig
 import com.example.data.store.ListenMoreConfig
 import com.example.data.store.Phase3TuningConfig
 import com.example.data.store.PlaylistConfig
@@ -287,6 +288,21 @@ class SettingsViewModel(
         viewModelScope.launch {
             container.settingsStore.updateEffectiveRotationConfig(EffectiveRotationConfig())
             emitStatus("Effective Score Rotation restored to defaults.")
+        }
+    }
+
+    fun saveFavoriteEntitiesConfig(config: FavoriteEntitiesConfig) {
+        viewModelScope.launch {
+            val clean = config.sanitized()
+            container.settingsStore.updateFavoriteEntitiesConfig(clean)
+            emitStatus("Favorite Albums & Artists settings saved.", sectionKey = "favorite_entities")
+        }
+    }
+
+    fun resetFavoriteEntitiesDefaults() {
+        viewModelScope.launch {
+            container.settingsStore.updateFavoriteEntitiesConfig(FavoriteEntitiesConfig())
+            emitStatus("Favorite Albums & Artists settings restored to defaults.")
         }
     }
 
@@ -819,6 +835,19 @@ class SettingsViewModel(
                 showRestorePicker = false,
             )
             emitStatus(err.message ?: "Failed to list Google Drive backups.", isError = true)
+        }
+    }
+
+    fun setShowSecondaryStats(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsStore.setShowSecondaryStats(enabled)
+            emitStatus(
+                if (enabled) {
+                    "Showing secondary stats (RD, matches, plays) on Leaderboard cards."
+                } else {
+                    "Secondary leaderboard stats hidden — tap any row to inspect details."
+                },
+            )
         }
     }
 

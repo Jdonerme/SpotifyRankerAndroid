@@ -19,6 +19,9 @@ data class TrackEloEntity(
     val title: String,
     val artist: String,
     val albumArtUrl: String? = null,
+    val albumName: String? = null,
+    val albumArtist: String? = null,
+    val artistNamesSerialized: String? = null,
     val currentTier: Int,
     val tier1Position: Int? = null,
     val elo: Double,
@@ -110,4 +113,70 @@ data class PlaylistSnapshotEntity(
     val trackCount: Int,
     val cachedJson: String,
     val cachedAt: Long,
+)
+
+enum class FavoriteEntityType(val dbValue: String, val pluralLabel: String, val singularLabel: String) {
+    ALBUM("ALBUM", "Albums", "Album"),
+    ARTIST("ARTIST", "Artists", "Artist");
+
+    companion object {
+        fun fromDbValue(value: String): FavoriteEntityType =
+            entries.firstOrNull { it.dbValue.equals(value, ignoreCase = true) } ?: ALBUM
+    }
+}
+
+@JsonClass(generateAdapter = true)
+@Entity(
+    tableName = "favorite_entity_elo",
+    indices = [
+        Index(value = ["entityType", "elo"]),
+        Index(value = ["entityType", "inPlaylist"]),
+    ],
+)
+data class FavoriteEntityElo(
+    @PrimaryKey val entityKey: String,
+    val entityType: String,
+    val displayName: String,
+    val subtitle: String = "",
+    val artworkUrl: String? = null,
+    val inPlaylist: Boolean = false,
+    val playlistPosition: Int? = null,
+    val representativeTrackId: String? = null,
+    val representativeTrackUri: String? = null,
+    val representativeTrackTitle: String? = null,
+    val elo: Double,
+    val ratingDeviation: Double = DEFAULT_RATING_DEVIATION,
+    val baseElo: Double,
+    val matchCount: Int = 0,
+    val rankedSongCount: Int = 0,
+    val avgSongElo: Double = 0.0,
+    val updatedAt: Long,
+) {
+    val type: FavoriteEntityType
+        get() = FavoriteEntityType.fromDbValue(entityType)
+
+    companion object {
+        const val DEFAULT_RATING_DEVIATION = 200.0
+        const val CANDIDATE_RATING_DEVIATION = 220.0
+        const val MIN_RATING_DEVIATION = 45.0
+    }
+}
+
+@JsonClass(generateAdapter = true)
+@Entity(
+    tableName = "entity_comparison_log",
+    indices = [
+        Index(value = ["entityType", "createdAt"]),
+    ],
+)
+data class EntityComparisonLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val entityType: String,
+    val winnerEntityKey: String,
+    val loserEntityKey: String,
+    val isTie: Boolean = false,
+    val winnerEloDelta: Double,
+    val loserEloDelta: Double,
+    val kFactor: Double,
+    val createdAt: Long,
 )

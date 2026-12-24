@@ -3,7 +3,6 @@ package com.example.domain
 import com.example.data.db.ComparisonLogEntity
 import com.example.data.db.TrackEloEntity
 import kotlin.math.abs
-import kotlin.math.sqrt
 
 data class DragRankResult(
     val movedTrackBefore: TrackEloEntity,
@@ -19,22 +18,22 @@ data class DragRankResult(
 /**
  * Pure Elo math engine for direct drag-to-rank reordering on the Leaderboard.
  *
- * Hybrid Midpoint + Soft Neighbor Nudge model:
- * 1. Applies a gentle, capped pairwise Elo nudge (scaled by `1 / sqrt(passedCount)`, max ±8 Elo)
- *    to up to 15 closest passed tracks in the visible list, recording synthetic comparison logs
- *    and contracting Rating Deviation (RD).
- * 2. Places the dragged track's Elo at the exact midpoint of its post-nudge upper and lower
- *    neighbors (or ±15 Elo at the top/bottom extremes), ensuring it visually lands strictly where
- *    dropped in both filtered searches (e.g., single-artist views) and the full Leaderboard.
+ * Clean Exact-Midpoint model:
+ * 1. Edit/Drag mode operates strictly on raw `elo` (never Effective Score).
+ * 2. Computes the dropped track's new `elo` cleanly as the exact midpoint of its new immediate
+ *    neighbors after the move (or `topNeighbor + 10.0` / `bottomNeighbor - 10.0` at list
+ *    boundaries), preserving all other tracks' Elos unless the immediate landing neighbors are
+ *    tied (in which case a tiny, outer-neighbor-safe separation keeps SQL ORDER BY elo DESC strict).
+ * 3. Asserts strict monotonic ordering before returning updates to Room so dragging up can never
+ *    lower a track's Elo and dragging down can never raise it.
  */
 object DragRankEloEngine {
 
     const val MAX_NUDGED_PASSED_TRACKS = 15
-    const val MAX_PASSED_NUDGE_ELO = 8.0
-    const val MIN_PASSED_NUDGE_ELO = 0.5
-    const val EXTREME_MARGIN_ELO = 15.0
-    private const val SOFT_NUDGE_K_SCALE = 0.45
-    private const val TIE_BREAK_SEPARATION_ELO = 1.0
+    const val EXTREME_MARGIN_ELO = 10.0
+    private const val SOFT_LOG_K_SCALE = 0.45
+    private const val MIN_SEPARATION_EPSILON = 0.05
+    private const val DEFAULT_TIE_BREAK_STEP = 1.0
 
     fun computeDragReorder(
         visibleTracks: List<TrackEloEntity>,
@@ -49,48 +48,8 @@ object DragRankEloEngine {
         val dragged = visibleTracks[fromIndex]
         val movedUp = toIndex < fromIndex
 
-        // Tracks strictly between old and new slot that the dragged track passed over.
-        val allPassed = if (movedUp) {
-            // Dragged moved up: beat tracks at [toIndex .. fromIndex - 1].
-            // Closest to landing slot are at the start (toIndex, toIndex+1, ...).
-            visibleTracks.subList(toIndex, fromIndex)
-        } else {
-            // Dragged moved down: lost to tracks at [fromIndex + 1 .. toIndex].
-            // Closest to landing slot are at the end (toIndex, toIndex-1, ...).
-            visibleTracks.subList(fromIndex + 1, toIndex + 1).asReversed()
-        }
-
-        val nudgedCandidates = allPassed.take(MAX_NUDGED_PASSED_TRACKS)
-        val nudgedById = linkedMapOf<String, TrackEloEntity>()
-        val previousById = linkedMapOf<String, TrackEloEntity>()
-        val logs = mutableListOf<ComparisonLogEntity>()
-
-        previousById[dragged.trackId] = dragged
-
-        if (nudgedCandidates.isNotEmpty()) {
-            val scale = 1.0 / sqrt(nudgedCandidates.size.toDouble())
-            for (passed in nudgedCandidates) {
-                previousById[passed.trackId] = passed
-
-                val expPassed = EloMath.expectedScore(passed.elo, dragged.elo)
-                val scorePassed = if (movedUp) 0.0 else 1.0
-                val effectiveK = EloMath.kFactorFor(passed.matchCount) * SOFT_NUDGE_K_SCALE * scale
-                val rawDelta = effectiveK * (scorePassed - expPassed)
-
-                val clampedMagnitude = abs(rawDelta).coerceIn(MIN_PASSED_NUDGE_ELO, MAX_PASSED_NUDGE_ELO)
-                val signedDelta = if (movedUp) -clampedMagnitude else clampedMagnitude
-
-                val updatedPassed = passed.copy(
-                    elo = passed.elo + signedDelta,
-                    ratingDeviation = EloMath.nextRatingDeviation(passed.ratingDeviation, dragged.ratingDeviation),
-                    matchCount = passed.matchCount + 1,
-                    updatedAt = nowMs,
-                )
-                nudgedById[passed.trackId] = updatedPassed
-            }
-        }
-
-        // Build post-removal neighbor list to locate exact upper/lower landing neighbors.
+        // Build post-removal list sorted by the current raw-Elo visible order to inspect
+        // the exact new immediate neighbors around `toIndex`.
         val remaining = ArrayList<TrackEloEntity>(visibleTracks.size - 1)
         for (i in visibleTracks.indices) {
             if (i != fromIndex) remaining.add(visibleTracks[i])
@@ -98,40 +57,134 @@ object DragRankEloEngine {
 
         val rawUpper = remaining.getOrNull(toIndex - 1)
         val rawLower = remaining.getOrNull(toIndex)
+        val outerAboveUpper = remaining.getOrNull(toIndex - 2)
+        val outerBelowLower = remaining.getOrNull(toIndex + 1)
 
-        var upperAfter = rawUpper?.let { nudgedById[it.trackId] ?: it }
-        var lowerAfter = rawLower?.let { nudgedById[it.trackId] ?: it }
+        val previousById = linkedMapOf<String, TrackEloEntity>()
+        val extraUpdatesById = linkedMapOf<String, TrackEloEntity>()
+        previousById[dragged.trackId] = dragged
 
-        // Ensure strict separation if upper and lower neighbors share identical (or inverted) Elo
-        // so the dragged track lands strictly between them in Room SQL ORDER BY elo DESC.
-        if (upperAfter != null && lowerAfter != null && upperAfter.elo <= lowerAfter.elo + 0.04) {
-            val midTie = (upperAfter.elo + lowerAfter.elo) / 2.0
-            val nudgedUpper = upperAfter.copy(
-                elo = midTie + TIE_BREAK_SEPARATION_ELO,
-                updatedAt = nowMs,
-            )
-            val nudgedLower = lowerAfter.copy(
-                elo = midTie - TIE_BREAK_SEPARATION_ELO,
-                updatedAt = nowMs,
-            )
-            previousById.putIfAbsent(rawUpper!!.trackId, rawUpper)
-            previousById.putIfAbsent(rawLower!!.trackId, rawLower)
-            nudgedById[nudgedUpper.trackId] = nudgedUpper
-            nudgedById[nudgedLower.trackId] = nudgedLower
-            upperAfter = nudgedUpper
-            lowerAfter = nudgedLower
+        var upperAfter = rawUpper
+        var lowerAfter = rawLower
+
+        // Handle identical/tied immediate neighbors (e.g., flat freshly-seeded tier plateau)
+        // with minimal outer-neighbor-safe separation so `upper > targetElo > lower` is strict
+        // without lowering a moved-up track or raising a moved-down track.
+        if (upperAfter != null && lowerAfter != null && upperAfter.elo <= lowerAfter.elo + MIN_SEPARATION_EPSILON) {
+            val upperHeadroom = outerAboveUpper?.let { (it.elo - upperAfter.elo).coerceAtLeast(0.0) }
+            val lowerHeadroom = outerBelowLower?.let { (lowerAfter.elo - it.elo).coerceAtLeast(0.0) }
+
+            val upShift = if (upperHeadroom != null) {
+                minOf(DEFAULT_TIE_BREAK_STEP, upperHeadroom * 0.4)
+            } else {
+                DEFAULT_TIE_BREAK_STEP
+            }
+            val downShift = if (lowerHeadroom != null) {
+                minOf(DEFAULT_TIE_BREAK_STEP, lowerHeadroom * 0.4)
+            } else {
+                DEFAULT_TIE_BREAK_STEP
+            }
+
+            if (movedUp) {
+                // Anchor target at or above dragged.elo; nudge upper up and/or lower down safely.
+                val baseAnchor = maxOf(upperAfter.elo, dragged.elo)
+                val nextUpperElo = baseAnchor + maxOf(upShift, MIN_SEPARATION_EPSILON * 2.0)
+                val nextLowerElo = minOf(lowerAfter.elo, baseAnchor) - downShift
+                if (abs(nextUpperElo - upperAfter.elo) > 1e-6) {
+                    val u = upperAfter.copy(elo = nextUpperElo, updatedAt = nowMs)
+                    previousById.putIfAbsent(upperAfter.trackId, upperAfter)
+                    extraUpdatesById[u.trackId] = u
+                    upperAfter = u
+                }
+                if (abs(nextLowerElo - lowerAfter.elo) > 1e-6) {
+                    val l = lowerAfter.copy(elo = nextLowerElo, updatedAt = nowMs)
+                    previousById.putIfAbsent(lowerAfter.trackId, lowerAfter)
+                    extraUpdatesById[l.trackId] = l
+                    lowerAfter = l
+                }
+            } else {
+                // Anchor target at or below dragged.elo; nudge lower down and/or upper up safely.
+                val baseAnchor = minOf(lowerAfter.elo, dragged.elo)
+                val nextUpperElo = maxOf(upperAfter.elo, baseAnchor) + upShift
+                val nextLowerElo = baseAnchor - maxOf(downShift, MIN_SEPARATION_EPSILON * 2.0)
+                if (abs(nextUpperElo - upperAfter.elo) > 1e-6) {
+                    val u = upperAfter.copy(elo = nextUpperElo, updatedAt = nowMs)
+                    previousById.putIfAbsent(upperAfter.trackId, upperAfter)
+                    extraUpdatesById[u.trackId] = u
+                    upperAfter = u
+                }
+                if (abs(nextLowerElo - lowerAfter.elo) > 1e-6) {
+                    val l = lowerAfter.copy(elo = nextLowerElo, updatedAt = nowMs)
+                    previousById.putIfAbsent(lowerAfter.trackId, lowerAfter)
+                    extraUpdatesById[l.trackId] = l
+                    lowerAfter = l
+                }
+            }
         }
 
         val targetElo = when {
-            upperAfter != null && lowerAfter != null -> (upperAfter.elo + lowerAfter.elo) / 2.0
-            lowerAfter != null -> lowerAfter.elo + EXTREME_MARGIN_ELO
-            upperAfter != null -> upperAfter.elo - EXTREME_MARGIN_ELO
+            upperAfter != null && lowerAfter != null -> {
+                val rawMidpoint = (upperAfter.elo + lowerAfter.elo) / 2.0
+                if (movedUp) {
+                    when {
+                        rawMidpoint >= dragged.elo -> rawMidpoint
+                        upperAfter.elo > dragged.elo -> (upperAfter.elo + dragged.elo) / 2.0
+                        else -> dragged.elo
+                    }
+                } else {
+                    when {
+                        rawMidpoint <= dragged.elo -> rawMidpoint
+                        lowerAfter.elo < dragged.elo -> (dragged.elo + lowerAfter.elo) / 2.0
+                        else -> dragged.elo
+                    }
+                }
+            }
+            upperAfter == null && lowerAfter != null -> {
+                // Moved to top boundary: topNeighbor + 10
+                maxOf(lowerAfter.elo, dragged.elo) + EXTREME_MARGIN_ELO
+            }
+            upperAfter != null && lowerAfter == null -> {
+                // Moved to bottom boundary: bottomNeighbor - 10
+                minOf(upperAfter.elo, dragged.elo) - EXTREME_MARGIN_ELO
+            }
             else -> dragged.elo
         }
 
+        // Strict monotonic order assertion before saving to Room:
+        // 1. Moving up must never lower Elo; moving down must never raise Elo.
+        if (movedUp) {
+            check(targetElo >= dragged.elo - 1e-6) {
+                "Monotonic violation: dragging up lowered Elo from ${dragged.elo} to $targetElo"
+            }
+        } else {
+            check(targetElo <= dragged.elo + 1e-6) {
+                "Monotonic violation: dragging down raised Elo from ${dragged.elo} to $targetElo"
+            }
+        }
+        // 2. New Elo must respect immediate neighbor ordering (`upper >= target >= lower`).
+        if (upperAfter != null) {
+            check(upperAfter.elo >= targetElo - 1e-6) {
+                "Monotonic violation: upper neighbor (${upperAfter.elo}) < target ($targetElo)"
+            }
+        }
+        if (lowerAfter != null) {
+            check(targetElo >= lowerAfter.elo - 1e-6) {
+                "Monotonic violation: target ($targetElo) < lower neighbor (${lowerAfter.elo})"
+            }
+        }
+
         val draggedDelta = targetElo - dragged.elo
-        val avgOpponentRd = if (nudgedCandidates.isNotEmpty()) {
-            nudgedCandidates.map { it.ratingDeviation }.average()
+
+        // Record synthetic comparison log entries against passed tracks (capped at 15) for audit/RD history
+        // while keeping passed tracks' Elos untouched for clean midpoint predictability.
+        val allPassed = if (movedUp) {
+            visibleTracks.subList(toIndex, fromIndex)
+        } else {
+            visibleTracks.subList(fromIndex + 1, toIndex + 1).asReversed()
+        }
+        val loggedPassed = allPassed.take(MAX_NUDGED_PASSED_TRACKS)
+        val avgOpponentRd = if (loggedPassed.isNotEmpty()) {
+            loggedPassed.map { it.ratingDeviation }.average()
         } else {
             dragged.ratingDeviation
         }
@@ -143,21 +196,14 @@ object DragRankEloEngine {
             updatedAt = nowMs,
         )
 
-        // Emit synthetic pairwise comparison logs for each nudged passed track.
-        val perLogDraggedShare = if (nudgedCandidates.isNotEmpty()) {
-            draggedDelta / nudgedCandidates.size.toDouble()
+        val logs = mutableListOf<ComparisonLogEntity>()
+        val perLogDraggedShare = if (loggedPassed.isNotEmpty()) {
+            draggedDelta / loggedPassed.size.toDouble()
         } else {
             0.0
         }
-        val kScale = if (nudgedCandidates.isNotEmpty()) {
-            SOFT_NUDGE_K_SCALE / sqrt(nudgedCandidates.size.toDouble())
-        } else {
-            SOFT_NUDGE_K_SCALE
-        }
-        for (passed in nudgedCandidates) {
-            val updatedPassed = nudgedById[passed.trackId] ?: continue
-            val passedDelta = updatedPassed.elo - passed.elo
-            val kEff = ((EloMath.kFactorFor(dragged.matchCount) + EloMath.kFactorFor(passed.matchCount)) / 2.0) * kScale
+        for (passed in loggedPassed) {
+            val kEff = ((EloMath.kFactorFor(dragged.matchCount) + EloMath.kFactorFor(passed.matchCount)) / 2.0) * SOFT_LOG_K_SCALE
             logs.add(
                 if (movedUp) {
                     ComparisonLogEntity(
@@ -166,7 +212,7 @@ object DragRankEloEngine {
                         loserTrackId = passed.trackId,
                         isTie = false,
                         winnerEloDelta = perLogDraggedShare,
-                        loserEloDelta = passedDelta,
+                        loserEloDelta = 0.0,
                         kFactor = kEff,
                         createdAt = nowMs,
                     )
@@ -176,7 +222,7 @@ object DragRankEloEngine {
                         winnerTrackId = passed.trackId,
                         loserTrackId = dragged.trackId,
                         isTie = false,
-                        winnerEloDelta = passedDelta,
+                        winnerEloDelta = 0.0,
                         loserEloDelta = perLogDraggedShare,
                         kFactor = kEff,
                         createdAt = nowMs,
@@ -185,9 +231,9 @@ object DragRankEloEngine {
             )
         }
 
-        val updatedTracks = buildList(1 + nudgedById.size) {
+        val updatedTracks = buildList(1 + extraUpdatesById.size) {
             add(updatedDragged)
-            addAll(nudgedById.values)
+            addAll(extraUpdatesById.values)
         }
 
         return DragRankResult(
@@ -198,7 +244,7 @@ object DragRankEloEngine {
             previousTracks = previousById.values.toList(),
             logs = logs,
             movedUp = movedUp,
-            nudgedPassedCount = nudgedCandidates.size,
+            nudgedPassedCount = 0,
         )
     }
 }

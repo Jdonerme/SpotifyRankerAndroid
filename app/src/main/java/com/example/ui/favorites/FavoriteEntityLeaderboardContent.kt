@@ -1,0 +1,986 @@
+package com.example.ui.favorites
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Album
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Sort
+import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import coil.compose.AsyncImage
+import com.example.data.db.FavoriteEntityElo
+import com.example.data.db.FavoriteEntityType
+import com.example.ui.components.LeaderboardFastScrollOverlay
+import com.example.ui.components.ScopeUpgradeBanner
+import com.example.ui.components.StudioCard
+import com.example.ui.rankings.DetailMetricTile
+import com.example.ui.rankings.LeaderboardEditModeBar
+import com.example.ui.rankings.SecondaryStatPill
+import com.example.ui.rankings.rememberLeaderboardDragController
+import com.example.ui.theme.LocalStudioColors
+import com.example.ui.theme.MonoTabularStyle
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+
+/**
+ * Standardized Leaderboard list for Favorite Albums & Favorite Artists matching the Songs
+ * Leaderboard's View Only / Edit Order segmented bar, drag-to-reorder handles with smooth edge
+ * auto-scroll, fast-scrollbar + Back to Top button, secondary stats toggle, and tap-to-inspect
+ * detail bottom sheet.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun FavoriteEntityLeaderboardContent(
+    entityType: FavoriteEntityType,
+    state: FavoriteEntitiesUiState,
+    searchQuery: String,
+    onSelectFilter: (EntityLeaderboardFilter) -> Unit,
+    onSearchChange: (String) -> Unit,
+    onToggleEditMode: (Boolean) -> Unit,
+    onMoveEntity: (List<RankedEntityRow>, Int, Int) -> Unit,
+    onUndoDrag: () -> Unit,
+    onOpenSuggestions: () -> Unit,
+    onOpenReorder: () -> Unit,
+    onSeedFavoritesOnly: () -> Unit,
+    onManualAddCandidate: (FavoriteEntityElo) -> Unit,
+    onNavigateToSettings: () -> Unit,
+    onReconnectSpotify: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val studio = LocalStudioColors.current
+    val isAlbum = entityType == FavoriteEntityType.ALBUM
+    val isDbFrozen = state.settings.freezeLocalDb
+    val showSecondaryStats = state.settings.showSecondaryStats
+    val allEntities = state.entitiesFor(entityType)
+    val rows = remember(
+        allEntities,
+        state.leaderboardFilter,
+        searchQuery,
+        state.albumTopSongsByKey,
+        state.artistTopSongsByKey,
+    ) {
+        state.filteredLeaderboardRows(entityType, queryOverride = searchQuery)
+    }
+    val suggestionsCount = state.visibleSuggestionsFor(entityType).size
+    val canUndoThisType = state.lastDragUndo?.entityType == entityType
+    val config = state.settings.favoriteEntitiesConfig.sanitized()
+    val isEditMode = state.isEditMode && !isDbFrozen
+    val isFiltered = searchQuery.isNotBlank() || state.leaderboardFilter != EntityLeaderboardFilter.ALL
+
+    var detailRow by remember { mutableStateOf<RankedEntityRow?>(null) }
+
+    if (allEntities.isEmpty()) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (state.authState.needsScopeUpgrade && !state.settings.mockDevModeEnabled) {
+                ScopeUpgradeBanner(
+                    missingScopes = state.authState.missingScopes,
+                    onReconnect = onReconnectSpotify,
+                )
+            }
+            StudioCard(
+                borderColor = studio.borderStrong,
+                contentPadding = 18.dp,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (state.seededSongCount == 0) {
+                            "Seed Songs First"
+                        } else {
+                            "No ${entityType.pluralLabel} Seeded Yet"
+                        },
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = if (state.seededSongCount == 0) {
+                            "Switch to the Songs sub-tab and seed your library first. You can seed Songs, Albums, and Artists together in one step."
+                        } else {
+                            "Seed your Favorite Albums & Favorite Artists playlists alongside library candidates " +
+                                "(${config.minSongsForAlbum}+ songs for albums, ${config.minSongsForArtist}+ songs for artists). " +
+                                "Existing Song Elo and history stay completely intact."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    if (state.isSeeding && !state.seedingStepText.isNullOrBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = studio.emerald,
+                            )
+                            Text(
+                                text = state.seedingStepText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = studio.emerald,
+                            )
+                        }
+                    }
+
+                    if (state.seededSongCount > 0) {
+                        Button(
+                            onClick = onSeedFavoritesOnly,
+                            enabled = !state.isSeeding && !isDbFrozen,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = studio.emerald,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("leaderboard_seed_favorites_only"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(if (state.isSeeding) "Seeding…" else "Seed Albums & Artists (Keep Song Elo)")
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onNavigateToSettings,
+                        border = BorderStroke(1.dp, studio.borderStrong),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("leaderboard_favorites_settings"),
+                    ) {
+                        Text("Configure Favorite Playlists in Settings")
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    val lazyListState = rememberLazyListState()
+    val density = LocalDensity.current
+    val autoScrollEdgePx = remember(density) { with(density) { 112.dp.toPx() } }
+
+    val dragController = rememberLeaderboardDragController<RankedEntityRow>(
+        lazyListState = lazyListState,
+        keyOf = { it.entity.entityKey },
+        onCommit = { snapshot, fromIndex, toIndex ->
+            onMoveEntity(snapshot, fromIndex, toIndex)
+        },
+    )
+    val renderedRows = dragController.activeRows(rows)
+
+    // Continuous velocity-scaled edge auto-scroll loop while dragging a row
+    LaunchedEffect(dragController.draggingKey) {
+        if (dragController.draggingKey == null) return@LaunchedEffect
+        while (dragController.isDragging) {
+            val scrolled = dragController.performAutoScrollStep(autoScrollEdgePx)
+            delay(if (scrolled) 16L else 24L)
+        }
+    }
+
+    detailRow?.let { selected ->
+        FavoriteEntityDetailBottomSheet(
+            row = selected,
+            isMutating = state.isMutatingSuggestion,
+            onAddCandidate = { onManualAddCandidate(selected.entity) },
+            onDismiss = { detailRow = null },
+        )
+    }
+
+    val headerItemCount = 1 + if (state.authState.needsScopeUpgrade && !state.settings.mockDevModeEnabled) 1 else 0
+
+    Box(modifier = modifier.fillMaxSize()) {
+        LazyColumn(
+            state = lazyListState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 6.dp, bottom = 84.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (state.authState.needsScopeUpgrade && !state.settings.mockDevModeEnabled) {
+                item(key = "entity_scope_banner") {
+                    ScopeUpgradeBanner(
+                        missingScopes = state.authState.missingScopes,
+                        onReconnect = onReconnectSpotify,
+                    )
+                }
+            }
+
+            // Standardized Action Bar + Search + Filters + View Only / Edit Order Toggle
+            item(key = "actions_bar") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = onOpenSuggestions,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (suggestionsCount > 0) studio.emeraldContainer else studio.surfaceElevated,
+                                contentColor = if (suggestionsCount > 0) studio.emerald else MaterialTheme.colorScheme.onSurface,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("entity_leaderboard_suggestions_${entityType.name.lowercase()}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Suggestions ($suggestionsCount)",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = onOpenReorder,
+                            border = BorderStroke(1.dp, studio.borderStrong),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("entity_leaderboard_reorder_${entityType.name.lowercase()}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Sort,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Sort Playlist",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = onSeedFavoritesOnly,
+                            enabled = !state.isSeeding && !isDbFrozen,
+                            border = BorderStroke(1.dp, studio.borderStrong),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("entity_leaderboard_reseed_${entityType.name.lowercase()}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = "Re-seed ${entityType.pluralLabel}",
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+
+                    if (state.isSeeding && !state.seedingStepText.isNullOrBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 2.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = studio.emerald,
+                            )
+                            Text(
+                                text = state.seedingStepText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = studio.emerald,
+                            )
+                        }
+                    }
+
+                    // Live synchronous Search input (fixes IME text erasure)
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = onSearchChange,
+                        placeholder = {
+                            Text(
+                                text = if (isAlbum) "Search albums or artists…" else "Search artists or playlist tracks…",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Search,
+                                contentDescription = "Search ${entityType.pluralLabel}",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { onSearchChange("") }) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "Clear search",
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = MaterialTheme.shapes.medium,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = studio.emerald,
+                            unfocusedBorderColor = studio.borderStrong,
+                            focusedContainerColor = MaterialTheme.colorScheme.surface,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("entity_leaderboard_search_${entityType.name.lowercase()}"),
+                    )
+
+                    // Filter chips (matching Songs horizontal row style)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val inPlaylistCount = allEntities.count { it.inPlaylist }
+                        val candidatesCount = allEntities.size - inPlaylistCount
+                        for (filter in EntityLeaderboardFilter.entries) {
+                            val selected = state.leaderboardFilter == filter
+                            val count = when (filter) {
+                                EntityLeaderboardFilter.ALL -> allEntities.size
+                                EntityLeaderboardFilter.IN_PLAYLIST -> inPlaylistCount
+                                EntityLeaderboardFilter.CANDIDATES -> candidatesCount
+                            }
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSelectFilter(filter) },
+                                label = {
+                                    Text(
+                                        text = "${filter.label} · $count",
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = studio.emeraldContainer,
+                                    selectedLabelColor = studio.emerald,
+                                ),
+                                modifier = Modifier.testTag("entity_filter_${filter.name.lowercase()}"),
+                            )
+                        }
+                    }
+
+                    // Standardized View Only / Edit Order segmented toggle + Undo button
+                    LeaderboardEditModeBar(
+                        isEditMode = isEditMode,
+                        isDbFrozen = isDbFrozen,
+                        canUndo = canUndoThisType,
+                        isFiltered = isFiltered,
+                        onToggleEditMode = onToggleEditMode,
+                        onUndo = onUndoDrag,
+                        editHintText = if (isAlbum) {
+                            "Edit Order active (Pure Elo) · Drag handles to reorder albums. Artist artwork updates automatically from each artist's top album."
+                        } else {
+                            "Edit Order active (Pure Elo) · Drag handles to reorder artists. Hold near top or bottom edge to auto-scroll."
+                        },
+                        testTagPrefix = "entity_${entityType.name.lowercase()}",
+                    )
+                }
+            }
+
+            if (renderedRows.isEmpty()) {
+                item(key = "empty_filtered") {
+                    StudioCard(contentPadding = 18.dp) {
+                        Text(
+                            text = "No ${entityType.pluralLabel.lowercase()} match the current search or filter.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            } else {
+                items(
+                    items = renderedRows,
+                    key = { it.entity.entityKey },
+                    contentType = { "favorite_entity_row" },
+                ) { row ->
+                    val entityKey = row.entity.entityKey
+                    val isRowDragging = dragController.draggingKey == entityKey
+                    DraggableFavoriteEntityRow(
+                        row = row,
+                        isEditMode = isEditMode,
+                        showSecondaryStats = showSecondaryStats,
+                        isDragging = isRowDragging,
+                        dragOffsetY = if (isRowDragging) dragController.dragOffsetY else 0f,
+                        isMutating = state.isMutatingSuggestion,
+                        onRowClick = { detailRow = row },
+                        onAddCandidate = { onManualAddCandidate(row.entity) },
+                        onDragStart = { dragController.startDrag(entityKey, rows) },
+                        onDragDelta = { deltaY -> dragController.onDragDelta(deltaY, autoScrollEdgePx) },
+                        onDragEnd = { dragController.finishDrag() },
+                        onDragCancel = { dragController.cancelDrag() },
+                        modifier = if (isRowDragging) Modifier else Modifier.animateItem(),
+                    )
+                }
+            }
+        }
+
+        LeaderboardFastScrollOverlay(
+            lazyListState = lazyListState,
+            itemCount = renderedRows.size,
+            headerItemCount = headerItemCount,
+            isDraggingRow = dragController.isDragging,
+            rankLabelForItemIndex = { idx ->
+                renderedRows.getOrNull(idx)?.let { "#${it.globalRank}" } ?: "#${idx + 1}"
+            },
+            testTagPrefix = "entity_${entityType.name.lowercase()}",
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DraggableFavoriteEntityRow(
+    row: RankedEntityRow,
+    isEditMode: Boolean,
+    showSecondaryStats: Boolean,
+    isDragging: Boolean,
+    dragOffsetY: Float,
+    isMutating: Boolean,
+    onRowClick: () -> Unit,
+    onAddCandidate: () -> Unit,
+    onDragStart: () -> Unit,
+    onDragDelta: (Float) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val studio = LocalStudioColors.current
+    val haptic = LocalHapticFeedback.current
+    val entity = row.entity
+    val isAlbum = entity.type == FavoriteEntityType.ALBUM
+    val artShape = if (isAlbum) RoundedCornerShape(8.dp) else RoundedCornerShape(14.dp)
+    val badgeBg = if (entity.inPlaylist) studio.emeraldContainer else studio.skyContainer
+    val badgeFg = if (entity.inPlaylist) studio.emerald else studio.sky
+
+    val scale by animateFloatAsState(
+        targetValue = if (isDragging) 1.02f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "entity_drag_scale",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isDragging -> studio.emerald
+            isEditMode -> studio.borderStrong
+            else -> studio.border
+        },
+        label = "entity_drag_border",
+    )
+    val containerColor by animateColorAsState(
+        targetValue = if (isDragging) studio.surfaceElevated else MaterialTheme.colorScheme.surface,
+        label = "entity_drag_bg",
+    )
+
+    StudioCard(
+        containerColor = containerColor,
+        borderColor = borderColor,
+        contentPadding = 10.dp,
+        modifier = modifier
+            .zIndex(if (isDragging) 12f else 0f)
+            .graphicsLayer {
+                translationY = if (isDragging) dragOffsetY else 0f
+                scaleX = scale
+                scaleY = scale
+                shadowElevation = if (isDragging) 18f else 0f
+            }
+            .then(
+                if (!isEditMode) {
+                    Modifier.clickable(onClick = onRowClick)
+                } else {
+                    Modifier
+                },
+            )
+            .testTag("favorite_entity_row_${row.globalRank}"),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (isEditMode) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .pointerInput(entity.entityKey, isEditMode) {
+                                detectDragGestures(
+                                    onDragStart = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onDragStart()
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        onDragDelta(dragAmount.y)
+                                    },
+                                    onDragEnd = { onDragEnd() },
+                                    onDragCancel = { onDragCancel() },
+                                )
+                            }
+                            .testTag("entity_drag_handle_${entity.entityKey}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DragIndicator,
+                            contentDescription = "Drag to reorder ${entity.displayName}",
+                            tint = if (isDragging) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+
+                Text(
+                    text = "#${row.globalRank}",
+                    style = MonoTabularStyle.copy(
+                        fontSize = MaterialTheme.typography.labelMedium.fontSize,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = if (row.globalRank <= 10 || isDragging) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    modifier = Modifier.widthIn(min = if (isEditMode) 38.dp else 44.dp),
+                )
+
+                // Standardized 44.dp artwork thumbnail
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(artShape)
+                        .background(studio.surfaceElevated),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (!entity.artworkUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = entity.artworkUrl,
+                            contentDescription = "${entity.displayName} artwork",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (isAlbum) Icons.Outlined.Album else Icons.Outlined.Person,
+                            contentDescription = "${entity.displayName} placeholder",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+
+                // Clean main metadata
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = entity.displayName,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+
+                    if (isAlbum && entity.subtitle.isNotBlank()) {
+                        Text(
+                            text = entity.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    Surface(
+                        shape = MaterialTheme.shapes.extraSmall,
+                        color = badgeBg,
+                    ) {
+                        val label = if (entity.inPlaylist) {
+                            val pos = entity.playlistPosition?.let { " #${it + 1}" } ?: ""
+                            "Playlist$pos"
+                        } else {
+                            "Candidate"
+                        }
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = badgeFg,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                // Trailing Elo (+ compact quick-add action on candidate rows in View Mode)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (!isEditMode && !entity.inPlaylist) {
+                        IconButton(
+                            onClick = onAddCandidate,
+                            enabled = !isMutating,
+                            modifier = Modifier.testTag("entity_quick_add_${row.globalRank}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Add,
+                                contentDescription = "Add ${entity.displayName} to playlist",
+                                tint = studio.emerald,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "${entity.elo.roundToInt()}",
+                        style = MonoTabularStyle.copy(
+                            fontSize = MaterialTheme.typography.titleMedium.fontSize,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = if (isDragging) studio.emerald else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+
+            // Optional secondary stats line — cleanly wrapped with zero ellipsis clipping!
+            if (showSecondaryStats) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = if (isEditMode) 56.dp else 4.dp),
+                ) {
+                    SecondaryStatPill("RD ${entity.ratingDeviation.roundToInt()}")
+                    SecondaryStatPill("${entity.matchCount} votes")
+                    if (entity.rankedSongCount > 0) {
+                        SecondaryStatPill("${entity.rankedSongCount} songs · avg ${entity.avgSongElo.roundToInt()}")
+                    }
+                    if (entity.inPlaylist && !entity.representativeTrackTitle.isNullOrBlank()) {
+                        SecondaryStatPill("Track: ${entity.representativeTrackTitle}")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FavoriteEntityDetailBottomSheet(
+    row: RankedEntityRow,
+    isMutating: Boolean,
+    onAddCandidate: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val studio = LocalStudioColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val entity = row.entity
+    val isAlbum = entity.type == FavoriteEntityType.ALBUM
+    val artShape = if (isAlbum) RoundedCornerShape(10.dp) else RoundedCornerShape(16.dp)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(artShape)
+                        .background(studio.surfaceElevated),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (!entity.artworkUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = entity.artworkUrl,
+                            contentDescription = "${entity.displayName} artwork",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (isAlbum) Icons.Outlined.Album else Icons.Outlined.Person,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = entity.displayName,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (isAlbum && entity.subtitle.isNotBlank()) {
+                        Text(
+                            text = entity.subtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    val statusLabel = if (entity.inPlaylist) {
+                        val pos = entity.playlistPosition?.let { " · Playlist #${it + 1}" } ?: " · In Playlist"
+                        "Rank #${row.globalRank}$pos"
+                    } else {
+                        "Rank #${row.globalRank} · Library Candidate"
+                    }
+                    SecondaryStatPill(statusLabel)
+                }
+            }
+
+            HorizontalDivider(color = studio.border)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DetailMetricTile(
+                    label = "Elo",
+                    value = "${entity.elo.roundToInt()}",
+                    accentColor = studio.emerald,
+                    modifier = Modifier.weight(1f),
+                )
+                DetailMetricTile(
+                    label = "RD",
+                    value = "${entity.ratingDeviation.roundToInt()}",
+                    accentColor = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                DetailMetricTile(
+                    label = "Votes",
+                    value = "${entity.matchCount}",
+                    accentColor = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            if (entity.rankedSongCount > 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DetailMetricTile(
+                        label = "Library Songs",
+                        value = "${entity.rankedSongCount}",
+                        accentColor = studio.sky,
+                        modifier = Modifier.weight(1f),
+                    )
+                    DetailMetricTile(
+                        label = "Avg Song Elo",
+                        value = "${entity.avgSongElo.roundToInt()}",
+                        accentColor = studio.sky,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            if (entity.inPlaylist && !entity.representativeTrackTitle.isNullOrBlank()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = studio.emeraldContainer.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, studio.emerald.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "PINNED PLAYLIST TRACK",
+                            style = MonoTabularStyle.copy(
+                                fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = studio.emerald,
+                        )
+                        Text(
+                            text = entity.representativeTrackTitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+
+            if (row.topSongTitles.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "TOP RANKED SONGS IN LIBRARY",
+                        style = MonoTabularStyle.copy(
+                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    row.topSongTitles.forEachIndexed { idx, songTitle ->
+                        Text(
+                            text = "${idx + 1}. $songTitle",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = studio.surfaceElevated,
+                border = BorderStroke(1.dp, studio.border),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = "About RD",
+                        tint = studio.sky,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "What is RD? Rating Deviation measures rating uncertainty from 200 (newly seeded) down to 45 (high confidence).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (!entity.inPlaylist) {
+                Button(
+                    onClick = {
+                        onDismiss()
+                        onAddCandidate()
+                    },
+                    enabled = !isMutating,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = studio.emerald,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Add to Favorite ${entity.type.pluralLabel} Playlist")
+                }
+            }
+        }
+    }
+}

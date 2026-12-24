@@ -27,6 +27,7 @@ data class SpotifyAuthState(
     val userDisplayName: String? = null,
     val grantedScopes: Set<String> = emptySet(),
     val lastAuthError: String? = null,
+    val permissionUpgradeRequired: Boolean = false,
 ) {
     val hasWriteScopes: Boolean
         get() = SpotifyAuthManager.WRITE_SCOPES.all { it in grantedScopes }
@@ -35,10 +36,19 @@ data class SpotifyAuthState(
         get() = SpotifyAuthManager.SCOPE_RECENTLY_PLAYED in grantedScopes
 
     val needsScopeUpgrade: Boolean
-        get() = isConnected && (!hasWriteScopes || !hasRecentlyPlayedScope)
+        get() = isConnected && (!hasWriteScopes || !hasRecentlyPlayedScope || permissionUpgradeRequired)
 
     val missingScopes: List<String>
-        get() = SpotifyAuthManager.REQUIRED_SCOPES.filterNot { it in grantedScopes }
+        get() {
+            val missing = SpotifyAuthManager.REQUIRED_SCOPES.filterNot { it in grantedScopes }
+            return if (missing.isNotEmpty()) {
+                missing
+            } else if (permissionUpgradeRequired) {
+                SpotifyAuthManager.WRITE_SCOPES.toList()
+            } else {
+                emptyList()
+            }
+        }
 }
 
 /**
@@ -273,11 +283,23 @@ class SpotifyAuthManager(
         _authState.value = _authState.value.copy(lastAuthError = null)
     }
 
+    /**
+     * Triggered when Spotify returns HTTP 403 on a write/delete request so every screen surfaces
+     * an immediate "Reconnect Spotify to update permissions" prompt.
+     */
+    fun flagPermissionUpgradeRequired() {
+        val current = _authState.value
+        if (current.isConnected && !current.permissionUpgradeRequired) {
+            _authState.value = current.copy(permissionUpgradeRequired = true)
+        }
+    }
+
     fun disconnect(errorMessage: String? = null) {
         prefs.edit().clear().apply()
         _authState.value = SpotifyAuthState(
             isConnected = false,
             lastAuthError = errorMessage,
+            permissionUpgradeRequired = false,
         )
     }
 
@@ -308,6 +330,7 @@ class SpotifyAuthManager(
             isExchangingToken = false,
             grantedScopes = scopeSet,
             lastAuthError = null,
+            permissionUpgradeRequired = false,
         )
     }
 

@@ -54,6 +54,10 @@ interface RankerDao {
             SELECT MAX(createdAt) AS ts FROM comparison_log
             UNION ALL
             SELECT MAX(endedAt) AS ts FROM ranking_session
+            UNION ALL
+            SELECT MAX(updatedAt) AS ts FROM favorite_entity_elo
+            UNION ALL
+            SELECT MAX(createdAt) AS ts FROM entity_comparison_log
         )
         """
     )
@@ -261,17 +265,23 @@ interface RankerDao {
         sessions: List<RankingSessionEntity>,
         comparisonLogs: List<ComparisonLogEntity>,
         playlistSnapshots: List<PlaylistSnapshotEntity> = emptyList(),
+        favoriteEntities: List<FavoriteEntityElo> = emptyList(),
+        entityComparisonLogs: List<EntityComparisonLogEntity> = emptyList(),
     ) {
         clearTracks()
         clearPlayEvents()
         clearSessions()
         clearComparisonLogs()
         clearSnapshots()
+        clearAllFavoriteEntities()
+        clearAllEntityComparisonLogs()
         if (tracks.isNotEmpty()) upsertTracks(tracks)
         if (playEvents.isNotEmpty()) insertPlayEvents(playEvents)
         if (sessions.isNotEmpty()) insertSessions(sessions)
         if (comparisonLogs.isNotEmpty()) insertComparisonLogs(comparisonLogs)
         if (playlistSnapshots.isNotEmpty()) upsertSnapshots(playlistSnapshots)
+        if (favoriteEntities.isNotEmpty()) upsertFavoriteEntities(favoriteEntities)
+        if (entityComparisonLogs.isNotEmpty()) insertEntityComparisonLogs(entityComparisonLogs)
     }
 
     @Transaction
@@ -290,5 +300,150 @@ interface RankerDao {
     ) {
         if (previousTracks.isNotEmpty()) upsertTracks(previousTracks)
         if (insertedLogIds.isNotEmpty()) deleteComparisonLogsByIds(insertedLogIds)
+    }
+
+    // ---- Favorite Albums & Artists (v3) ----
+
+    @Query(
+        """
+        SELECT * FROM favorite_entity_elo
+        WHERE entityType = :entityType
+        ORDER BY elo DESC,
+                 CASE WHEN playlistPosition IS NULL THEN 1 ELSE 0 END ASC,
+                 playlistPosition ASC,
+                 displayName COLLATE NOCASE ASC
+        """
+    )
+    fun observeFavoriteEntities(entityType: String): Flow<List<FavoriteEntityElo>>
+
+    @Query("SELECT * FROM favorite_entity_elo ORDER BY entityType ASC, elo DESC")
+    suspend fun getAllFavoriteEntitiesOnce(): List<FavoriteEntityElo>
+
+    @Query("SELECT * FROM favorite_entity_elo WHERE entityType = :entityType ORDER BY elo DESC")
+    suspend fun getFavoriteEntitiesOnce(entityType: String): List<FavoriteEntityElo>
+
+    @Query("SELECT * FROM favorite_entity_elo WHERE entityKey = :entityKey LIMIT 1")
+    suspend fun getFavoriteEntityByKey(entityKey: String): FavoriteEntityElo?
+
+    @Query("SELECT COUNT(*) FROM favorite_entity_elo WHERE entityType = :entityType")
+    fun observeFavoriteEntityCount(entityType: String): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM entity_comparison_log WHERE entityType = :entityType")
+    fun observeEntityComparisonCount(entityType: String): Flow<Int>
+
+    @Query("SELECT * FROM entity_comparison_log WHERE entityType = :entityType AND createdAt >= :sinceMs ORDER BY createdAt DESC")
+    suspend fun getEntityComparisonLogsSince(entityType: String, sinceMs: Long): List<EntityComparisonLogEntity>
+
+    @Query("SELECT * FROM entity_comparison_log ORDER BY createdAt DESC")
+    suspend fun getAllEntityComparisonLogsOnce(): List<EntityComparisonLogEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFavoriteEntity(entity: FavoriteEntityElo)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFavoriteEntities(entities: List<FavoriteEntityElo>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEntityComparisonLog(log: EntityComparisonLogEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEntityComparisonLogs(logs: List<EntityComparisonLogEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEntityComparisonLogsReturningIds(logs: List<EntityComparisonLogEntity>): List<Long>
+
+    @Query("DELETE FROM entity_comparison_log WHERE id = :logId")
+    suspend fun deleteEntityComparisonLogById(logId: Long)
+
+    @Query("DELETE FROM entity_comparison_log WHERE id IN (:logIds)")
+    suspend fun deleteEntityComparisonLogsByIds(logIds: List<Long>)
+
+    @Query("DELETE FROM favorite_entity_elo WHERE entityType = :entityType")
+    suspend fun clearFavoriteEntitiesByType(entityType: String)
+
+    @Query("DELETE FROM favorite_entity_elo")
+    suspend fun clearAllFavoriteEntities()
+
+    @Query("DELETE FROM entity_comparison_log WHERE entityType = :entityType")
+    suspend fun clearEntityComparisonLogsByType(entityType: String)
+
+    @Query("DELETE FROM entity_comparison_log")
+    suspend fun clearAllEntityComparisonLogs()
+
+    @Query(
+        """
+        UPDATE track_elo
+        SET albumName = :albumName,
+            albumArtist = :albumArtist,
+            artistNamesSerialized = :artistNamesSerialized
+        WHERE trackId = :trackId
+        """
+    )
+    suspend fun updateTrackAlbumMetadata(
+        trackId: String,
+        albumName: String?,
+        albumArtist: String?,
+        artistNamesSerialized: String?,
+    )
+
+    @Query("UPDATE favorite_entity_elo SET artworkUrl = :artworkUrl, updatedAt = :updatedAt WHERE entityKey = :entityKey")
+    suspend fun updateFavoriteEntityArtwork(entityKey: String, artworkUrl: String?, updatedAt: Long)
+
+    @Query("UPDATE favorite_entity_elo SET playlistPosition = :position, updatedAt = :updatedAt WHERE entityKey = :entityKey")
+    suspend fun updateFavoriteEntityPlaylistPosition(entityKey: String, position: Int?, updatedAt: Long)
+
+    @Transaction
+    suspend fun replaceFavoriteEntities(
+        entityType: String,
+        entities: List<FavoriteEntityElo>,
+        wipeLogs: Boolean,
+    ) {
+        clearFavoriteEntitiesByType(entityType)
+        if (wipeLogs) {
+            clearEntityComparisonLogsByType(entityType)
+        }
+        if (entities.isNotEmpty()) {
+            upsertFavoriteEntities(entities)
+        }
+    }
+
+    @Transaction
+    suspend fun applyEntityComparison(
+        updatedA: FavoriteEntityElo,
+        updatedB: FavoriteEntityElo,
+        log: EntityComparisonLogEntity,
+    ): Long {
+        upsertFavoriteEntity(updatedA)
+        upsertFavoriteEntity(updatedB)
+        return insertEntityComparisonLog(log)
+    }
+
+    @Transaction
+    suspend fun undoEntityComparison(
+        restoredA: FavoriteEntityElo,
+        restoredB: FavoriteEntityElo,
+        logId: Long,
+    ) {
+        upsertFavoriteEntity(restoredA)
+        upsertFavoriteEntity(restoredB)
+        deleteEntityComparisonLogById(logId)
+    }
+
+    @Transaction
+    suspend fun applyEntityDragReorder(
+        updatedEntities: List<FavoriteEntityElo>,
+        logs: List<EntityComparisonLogEntity>,
+    ): List<Long> {
+        if (updatedEntities.isNotEmpty()) upsertFavoriteEntities(updatedEntities)
+        return if (logs.isNotEmpty()) insertEntityComparisonLogsReturningIds(logs) else emptyList()
+    }
+
+    @Transaction
+    suspend fun undoEntityDragReorder(
+        previousEntities: List<FavoriteEntityElo>,
+        insertedLogIds: List<Long>,
+    ) {
+        if (previousEntities.isNotEmpty()) upsertFavoriteEntities(previousEntities)
+        if (insertedLogIds.isNotEmpty()) deleteEntityComparisonLogsByIds(insertedLogIds)
     }
 }

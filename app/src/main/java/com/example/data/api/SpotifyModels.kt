@@ -12,7 +12,10 @@ data class NormalizedTrack(
     val isLocal: Boolean = false,
     val name: String,
     val artists: String,
+    val artistNames: List<String> = emptyList(),
     val albumName: String = "",
+    val albumArtist: String = "",
+    val albumType: String = "",
     val albumImageUrl: String? = null,
     val spotifyUrl: String? = null,
     val uri: String,
@@ -20,6 +23,7 @@ data class NormalizedTrack(
 
 @JsonClass(generateAdapter = true)
 data class SpotifyArtistDto(
+    val id: String? = null,
     val name: String? = null,
 )
 
@@ -30,7 +34,10 @@ data class SpotifyImageDto(
 
 @JsonClass(generateAdapter = true)
 data class SpotifyAlbumDto(
+    val id: String? = null,
     val name: String? = null,
+    @Json(name = "album_type") val albumType: String? = null,
+    val artists: List<SpotifyArtistDto>? = null,
     val images: List<SpotifyImageDto>? = null,
 )
 

@@ -15,6 +15,8 @@ import com.example.data.store.StagedAuditCommitStore
 import com.example.domain.DriveBackupEngine
 import com.example.domain.EffectiveRotationSyncEngine
 import com.example.domain.EloSeedingEngine
+import com.example.domain.FavoriteEntitySeedingEngine
+import com.example.domain.FavoriteEntitySyncEngine
 import com.example.domain.ListenMoreSyncEngine
 import com.example.domain.ListeningHistorySyncer
 import com.example.domain.PlaylistAuditor
@@ -79,6 +81,7 @@ class AppContainer(context: Context) {
     val apiClient: SpotifyApiClient = SpotifyApiClient(
         okHttpClient = okHttpClient,
         moshi = moshi,
+        onWritePermissionDenied = { authManager.flagPermissionUpgradeRequired() },
     )
 
     val stagedAuditCommitEngine: StagedAuditCommitEngine = StagedAuditCommitEngine(
@@ -100,6 +103,23 @@ class AppContainer(context: Context) {
         cacheStore = cacheStore,
         snapshotCache = snapshotCache,
         mockDataProvider = mockDataProvider,
+        rankerDao = rankerDao,
+    )
+
+    val favoriteEntitySeedingEngine: FavoriteEntitySeedingEngine = FavoriteEntitySeedingEngine(
+        apiClient = apiClient,
+        cacheStore = cacheStore,
+        snapshotCache = snapshotCache,
+        mockDataProvider = mockDataProvider,
+        rankerDao = rankerDao,
+    )
+
+    val favoriteEntitySyncEngine: FavoriteEntitySyncEngine = FavoriteEntitySyncEngine(
+        apiClient = apiClient,
+        cacheStore = cacheStore,
+        snapshotCache = snapshotCache,
+        mockDataProvider = mockDataProvider,
+        stagedStore = stagedAuditCommitStore,
         rankerDao = rankerDao,
     )
 

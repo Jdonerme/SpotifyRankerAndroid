@@ -123,13 +123,13 @@ fun ScopeUpgradeBanner(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Spotify Permissions Update Needed",
+                    text = "Reconnect Spotify to Update Permissions",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "Reconnect once to authorize ${missingScopes.joinToString(", ")} for one-click fixes and Phase 2 history sync.",
+                    text = "Spotify requires fresh authorization for ${missingScopes.joinToString(", ")} to edit or delete playlist items and sync history.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -139,7 +139,7 @@ fun ScopeUpgradeBanner(
                     colors = ButtonDefaults.textButtonColors(contentColor = studio.amber),
                     modifier = Modifier.testTag("scope_upgrade_reconnect_button"),
                 ) {
-                    Text("Reconnect Spotify")
+                    Text("Reconnect Spotify to update permissions")
                 }
             }
         }

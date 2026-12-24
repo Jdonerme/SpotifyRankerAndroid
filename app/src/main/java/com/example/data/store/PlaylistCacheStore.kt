@@ -98,6 +98,23 @@ class PlaylistCacheStore(
         put(updated)
     }
 
+    suspend fun getAllCachedTracksById(): Map<String, NormalizedTrack> = withContext(Dispatchers.IO) {
+        if (!cacheDir.exists()) return@withContext emptyMap()
+        val files = cacheDir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
+            ?: return@withContext emptyMap()
+        val result = LinkedHashMap<String, NormalizedTrack>()
+        for (file in files) {
+            val entry = runCatching { adapter.fromJson(file.readText()) }.getOrNull() ?: continue
+            for (track in entry.tracks) {
+                val existing = result[track.id]
+                if (existing == null || (existing.albumName.isBlank() && track.albumName.isNotBlank())) {
+                    result[track.id] = track
+                }
+            }
+        }
+        result
+    }
+
     suspend fun clearAll() = withContext(Dispatchers.IO) {
         cacheDir.listFiles()?.forEach { file ->
             if (file.isFile && file.name.endsWith(".json")) {

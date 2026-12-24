@@ -14,8 +14,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RankingSessionEntity::class,
         ComparisonLogEntity::class,
         PlaylistSnapshotEntity::class,
+        FavoriteEntityElo::class,
+        EntityComparisonLogEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class SpotifyRankerDatabase : RoomDatabase() {
@@ -48,13 +50,71 @@ abstract class SpotifyRankerDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE track_elo ADD COLUMN albumName TEXT")
+                db.execSQL("ALTER TABLE track_elo ADD COLUMN albumArtist TEXT")
+                db.execSQL("ALTER TABLE track_elo ADD COLUMN artistNamesSerialized TEXT")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `favorite_entity_elo` (
+                        `entityKey` TEXT NOT NULL,
+                        `entityType` TEXT NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `subtitle` TEXT NOT NULL,
+                        `artworkUrl` TEXT,
+                        `inPlaylist` INTEGER NOT NULL,
+                        `playlistPosition` INTEGER,
+                        `representativeTrackId` TEXT,
+                        `representativeTrackUri` TEXT,
+                        `representativeTrackTitle` TEXT,
+                        `elo` REAL NOT NULL,
+                        `ratingDeviation` REAL NOT NULL,
+                        `baseElo` REAL NOT NULL,
+                        `matchCount` INTEGER NOT NULL,
+                        `rankedSongCount` INTEGER NOT NULL,
+                        `avgSongElo` REAL NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`entityKey`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_favorite_entity_elo_entityType_elo` ON `favorite_entity_elo` (`entityType`, `elo`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_favorite_entity_elo_entityType_inPlaylist` ON `favorite_entity_elo` (`entityType`, `inPlaylist`)",
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `entity_comparison_log` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `entityType` TEXT NOT NULL,
+                        `winnerEntityKey` TEXT NOT NULL,
+                        `loserEntityKey` TEXT NOT NULL,
+                        `isTie` INTEGER NOT NULL,
+                        `winnerEloDelta` REAL NOT NULL,
+                        `loserEloDelta` REAL NOT NULL,
+                        `kFactor` REAL NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_entity_comparison_log_entityType_createdAt` ON `entity_comparison_log` (`entityType`, `createdAt`)",
+                )
+            }
+        }
+
         fun create(context: Context): SpotifyRankerDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 SpotifyRankerDatabase::class.java,
                 DB_NAME,
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
     }
 }

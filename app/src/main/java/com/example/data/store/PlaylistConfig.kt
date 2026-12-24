@@ -207,6 +207,38 @@ data class DriveBackupConfig(
     }
 }
 
+/**
+ * Configuration for Favorite Albums & Favorite Artists Elo ranking, library qualification
+ * thresholds, and Add/Remove playlist suggestions.
+ */
+@JsonClass(generateAdapter = true)
+data class FavoriteEntitiesConfig(
+    val favoriteAlbumsPlaylistId: String = DEFAULT_FAVORITE_ALBUMS_PLAYLIST_ID,
+    val favoriteArtistsPlaylistId: String = DEFAULT_FAVORITE_ARTISTS_PLAYLIST_ID,
+    val minSongsForAlbum: Int = DEFAULT_MIN_SONGS_FOR_ALBUM,
+    val minSongsForArtist: Int = DEFAULT_MIN_SONGS_FOR_ARTIST,
+    val minMatchesForSuggestion: Int = DEFAULT_MIN_MATCHES_FOR_SUGGESTION,
+    val suggestionHysteresisElo: Double = DEFAULT_SUGGESTION_HYSTERESIS_ELO,
+) {
+    fun sanitized(): FavoriteEntitiesConfig = copy(
+        favoriteAlbumsPlaylistId = sanitizePlaylistId(favoriteAlbumsPlaylistId),
+        favoriteArtistsPlaylistId = sanitizePlaylistId(favoriteArtistsPlaylistId),
+        minSongsForAlbum = minSongsForAlbum.coerceIn(1, 20),
+        minSongsForArtist = minSongsForArtist.coerceIn(1, 30),
+        minMatchesForSuggestion = minMatchesForSuggestion.coerceIn(1, 25),
+        suggestionHysteresisElo = suggestionHysteresisElo.coerceIn(0.0, 150.0),
+    )
+
+    companion object {
+        const val DEFAULT_FAVORITE_ALBUMS_PLAYLIST_ID = "0luc1yQ7XTkkoXNarpB5dO"
+        const val DEFAULT_FAVORITE_ARTISTS_PLAYLIST_ID = "4W0H3HWFBn1u8laMRENmVM"
+        const val DEFAULT_MIN_SONGS_FOR_ALBUM = 3
+        const val DEFAULT_MIN_SONGS_FOR_ARTIST = 5
+        const val DEFAULT_MIN_MATCHES_FOR_SUGGESTION = 3
+        const val DEFAULT_SUGGESTION_HYSTERESIS_ELO = 25.0
+    }
+}
+
 private val SPOTIFY_PLAYLIST_URL_REGEX =
     Regex("""(?:open\.spotify\.com/(?:user/[^/]+/)?playlist/|spotify:playlist:)([A-Za-z0-9]+)""")
 private val RAW_ID_REGEX = Regex("""^[A-Za-z0-9_-]{10,40}$""")

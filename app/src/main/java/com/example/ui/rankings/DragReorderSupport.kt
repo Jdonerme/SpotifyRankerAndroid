@@ -10,16 +10,20 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,17 +31,22 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -45,6 +54,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,16 +75,21 @@ import com.example.ui.components.formatSignedDelta
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
 import kotlin.math.roundToInt
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 
+/**
+ * Shared drag-to-reorder controller used by Songs, Albums, and Artists leaderboards.
+ *
+ * Uses continuous viewport pointer tracking + quadratic velocity-scaled edge auto-scrolling
+ * so dragging an item far upward above the current page (e.g., all the way to #1) stays smooth
+ * and never stalls when passing viewport boundaries.
+ */
 @Stable
-class LeaderboardDragController(
+class LeaderboardDragController<T>(
     val lazyListState: LazyListState,
-    private val scope: CoroutineScope,
-    private val onCommit: (snapshot: List<RankedTrackRow>, fromIndex: Int, toIndex: Int) -> Unit,
+    private val keyOf: (T) -> String,
+    private val onCommit: (snapshot: List<T>, fromIndex: Int, toIndex: Int) -> Unit,
 ) {
-    var draggingTrackId by mutableStateOf<String?>(null)
+    var draggingKey by mutableStateOf<String?>(null)
         private set
 
     var dragOffsetY by mutableFloatStateOf(0f)
@@ -83,22 +98,24 @@ class LeaderboardDragController(
     var autoScrollSpeedPx by mutableFloatStateOf(0f)
         private set
 
-    private var initialSnapshot: List<RankedTrackRow> = emptyList()
-    private var workingRows by mutableStateOf<List<RankedTrackRow>?>(null)
+    private var initialSnapshot: List<T> = emptyList()
+    private var workingRows by mutableStateOf<List<T>?>(null)
     private var startIndex by mutableIntStateOf(-1)
     private var currentIndex by mutableIntStateOf(-1)
+    private var pointerViewportY by mutableFloatStateOf(Float.NaN)
+    private var draggedItemSizePx by mutableFloatStateOf(0f)
 
     val isDragging: Boolean
-        get() = draggingTrackId != null
+        get() = draggingKey != null
 
-    fun activeRows(sourceRows: List<RankedTrackRow>): List<RankedTrackRow> =
-        if (draggingTrackId != null) workingRows ?: sourceRows else sourceRows
+    fun activeRows(sourceRows: List<T>): List<T> =
+        if (draggingKey != null) workingRows ?: sourceRows else sourceRows
 
     fun startDrag(
-        trackId: String,
-        sourceRows: List<RankedTrackRow>,
+        itemKey: String,
+        sourceRows: List<T>,
     ) {
-        val idx = sourceRows.indexOfFirst { it.entity.trackId == trackId }
+        val idx = sourceRows.indexOfFirst { keyOf(it) == itemKey }
         if (idx < 0 || sourceRows.size < 2) return
         initialSnapshot = sourceRows
         workingRows = sourceRows.toList()
@@ -106,23 +123,51 @@ class LeaderboardDragController(
         currentIndex = idx
         dragOffsetY = 0f
         autoScrollSpeedPx = 0f
-        draggingTrackId = trackId
+        val info = lazyListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == itemKey }
+        if (info != null) {
+            pointerViewportY = info.offset + info.size / 2f
+            draggedItemSizePx = info.size.toFloat()
+        } else {
+            pointerViewportY = Float.NaN
+            draggedItemSizePx = 0f
+        }
+        draggingKey = itemKey
     }
 
     fun onDragDelta(deltaY: Float, edgeZonePx: Float) {
-        if (draggingTrackId == null) return
+        if (draggingKey == null) return
         dragOffsetY += deltaY
-        checkSwapAndAutoScroll(edgeZonePx)
+        val layoutInfo = lazyListState.layoutInfo
+        val viewportStart = layoutInfo.viewportStartOffset.toFloat()
+        val viewportEnd = layoutInfo.viewportEndOffset.toFloat()
+        if (!pointerViewportY.isNaN()) {
+            pointerViewportY = (pointerViewportY + deltaY).coerceIn(viewportStart, viewportEnd)
+        } else {
+            val info = layoutInfo.visibleItemsInfo.firstOrNull { it.key == draggingKey }
+            if (info != null) {
+                draggedItemSizePx = info.size.toFloat()
+                pointerViewportY = (info.offset + info.size / 2f + dragOffsetY).coerceIn(viewportStart, viewportEnd)
+            }
+        }
+        updateAutoScrollVelocity(edgeZonePx)
+        checkSwaps()
     }
 
     suspend fun performAutoScrollStep(edgeZonePx: Float): Boolean {
+        if (draggingKey == null) return false
+        updateAutoScrollVelocity(edgeZonePx)
         val speed = autoScrollSpeedPx
-        if (draggingTrackId == null || speed == 0f) return false
+        if (speed == 0f) return false
+
         val consumed = lazyListState.scrollBy(speed)
         if (consumed != 0f) {
-            checkSwapAndAutoScroll(edgeZonePx)
+            // Keep the dragged row visually glued to the user's finger as the list scrolls beneath it
+            dragOffsetY += consumed
+            checkSwaps()
             return true
         }
+        // Even at the very top/bottom scroll limit, check if remaining swaps can complete
+        checkSwaps()
         return false
     }
 
@@ -141,104 +186,167 @@ class LeaderboardDragController(
     }
 
     private fun resetInternal() {
-        draggingTrackId = null
+        draggingKey = null
         workingRows = null
         initialSnapshot = emptyList()
         startIndex = -1
         currentIndex = -1
         dragOffsetY = 0f
         autoScrollSpeedPx = 0f
+        pointerViewportY = Float.NaN
+        draggedItemSizePx = 0f
     }
 
-    private fun checkSwapAndAutoScroll(edgeZonePx: Float) {
-        val activeId = draggingTrackId ?: return
-        val rows = workingRows ?: return
-        val idx = currentIndex
-        if (idx !in rows.indices) return
-
+    private fun updateAutoScrollVelocity(edgeZonePx: Float) {
         val layoutInfo = lazyListState.layoutInfo
-        val visible = layoutInfo.visibleItemsInfo
-        val draggedInfo = visible.firstOrNull { it.key == activeId } ?: return
-
-        val draggedTop = draggedInfo.offset + dragOffsetY
-        val draggedBottom = draggedTop + draggedInfo.size
-        val draggedCenter = draggedTop + draggedInfo.size / 2f
-
-        // Compute edge auto-scroll velocity when holding near top or bottom of viewport
         val viewportStart = layoutInfo.viewportStartOffset.toFloat()
         val viewportEnd = layoutInfo.viewportEndOffset.toFloat()
-        autoScrollSpeedPx = when {
-            draggedBottom > viewportEnd - edgeZonePx -> {
-                val ratio = ((draggedBottom - (viewportEnd - edgeZonePx)) / edgeZonePx).coerceIn(0.15f, 1.4f)
-                ratio * 24f
+        val safeEdge = edgeZonePx.coerceAtLeast(1f)
+
+        val draggedInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == draggingKey }
+        if (draggedInfo != null && draggedItemSizePx <= 0f) {
+            draggedItemSizePx = draggedInfo.size.toFloat()
+        }
+
+        val halfHeight = (draggedItemSizePx / 2f).coerceAtLeast(0f)
+        val centerY = when {
+            !pointerViewportY.isNaN() -> pointerViewportY
+            draggedInfo != null -> draggedInfo.offset + draggedInfo.size / 2f + dragOffsetY
+            else -> {
+                autoScrollSpeedPx = 0f
+                return
             }
-            draggedTop < viewportStart + edgeZonePx -> {
-                val ratio = (((viewportStart + edgeZonePx) - draggedTop) / edgeZonePx).coerceIn(0.15f, 1.4f)
-                -ratio * 24f
+        }
+
+        val topEdgeY = centerY - halfHeight * 0.45f
+        val bottomEdgeY = centerY + halfHeight * 0.45f
+
+        autoScrollSpeedPx = when {
+            topEdgeY < viewportStart + safeEdge -> {
+                val penetration = ((viewportStart + safeEdge) - topEdgeY) / safeEdge
+                val norm = penetration.coerceIn(0f, 1.35f)
+                -(MIN_SCROLL_SPEED_PX + (norm * norm) * MAX_SCROLL_BOOST_PX)
+            }
+            bottomEdgeY > viewportEnd - safeEdge -> {
+                val penetration = (bottomEdgeY - (viewportEnd - safeEdge)) / safeEdge
+                val norm = penetration.coerceIn(0f, 1.35f)
+                MIN_SCROLL_SPEED_PX + (norm * norm) * MAX_SCROLL_BOOST_PX
             }
             else -> 0f
         }
+    }
 
-        // Check downward swap
-        if (dragOffsetY > 0f && idx < rows.lastIndex) {
-            val nextKey = rows[idx + 1].entity.trackId
-            val nextInfo = visible.firstOrNull { it.key == nextKey }
-            if (nextInfo != null) {
-                val nextCenter = nextInfo.offset + nextInfo.size / 2f
-                if (draggedCenter > nextCenter) {
-                    val deltaOffset = (nextInfo.offset - draggedInfo.offset).toFloat()
-                    swapWorking(idx, idx + 1)
-                    currentIndex = idx + 1
-                    dragOffsetY -= deltaOffset
-                    return
-                }
-            }
+    private fun checkSwaps() {
+        val activeKey = draggingKey ?: return
+        val rows = workingRows ?: return
+        var idx = currentIndex
+        if (idx !in rows.indices) return
+
+        val visible = lazyListState.layoutInfo.visibleItemsInfo
+        val draggedInfo = visible.firstOrNull { it.key == activeKey }
+        val draggedCenter = if (draggedInfo != null) {
+            draggedInfo.offset + draggedInfo.size / 2f + dragOffsetY
+        } else if (!pointerViewportY.isNaN()) {
+            pointerViewportY
+        } else {
+            return
         }
 
-        // Check upward swap
-        if (dragOffsetY < 0f && idx > 0) {
-            val prevKey = rows[idx - 1].entity.trackId
-            val prevInfo = visible.firstOrNull { it.key == prevKey }
-            if (prevInfo != null) {
-                val prevCenter = prevInfo.offset + prevInfo.size / 2f
-                if (draggedCenter < prevCenter) {
-                    val deltaOffset = (draggedInfo.offset - prevInfo.offset).toFloat()
+        var swapped = 0
+        while (swapped < MAX_SWAPS_PER_FRAME) {
+            val currentList = workingRows ?: break
+            var didSwap = false
+
+            // Upward swap
+            if (idx > 0) {
+                val prevKey = keyOf(currentList[idx - 1])
+                val prevInfo = visible.firstOrNull { it.key == prevKey }
+                if (prevInfo != null) {
+                    val prevCenter = prevInfo.offset + prevInfo.size / 2f
+                    if (draggedCenter < prevCenter) {
+                        val deltaOffset = if (draggedInfo != null) {
+                            (draggedInfo.offset - prevInfo.offset).toFloat()
+                        } else {
+                            prevInfo.size.toFloat()
+                        }
+                        swapWorking(idx, idx - 1)
+                        idx -= 1
+                        currentIndex = idx
+                        dragOffsetY += deltaOffset
+                        didSwap = true
+                    }
+                } else if (draggedInfo == null && autoScrollSpeedPx < 0f) {
+                    // Item temporarily above visible window during fast upward auto-scroll: step up smoothly
                     swapWorking(idx, idx - 1)
-                    currentIndex = idx - 1
-                    dragOffsetY += deltaOffset
-                    return
+                    idx -= 1
+                    currentIndex = idx
+                    dragOffsetY = 0f
+                    didSwap = true
                 }
             }
+
+            // Downward swap
+            if (!didSwap && idx < currentList.lastIndex) {
+                val nextKey = keyOf(currentList[idx + 1])
+                val nextInfo = visible.firstOrNull { it.key == nextKey }
+                if (nextInfo != null) {
+                    val nextCenter = nextInfo.offset + nextInfo.size / 2f
+                    if (draggedCenter > nextCenter) {
+                        val deltaOffset = if (draggedInfo != null) {
+                            (nextInfo.offset - draggedInfo.offset).toFloat()
+                        } else {
+                            nextInfo.size.toFloat()
+                        }
+                        swapWorking(idx, idx + 1)
+                        idx += 1
+                        currentIndex = idx
+                        dragOffsetY -= deltaOffset
+                        didSwap = true
+                    }
+                } else if (draggedInfo == null && autoScrollSpeedPx > 0f) {
+                    swapWorking(idx, idx + 1)
+                    idx += 1
+                    currentIndex = idx
+                    dragOffsetY = 0f
+                    didSwap = true
+                }
+            }
+
+            if (!didSwap) break
+            swapped += 1
+            // After mutating workingRows, visible offsets will update on the next layout pass
+            break
         }
     }
 
     private fun swapWorking(from: Int, to: Int) {
         val list = workingRows?.toMutableList() ?: return
         if (from !in list.indices || to !in list.indices) return
-        val firstVisibleIndex = lazyListState.firstVisibleItemIndex
-        val firstVisibleOffset = lazyListState.firstVisibleItemScrollOffset
         val item = list.removeAt(from)
         list.add(to, item)
         workingRows = list
-        if (from == 0 || to == 0) {
-            scope.launch {
-                lazyListState.scrollToItem(firstVisibleIndex, firstVisibleOffset)
-            }
-        }
+    }
+
+    companion object {
+        private const val MIN_SCROLL_SPEED_PX = 7f
+        private const val MAX_SCROLL_BOOST_PX = 42f
+        private const val MAX_SWAPS_PER_FRAME = 2
     }
 }
 
 @Composable
-fun rememberLeaderboardDragController(
+fun <T> rememberLeaderboardDragController(
     lazyListState: LazyListState,
-    scope: CoroutineScope,
-    onCommit: (snapshot: List<RankedTrackRow>, fromIndex: Int, toIndex: Int) -> Unit,
-): LeaderboardDragController {
-    return remember(lazyListState, scope) {
+    keyOf: (T) -> String,
+    onCommit: (snapshot: List<T>, fromIndex: Int, toIndex: Int) -> Unit,
+): LeaderboardDragController<T> {
+    val latestKeyOf by rememberUpdatedState(keyOf)
+    val latestOnCommit by rememberUpdatedState(onCommit)
+    return remember(lazyListState) {
         LeaderboardDragController(
             lazyListState = lazyListState,
-            scope = scope,
-            onCommit = onCommit,
+            keyOf = { latestKeyOf(it) },
+            onCommit = { snap, from, to -> latestOnCommit(snap, from, to) },
         )
     }
 }
@@ -251,6 +359,8 @@ fun LeaderboardEditModeBar(
     isFiltered: Boolean,
     onToggleEditMode: (Boolean) -> Unit,
     onUndo: () -> Unit,
+    editHintText: String? = null,
+    testTagPrefix: String = "leaderboard",
 ) {
     val studio = LocalStudioColors.current
 
@@ -263,7 +373,7 @@ fun LeaderboardEditModeBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Segmented View Only / Edit Order safety toggle (default View Only)
+            // Standardized View Only / Edit Order segmented toggle across Songs, Albums & Artists
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 shape = MaterialTheme.shapes.medium,
@@ -286,7 +396,7 @@ fun LeaderboardEditModeBar(
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
-                            .testTag("leaderboard_view_only_toggle"),
+                            .testTag("${testTagPrefix}_view_only_toggle"),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -318,7 +428,7 @@ fun LeaderboardEditModeBar(
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
-                            .testTag("leaderboard_edit_order_toggle"),
+                            .testTag("${testTagPrefix}_edit_order_toggle"),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -360,7 +470,7 @@ fun LeaderboardEditModeBar(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier
                         .height(48.dp)
-                        .testTag("leaderboard_undo_drag_button"),
+                        .testTag("${testTagPrefix}_undo_drag_button"),
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.Undo,
@@ -385,10 +495,10 @@ fun LeaderboardEditModeBar(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    text = if (isFiltered) {
-                        "Edit Order active · Drag handles to rank within filtered matches, or tap Locate to jump into the full Leaderboard."
+                    text = editHintText ?: if (isFiltered) {
+                        "Edit Order active (Pure Elo) · Drag handles to reorder within filtered matches, or tap Locate to jump to the full Leaderboard."
                     } else {
-                        "Edit Order active · Drag handles to place a track between neighbors (midpoint + soft nudge to passed tracks)."
+                        "Edit Order active (Pure Elo) · Drag handles to place an item between neighbors. Hold near the top or bottom edge to auto-scroll."
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = studio.emerald,
@@ -399,16 +509,20 @@ fun LeaderboardEditModeBar(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DraggableRankingTrackRow(
     row: RankedTrackRow,
     sortMode: RankingsSortMode,
     isEditMode: Boolean,
+    showSecondaryStats: Boolean,
+    showTierBadge: Boolean,
     showLocateAction: Boolean,
     isDragging: Boolean,
     dragOffsetY: Float,
     isHighlighted: Boolean,
     recentDragDelta: Double?,
+    onRowClick: () -> Unit,
     onLocateClick: () -> Unit,
     onDragStart: () -> Unit,
     onDragDelta: (Float) -> Unit,
@@ -432,6 +546,7 @@ fun DraggableRankingTrackRow(
         targetValue = when {
             isDragging -> studio.emerald
             isHighlighted -> studio.emerald.copy(alpha = 0.85f)
+            isEditMode -> studio.borderStrong
             else -> studio.border
         },
         label = "drag_row_border",
@@ -457,154 +572,412 @@ fun DraggableRankingTrackRow(
                 scaleY = scale
                 shadowElevation = if (isDragging) 18f else 0f
             }
+            .then(
+                if (!isEditMode) {
+                    Modifier.clickable(onClick = onRowClick)
+                } else {
+                    Modifier
+                },
+            )
             .testTag("ranking_track_row_${entity.trackId}"),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (isEditMode) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .pointerInput(entity.trackId, isEditMode) {
-                            detectDragGestures(
-                                onDragStart = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onDragStart()
-                                },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    onDragDelta(dragAmount.y)
-                                },
-                                onDragEnd = { onDragEnd() },
-                                onDragCancel = { onDragCancel() },
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (isEditMode) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .pointerInput(entity.trackId, isEditMode) {
+                                detectDragGestures(
+                                    onDragStart = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onDragStart()
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        onDragDelta(dragAmount.y)
+                                    },
+                                    onDragEnd = { onDragEnd() },
+                                    onDragCancel = { onDragCancel() },
+                                )
+                            }
+                            .testTag("drag_handle_${entity.trackId}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DragIndicator,
+                            contentDescription = "Drag to reorder ${entity.title}",
+                            tint = if (isDragging) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+
+                Text(
+                    text = "#${row.globalRank}",
+                    style = MonoTabularStyle.copy(
+                        fontSize = MaterialTheme.typography.labelMedium.fontSize,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = if (row.globalRank <= 10 || isDragging) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    modifier = Modifier.widthIn(min = if (isEditMode) 38.dp else 44.dp),
+                )
+
+                AlbumArtworkThumbnail(
+                    imageUrl = entity.albumArtUrl,
+                    contentDescription = "${entity.title} artwork",
+                    size = 44.dp,
+                )
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = entity.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = entity.artist,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (showTierBadge && !showSecondaryStats) {
+                        Surface(
+                            color = studio.surfaceElevated,
+                            shape = MaterialTheme.shapes.extraSmall,
+                        ) {
+                            Text(
+                                text = "Tier ${entity.currentTier}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                             )
                         }
-                        .testTag("drag_handle_${entity.trackId}"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DragIndicator,
-                        contentDescription = "Drag to reorder ${entity.title}",
-                        tint = if (isDragging) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(22.dp),
+                    }
+                }
+
+                if (showLocateAction) {
+                    IconButton(
+                        onClick = onLocateClick,
+                        modifier = Modifier.testTag("locate_track_${entity.trackId}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MyLocation,
+                            contentDescription = "Locate ${entity.title} in full leaderboard",
+                            tint = studio.sky,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = formatElo(if (showEffective) breakdown.effectiveScore else entity.elo),
+                        style = MonoTabularStyle.copy(
+                            fontSize = MaterialTheme.typography.titleMedium.fontSize,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = when {
+                            isDragging -> studio.emerald
+                            showEffective -> studio.sky
+                            else -> MaterialTheme.colorScheme.onSurface
+                        },
                     )
+                    if (recentDragDelta != null) {
+                        val dragDeltaRounded = recentDragDelta.roundToInt()
+                        val deltaColor = if (dragDeltaRounded >= 0) studio.emerald else studio.amber
+                        Surface(
+                            color = if (dragDeltaRounded >= 0) studio.emeraldContainer else studio.amberContainer,
+                            shape = MaterialTheme.shapes.extraSmall,
+                        ) {
+                            Text(
+                                text = "${formatSignedDelta(recentDragDelta)} Elo",
+                                style = MonoTabularStyle.copy(
+                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = deltaColor,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    } else if (showEffective) {
+                        val subLabel = if (dynamicDeltaRounded > 0) {
+                            "Elo ${formatElo(entity.elo)} · ${formatSignedDelta(breakdown.netDynamicDelta)}"
+                        } else {
+                            "Elo ${formatElo(entity.elo)}"
+                        }
+                        Text(
+                            text = subLabel,
+                            style = MonoTabularStyle.copy(
+                                fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = if (dynamicDeltaRounded > 0) studio.emerald else studio.muted,
+                        )
+                    }
                 }
             }
 
-            Text(
-                text = "#${row.globalRank}",
-                style = MonoTabularStyle.copy(
-                    fontSize = MaterialTheme.typography.labelMedium.fontSize,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                color = if (row.globalRank <= 10 || isDragging) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.End,
-                maxLines = 1,
-                modifier = Modifier.widthIn(min = if (isEditMode) 42.dp else 52.dp),
-            )
-
-            AlbumArtworkThumbnail(
-                imageUrl = entity.albumArtUrl,
-                contentDescription = "${entity.title} artwork",
-                size = 40.dp,
-            )
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = entity.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = entity.artist,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                val playsText = when {
-                    showEffective && breakdown.isOverplayed ->
-                        "${breakdown.recentPlays} recent · shielded"
-                    showEffective && breakdown.recentPlays > 0 ->
-                        "${breakdown.recentPlays} recent · ${entity.playCount} total"
-                    else ->
-                        "${entity.playCount} plays"
+            // Optional secondary metadata row — cleanly wrapped across full card width so RD/matches/plays never clip!
+            if (showSecondaryStats) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = if (isEditMode) 56.dp else 4.dp),
+                ) {
+                    if (showTierBadge) {
+                        SecondaryStatPill("Tier ${entity.currentTier}")
+                    }
+                    SecondaryStatPill("RD ${entity.ratingDeviation.roundToInt()}")
+                    SecondaryStatPill("${entity.matchCount} matches")
+                    val playsLabel = when {
+                        showEffective && breakdown.isOverplayed ->
+                            "${breakdown.recentPlays} recent · shielded"
+                        showEffective && breakdown.recentPlays > 0 ->
+                            "${breakdown.recentPlays} recent / ${entity.playCount} plays"
+                        else ->
+                            "${entity.playCount} plays"
+                    }
+                    SecondaryStatPill(playsLabel)
                 }
-                Text(
-                    text = "Tier ${entity.currentTier} · RD ${entity.ratingDeviation.roundToInt()} · ${entity.matchCount}m · $playsText",
-                    style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
-                    color = studio.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            }
+        }
+    }
+}
+
+@Composable
+fun SecondaryStatPill(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    val studio = LocalStudioColors.current
+    Surface(
+        color = studio.surfaceElevated,
+        shape = MaterialTheme.shapes.extraSmall,
+        border = BorderStroke(1.dp, studio.border),
+        modifier = modifier,
+    ) {
+        Text(
+            text = text,
+            style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TrackDetailBottomSheet(
+    row: RankedTrackRow,
+    showTierBadge: Boolean,
+    showLocateAction: Boolean,
+    onLocateClick: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val studio = LocalStudioColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val entity = row.entity
+    val breakdown = row.scoreBreakdown
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                AlbumArtworkThumbnail(
+                    imageUrl = entity.albumArtUrl,
+                    contentDescription = "${entity.title} artwork",
+                    size = 56.dp,
                 )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = entity.title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = entity.artist,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (showTierBadge) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        SecondaryStatPill("Rank #${row.globalRank} · Tier ${entity.currentTier}")
+                    } else {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        SecondaryStatPill("Rank #${row.globalRank}")
+                    }
+                }
+            }
+
+            HorizontalDivider(color = studio.border)
+
+            // Primary stat grid
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DetailMetricTile(
+                    label = "Pure Elo",
+                    value = formatElo(entity.elo),
+                    accentColor = studio.emerald,
+                    modifier = Modifier.weight(1f),
+                )
+                DetailMetricTile(
+                    label = "Effective",
+                    value = formatElo(breakdown.effectiveScore),
+                    accentColor = studio.sky,
+                    modifier = Modifier.weight(1f),
+                )
+                DetailMetricTile(
+                    label = "RD",
+                    value = entity.ratingDeviation.roundToInt().toString(),
+                    accentColor = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DetailMetricTile(
+                    label = "Matches",
+                    value = "${entity.matchCount}",
+                    accentColor = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                DetailMetricTile(
+                    label = "Total Plays",
+                    value = "${entity.playCount}",
+                    accentColor = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                DetailMetricTile(
+                    label = "Recent Plays",
+                    value = if (breakdown.isOverplayed) "${breakdown.recentPlays} (shield)" else "${breakdown.recentPlays}",
+                    accentColor = if (breakdown.isOverplayed) studio.amber else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            // Plain-English RD Legend / Tooltip box
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = studio.surfaceElevated,
+                border = BorderStroke(1.dp, studio.border),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = "About RD",
+                        tint = studio.sky,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "What is RD? Rating Deviation measures rating uncertainty from 200 (newly seeded) down to 45 (high confidence). As you compare this song more, RD shrinks and its Elo stabilizes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             if (showLocateAction) {
-                IconButton(
-                    onClick = onLocateClick,
-                    modifier = Modifier.testTag("locate_track_${entity.trackId}"),
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onLocateClick()
+                    },
+                    border = BorderStroke(1.dp, studio.sky.copy(alpha = 0.6f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.sky),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.MyLocation,
-                        contentDescription = "Locate ${entity.title} in full leaderboard",
-                        tint = studio.sky,
-                        modifier = Modifier.size(20.dp),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
                     )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Locate in Full Leaderboard")
                 }
             }
+        }
+    }
+}
 
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    text = formatElo(if (showEffective) breakdown.effectiveScore else entity.elo),
-                    style = MonoTabularStyle.copy(
-                        fontSize = MaterialTheme.typography.titleMedium.fontSize,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = when {
-                        isDragging -> studio.emerald
-                        showEffective -> studio.sky
-                        else -> MaterialTheme.colorScheme.onSurface
-                    },
-                )
-                if (recentDragDelta != null) {
-                    val dragDeltaRounded = recentDragDelta.roundToInt()
-                    val deltaColor = if (dragDeltaRounded >= 0) studio.emerald else studio.amber
-                    Surface(
-                        color = if (dragDeltaRounded >= 0) studio.emeraldContainer else studio.amberContainer,
-                        shape = MaterialTheme.shapes.extraSmall,
-                    ) {
-                        Text(
-                            text = "${formatSignedDelta(recentDragDelta)} Elo",
-                            style = MonoTabularStyle.copy(
-                                fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                                fontWeight = FontWeight.Bold,
-                            ),
-                            color = deltaColor,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                        )
-                    }
-                } else if (showEffective) {
-                    val subLabel = if (dynamicDeltaRounded > 0) {
-                        "Elo ${formatElo(entity.elo)} · ${formatSignedDelta(breakdown.netDynamicDelta)}"
-                    } else {
-                        "Elo ${formatElo(entity.elo)}"
-                    }
-                    Text(
-                        text = subLabel,
-                        style = MonoTabularStyle.copy(
-                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        color = if (dynamicDeltaRounded > 0) studio.emerald else studio.muted,
-                    )
-                }
-            }
+@Composable
+fun DetailMetricTile(
+    label: String,
+    value: String,
+    accentColor: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier,
+) {
+    val studio = LocalStudioColors.current
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = studio.surfaceElevated,
+        border = BorderStroke(1.dp, studio.border),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+            Text(
+                text = value,
+                style = MonoTabularStyle.copy(
+                    fontSize = MaterialTheme.typography.titleSmall.fontSize,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = accentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

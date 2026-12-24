@@ -3,6 +3,8 @@ package com.example.domain
 import android.content.ContentResolver
 import android.net.Uri
 import com.example.data.db.ComparisonLogEntity
+import com.example.data.db.EntityComparisonLogEntity
+import com.example.data.db.FavoriteEntityElo
 import com.example.data.db.PlayEventEntity
 import com.example.data.db.PlaylistSnapshotEntity
 import com.example.data.db.RankerDao
@@ -11,6 +13,7 @@ import com.example.data.db.TrackEloEntity
 import com.example.data.store.AppSettings
 import com.example.data.store.AppSettingsStore
 import com.example.data.store.EffectiveRotationConfig
+import com.example.data.store.FavoriteEntitiesConfig
 import com.example.data.store.ListenMoreConfig
 import com.example.data.store.ModifierPlaylistConfig
 import com.example.data.store.Phase3TuningConfig
@@ -41,11 +44,14 @@ data class RankerBackupPayload(
     val phase3Config: Phase3TuningConfig = Phase3TuningConfig(),
     val listenMoreConfig: ListenMoreConfig = ListenMoreConfig(),
     val effectiveRotationConfig: EffectiveRotationConfig? = null,
+    val favoriteEntitiesConfig: FavoriteEntitiesConfig? = null,
     val tracks: List<TrackEloEntity>,
     val playEvents: List<PlayEventEntity>,
     val rankingSessions: List<RankingSessionEntity>,
     val comparisonLogs: List<ComparisonLogEntity>,
     val playlistSnapshots: List<PlaylistSnapshotEntity> = emptyList(),
+    val favoriteEntities: List<FavoriteEntityElo> = emptyList(),
+    val entityComparisonLogs: List<EntityComparisonLogEntity> = emptyList(),
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 1
@@ -59,6 +65,7 @@ data class BackupPreview(
     val sessionCount: Int,
     val comparisonCount: Int,
     val snapshotCount: Int,
+    val favoriteEntityCount: Int = 0,
     val exportedAtMs: Long,
 )
 
@@ -90,12 +97,15 @@ class RankerBackupManager(
             phase3Config = settings.phase3Config,
             listenMoreConfig = settings.listenMoreConfig,
             effectiveRotationConfig = settings.effectiveRotationConfig,
+            favoriteEntitiesConfig = settings.favoriteEntitiesConfig,
             tracks = rankerDao.getAllTracksOnce(),
             playEvents = rankerDao.getAllPlayEventsOnce(),
             rankingSessions = rankerDao.getAllSessionsOnce(),
             comparisonLogs = rankerDao.getAllComparisonLogsOnce(),
             // Exclude replaceable playlist cache snapshots so exports stay lean at 12k+ tracks
             playlistSnapshots = emptyList(),
+            favoriteEntities = rankerDao.getAllFavoriteEntitiesOnce(),
+            entityComparisonLogs = rankerDao.getAllEntityComparisonLogsOnce(),
         )
     }
 
@@ -168,6 +178,15 @@ class RankerBackupManager(
                 }
             }
 
+            for (entity in payload.favoriteEntities) {
+                require(entity.entityKey.isNotBlank() && entity.displayName.isNotBlank()) {
+                    "Backup contains an album/artist entry with an empty key or name."
+                }
+                require(entity.elo.isFinite() && entity.ratingDeviation.isFinite() && entity.baseElo.isFinite()) {
+                    "Backup contains non-finite Album/Artist Elo or RD values."
+                }
+            }
+
             BackupPreview(
                 payload = payload,
                 trackCount = payload.tracks.size,
@@ -175,6 +194,7 @@ class RankerBackupManager(
                 sessionCount = payload.rankingSessions.size,
                 comparisonCount = payload.comparisonLogs.size,
                 snapshotCount = payload.playlistSnapshots.size,
+                favoriteEntityCount = payload.favoriteEntities.size,
                 exportedAtMs = payload.exportedAtMs,
             )
         }
@@ -187,6 +207,8 @@ class RankerBackupManager(
             sessions = payload.rankingSessions,
             comparisonLogs = payload.comparisonLogs,
             playlistSnapshots = payload.playlistSnapshots,
+            favoriteEntities = payload.favoriteEntities,
+            entityComparisonLogs = payload.entityComparisonLogs,
         )
         val resolvedTierCount = payload.tierCount
             ?: if (payload.appMode == AppSettings.APP_MODE_SINGLE_PLAYLIST) 1 else AppSettings.DEFAULT_TIER_COUNT
@@ -201,6 +223,7 @@ class RankerBackupManager(
         settingsStore.updatePhase3Config(payload.phase3Config)
         settingsStore.updateListenMoreConfig(payload.listenMoreConfig)
         payload.effectiveRotationConfig?.let { settingsStore.updateEffectiveRotationConfig(it) }
+        payload.favoriteEntitiesConfig?.let { settingsStore.updateFavoriteEntitiesConfig(it) }
     }
 
     private class BackupTooLargeException(message: String) : RuntimeException(message)

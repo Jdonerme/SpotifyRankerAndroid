@@ -910,7 +910,7 @@ class SpotifyRankerDomainTest {
     }
 
     @Test
-    fun `dragRankEloEngine places dragged track at neighbor midpoint, applies capped soft nudges, handles extremes and ties`() {
+    fun `dragRankEloEngine computes exact neighbor midpoint, boundary margins, preserves other Elos, and enforces monotonic order`() {
         val now = 1_785_000_000_000L
         val tracks = listOf(
             sampleTrackElo("s1", "Song 1", tier = 1, elo = 1800.0, rd = 100.0, matches = 10),
@@ -919,7 +919,7 @@ class SpotifyRankerDomainTest {
             sampleTrackElo("s4", "Song 4", tier = 2, elo = 1520.0, rd = 150.0, matches = 3),
         )
 
-        // 1. Drag s4 (index 3) UP between s1 (index 0) and s2 (index 1) -> lands at index 1
+        // 1. Drag s4 (index 3) UP between s1 (1800) and s2 (1740) -> lands cleanly at exact midpoint 1770.0
         val moveUp = com.example.domain.DragRankEloEngine.computeDragReorder(
             visibleTracks = tracks,
             fromIndex = 3,
@@ -927,28 +927,16 @@ class SpotifyRankerDomainTest {
             nowMs = now,
         )!!
         assertTrue(moveUp.movedUp)
-        assertEquals(2, moveUp.nudgedPassedCount) // passed s2 and s3
         assertEquals(2, moveUp.logs.size)
         assertTrue(moveUp.logs.all { it.winnerTrackId == "s4" })
+        // Only the dragged track is updated when neighbors have distinct Elos
+        assertEquals(1, moveUp.updatedTracks.size)
+        assertEquals(1770.0, moveUp.movedTrackAfter.elo, 0.001)
+        assertTrue(moveUp.movedTrackAfter.elo > 1520.0)
+        assertTrue(1800.0 > moveUp.movedTrackAfter.elo && moveUp.movedTrackAfter.elo > 1740.0)
+        assertEquals(4, moveUp.movedTrackAfter.matchCount)
 
-        val updatedById = moveUp.updatedTracks.associateBy { it.trackId }
-        val s2After = updatedById["s2"]!!
-        val s3After = updatedById["s3"]!!
-        val s4After = updatedById["s4"]!!
-
-        // Passed tracks received a soft negative nudge within [-8.0, -0.5] and contracted RD
-        assertTrue(s2After.elo < 1740.0 && (1740.0 - s2After.elo) <= 8.01)
-        assertTrue(s3After.elo < 1680.0 && (1680.0 - s3After.elo) <= 8.01)
-        assertTrue(s2After.ratingDeviation < 100.0)
-        assertEquals(11, s2After.matchCount)
-
-        // Dragged track lands strictly at the exact midpoint of s1 (1800.0) and post-nudge s2After
-        assertEquals((1800.0 + s2After.elo) / 2.0, s4After.elo, 0.001)
-        assertTrue(1800.0 > s4After.elo && s4After.elo > s2After.elo)
-        assertEquals(4, s4After.matchCount)
-        assertEquals(setOf("s4", "s2", "s3"), moveUp.previousTracks.map { it.trackId }.toSet())
-
-        // 2. Drag s1 (index 0) DOWN to bottom (index 3) -> extreme margin below post-nudge s4
+        // 2. Drag s1 (index 0) DOWN to bottom (index 3) -> bottomNeighbor - 10.0 = 1510.0
         val moveDownBottom = com.example.domain.DragRankEloEngine.computeDragReorder(
             visibleTracks = tracks,
             fromIndex = 0,
@@ -956,21 +944,18 @@ class SpotifyRankerDomainTest {
             nowMs = now,
         )!!
         assertFalse(moveDownBottom.movedUp)
-        val bottomMap = moveDownBottom.updatedTracks.associateBy { it.trackId }
-        assertTrue(bottomMap["s4"]!!.elo > 1520.0)
-        assertEquals(bottomMap["s4"]!!.elo - 15.0, bottomMap["s1"]!!.elo, 0.001)
+        assertEquals(1510.0, moveDownBottom.movedTrackAfter.elo, 0.001)
 
-        // 3. Drag s4 (index 3) UP to #1 (index 0) -> extreme margin above post-nudge s1
+        // 3. Drag s4 (index 3) UP to #1 (index 0) -> topNeighbor + 10.0 = 1810.0
         val moveTop = com.example.domain.DragRankEloEngine.computeDragReorder(
             visibleTracks = tracks,
             fromIndex = 3,
             toIndex = 0,
             nowMs = now,
         )!!
-        val topMap = moveTop.updatedTracks.associateBy { it.trackId }
-        assertEquals(topMap["s1"]!!.elo + 15.0, topMap["s4"]!!.elo, 0.001)
+        assertEquals(1810.0, moveTop.movedTrackAfter.elo, 0.001)
 
-        // 4. Tied neighbors (e.g., freshly seeded Tier 2 tracks all at 1400.0) stay strictly ordered
+        // 4. Tied neighbors (e.g., freshly seeded Tier 2 tracks all at 1400.0) never lose Elo when moved up
         val tied = listOf(
             sampleTrackElo("t1", "Tied A", tier = 2, elo = 1400.0, rd = 200.0, matches = 0),
             sampleTrackElo("t2", "Tied B", tier = 2, elo = 1400.0, rd = 200.0, matches = 0),
@@ -985,10 +970,37 @@ class SpotifyRankerDomainTest {
         val tieMap = tieDrop.updatedTracks.associateBy { it.trackId }
         val upperT1 = tieMap["t1"]?.elo ?: 1400.0
         val movedT3 = tieMap["t3"]!!.elo
-        val lowerT2 = tieMap["t2"]!!.elo
+        val lowerT2 = tieMap["t2"]?.elo ?: 1400.0
+        assertTrue(movedT3 >= 1400.0) // moving up must never lose Elo
         assertTrue(upperT1 > movedT3 && movedT3 > lowerT2)
 
-        // 5. Long drag past 25 tracks caps soft nudges at MAX_NUDGED_PASSED_TRACKS (15)
+        // 4b. Tight cluster: dragging up 1 slot lands strictly between 1502 and 1501 (1501.5) and gains Elo
+        val tight = listOf(
+            sampleTrackElo("c1", "Close 1", tier = 1, elo = 1502.0, rd = 150.0, matches = 2),
+            sampleTrackElo("c2", "Close 2", tier = 1, elo = 1501.0, rd = 150.0, matches = 2),
+            sampleTrackElo("c3", "Close 3", tier = 1, elo = 1500.0, rd = 150.0, matches = 2),
+            sampleTrackElo("c4", "Close 4", tier = 1, elo = 1499.0, rd = 150.0, matches = 2),
+        )
+        val tightUp = com.example.domain.DragRankEloEngine.computeDragReorder(
+            visibleTracks = tight,
+            fromIndex = 2,
+            toIndex = 1,
+            nowMs = now,
+        )!!
+        assertEquals(1501.5, tightUp.movedTrackAfter.elo, 0.001)
+        assertTrue(tightUp.movedTrackAfter.elo > 1500.0)
+
+        // 4c. Tight cluster symmetric: dragging down 1 slot lands strictly between 1500 and 1499 (1499.5) and loses Elo
+        val tightDown = com.example.domain.DragRankEloEngine.computeDragReorder(
+            visibleTracks = tight,
+            fromIndex = 1,
+            toIndex = 2,
+            nowMs = now,
+        )!!
+        assertEquals(1499.5, tightDown.movedTrackAfter.elo, 0.001)
+        assertTrue(tightDown.movedTrackAfter.elo < 1501.0)
+
+        // 5. Long drag caps synthetic comparison logs at MAX_NUDGED_PASSED_TRACKS (15)
         val longList = (0 until 26).map { i ->
             sampleTrackElo("tr_$i", "Track $i", tier = 2, elo = 1800.0 - i * 10.0, rd = 120.0, matches = 5)
         }
@@ -998,8 +1010,50 @@ class SpotifyRankerDomainTest {
             toIndex = 1,
             nowMs = now,
         )!!
-        assertEquals(com.example.domain.DragRankEloEngine.MAX_NUDGED_PASSED_TRACKS, longDrag.nudgedPassedCount)
         assertEquals(15, longDrag.logs.size)
+        assertEquals(1795.0, longDrag.movedTrackAfter.elo, 0.001)
+    }
+
+    @Test
+    fun `spotify2026DeleteApiPayloadsAndScopeUpgradeChecksMatchSpec`() {
+        val moshi = com.squareup.moshi.Moshi.Builder().build()
+        val client = SpotifyApiClient(okhttp3.OkHttpClient(), moshi)
+
+        // Playlist delete URL must use 2026 /items endpoint (never /tracks)
+        val deleteUrl = client.buildDeletePlaylistItemsUrl("pl_123")
+        assertEquals("https://api.spotify.com/v1/playlists/pl_123/items", deleteUrl)
+
+        // Playlist delete JSON body must use {"items":[{"uri":"..."}]} (never "tracks")
+        val deleteJson = client.buildDeletePlaylistItemsJson(listOf("spotify:track:abc"))
+        assertEquals("""{"items":[{"uri":"spotify:track:abc"}]}""", deleteJson)
+
+        // Liked songs endpoint must use 2026 /me/library?uris=...
+        val likedUrl = client.buildLikedSongsLibraryUrl(listOf("spotify:track:abc"))
+        assertTrue(likedUrl.startsWith("https://api.spotify.com/v1/me/library?uris="))
+
+        // OAuth PKCE requests all required write scopes
+        assertTrue("playlist-modify-public" in com.example.data.auth.SpotifyAuthManager.REQUIRED_SCOPES)
+        assertTrue("playlist-modify-private" in com.example.data.auth.SpotifyAuthManager.REQUIRED_SCOPES)
+        assertTrue("user-library-modify" in com.example.data.auth.SpotifyAuthManager.REQUIRED_SCOPES)
+
+        // Missing write scopes or runtime 403 triggers needsScopeUpgrade
+        val missingWrite = com.example.data.auth.SpotifyAuthState(
+            isConnected = true,
+            grantedScopes = setOf("playlist-read-private", "user-read-recently-played"),
+        )
+        assertTrue(missingWrite.needsScopeUpgrade)
+        assertTrue("playlist-modify-public" in missingWrite.missingScopes)
+
+        val flagged403 = com.example.data.auth.SpotifyAuthState(
+            isConnected = true,
+            grantedScopes = com.example.data.auth.SpotifyAuthManager.REQUIRED_SCOPES.toSet(),
+            permissionUpgradeRequired = true,
+        )
+        assertTrue(flagged403.needsScopeUpgrade)
+        assertTrue(flagged403.missingScopes.containsAll(com.example.data.auth.SpotifyAuthManager.WRITE_SCOPES))
+
+        // Secondary leaderboard stats toggle defaults to OFF
+        assertFalse(com.example.data.store.AppSettings().showSecondaryStats)
     }
 
     private fun sampleTrackElo(

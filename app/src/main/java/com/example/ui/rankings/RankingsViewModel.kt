@@ -502,6 +502,11 @@ class RankingsViewModel(
             return
         }
         if (fromIndex == toIndex) return
+        if (sortMode.value != RankingsSortMode.PURE_ELO) {
+            sortMode.value = RankingsSortMode.PURE_ELO
+            emitTransientNotice("Locked to Pure Elo for Edit Order — please drag again.")
+            return
+        }
         val entities = visibleSnapshot.map { it.entity }
         val result = DragRankEloEngine.computeDragReorder(
             visibleTracks = entities,
@@ -1076,7 +1081,10 @@ class RankingsViewModel(
 
     // ---- Phase 1 & 4 Seeding ----
 
-    fun seedEloDatabase(wipeHistory: Boolean = false) {
+    fun seedEloDatabase(
+        wipeHistory: Boolean = false,
+        alsoSeedFavorites: Boolean = false,
+    ) {
         if (isSeeding.value) return
         viewModelScope.launch {
             isSeeding.value = true
@@ -1113,6 +1121,18 @@ class RankingsViewModel(
                         wipeHistory = wipeHistory,
                         onProgress = { progress -> seedProgress.value = progress },
                     )
+                }
+                if (alsoSeedFavorites) {
+                    runCatching {
+                        container.favoriteEntitySeedingEngine.seedFavoritesOnly(
+                            accessToken = token,
+                            config = settings.favoriteEntitiesConfig,
+                            cacheModeEnabled = settings.cacheModeEnabled,
+                            mockDevModeEnabled = settings.mockDevModeEnabled,
+                            freezeLocalDb = settings.freezeLocalDb,
+                            wipeEntityLogs = wipeHistory,
+                        )
+                    }
                 }
                 lastSeedSummary.value = summary
                 tierSyncControlState.value = tierSyncControlState.value.copy(

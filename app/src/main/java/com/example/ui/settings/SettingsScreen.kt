@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Download
@@ -45,6 +46,7 @@ import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -70,6 +72,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.auth.SpotifyAuthManager
 import com.example.data.store.AppSettings
 import com.example.data.store.EffectiveRotationConfig
+import com.example.data.store.FavoriteEntitiesConfig
 import com.example.data.store.ListenMoreConfig
 import com.example.data.store.Phase3TuningConfig
 import com.example.data.store.PlaylistConfig
@@ -88,7 +91,8 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
-    onSeedDatabaseRequested: (wipeHistory: Boolean) -> Unit,
+    onSeedDatabaseRequested: (wipeHistory: Boolean, alsoSeedFavorites: Boolean) -> Unit,
+    onSeedFavoritesOnlyRequested: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -128,6 +132,13 @@ fun SettingsScreen(
     var effRotPlaylistInput by remember { mutableStateOf(state.settings.effectiveRotationConfig.targetPlaylistId) }
     var effRotTopNInput by remember { mutableStateOf(state.settings.effectiveRotationConfig.topN.toString()) }
 
+    var favAlbumsPlaylistInput by remember { mutableStateOf(state.settings.favoriteEntitiesConfig.favoriteAlbumsPlaylistId) }
+    var favArtistsPlaylistInput by remember { mutableStateOf(state.settings.favoriteEntitiesConfig.favoriteArtistsPlaylistId) }
+    var favMinAlbumSongsInput by remember { mutableStateOf(state.settings.favoriteEntitiesConfig.minSongsForAlbum.toString()) }
+    var favMinArtistSongsInput by remember { mutableStateOf(state.settings.favoriteEntitiesConfig.minSongsForArtist.toString()) }
+    var favMinMatchesInput by remember { mutableStateOf(state.settings.favoriteEntitiesConfig.minMatchesForSuggestion.toString()) }
+    var favHysteresisInput by remember { mutableStateOf(state.settings.favoriteEntitiesConfig.suggestionHysteresisElo.roundToInt().toString()) }
+
     LaunchedEffect(state.settings.clientId) {
         clientIdInput = state.settings.clientId
     }
@@ -146,6 +157,15 @@ fun SettingsScreen(
         val er = state.settings.effectiveRotationConfig
         effRotPlaylistInput = er.targetPlaylistId
         effRotTopNInput = er.topN.toString()
+    }
+    LaunchedEffect(state.settings.favoriteEntitiesConfig) {
+        val fav = state.settings.favoriteEntitiesConfig
+        favAlbumsPlaylistInput = fav.favoriteAlbumsPlaylistId
+        favArtistsPlaylistInput = fav.favoriteArtistsPlaylistId
+        favMinAlbumSongsInput = fav.minSongsForAlbum.toString()
+        favMinArtistSongsInput = fav.minSongsForArtist.toString()
+        favMinMatchesInput = fav.minMatchesForSuggestion.toString()
+        favHysteresisInput = fav.suggestionHysteresisElo.roundToInt().toString()
     }
     LaunchedEffect(state.settings.playlistConfig) {
         tier1Input = state.settings.playlistConfig.tier1Id
@@ -170,6 +190,7 @@ fun SettingsScreen(
 
     var showSeedConfirm by remember { mutableStateOf(false) }
     var preserveHistory by remember { mutableStateOf(true) }
+    var alsoSeedFavorites by remember { mutableStateOf(true) }
     var showRedirectUriHelp by remember { mutableStateOf(false) }
     var copiedRedirect by remember { mutableStateOf(false) }
     var recentSavedSection by remember { mutableStateOf<String?>(null) }
@@ -242,13 +263,25 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = alsoSeedFavorites,
+                            onCheckedChange = { alsoSeedFavorites = it },
+                            modifier = Modifier.testTag("settings_seed_also_favorites_checkbox"),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Also seed Favorite Albums & Artists together",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         showSeedConfirm = false
-                        onSeedDatabaseRequested(!preserveHistory)
+                        onSeedDatabaseRequested(!preserveHistory, alsoSeedFavorites)
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = studio.emerald,
@@ -281,11 +314,16 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "Tracks: ${preview.trackCount}\n" +
-                            "Play Events: ${preview.playEventCount}\n" +
-                            "Ranking Sessions: ${preview.sessionCount}\n" +
-                            "Comparison Logs: ${preview.comparisonCount}\n" +
-                            "Exported: ${formatTimestamp(preview.exportedAtMs)}",
+                        text = buildString {
+                            append("Tracks: ${preview.trackCount}\n")
+                            if (preview.favoriteEntityCount > 0) {
+                                append("Favorite Albums & Artists: ${preview.favoriteEntityCount}\n")
+                            }
+                            append("Play Events: ${preview.playEventCount}\n")
+                            append("Ranking Sessions: ${preview.sessionCount}\n")
+                            append("Comparison Logs: ${preview.comparisonCount}\n")
+                            append("Exported: ${formatTimestamp(preview.exportedAtMs)}")
+                        },
                         style = MonoTabularStyle.copy(
                             fontSize = MaterialTheme.typography.bodySmall.fontSize,
                             lineHeight = MaterialTheme.typography.bodyLarge.lineHeight,
@@ -653,6 +691,84 @@ fun SettingsScreen(
                 }
             }
 
+            // 2b. Leaderboard Display & Rating Legend Card
+            item(key = "leaderboard_display_card") {
+                StudioCard {
+                    Text(
+                        text = "Leaderboard Display & Stats",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Show Secondary Stats on Cards",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Display RD, match counts, and plays directly on leaderboard rows. Even when off, tap any row to open its full breakdown.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = state.settings.showSecondaryStats,
+                            onCheckedChange = { viewModel.setShowSecondaryStats(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                checkedTrackColor = studio.emerald,
+                            ),
+                            modifier = Modifier.testTag("settings_show_secondary_stats_switch"),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = studio.surfaceElevated,
+                        border = BorderStroke(1.dp, studio.border),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "RATING STATS LEGEND",
+                                style = MonoTabularStyle.copy(
+                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = studio.emerald,
+                            )
+                            Text(
+                                text = "• Elo — Overall taste rating. Higher means stronger preference.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "• RD (Rating Deviation) — Rating uncertainty from 200 (newly seeded, moves quickly) down to 45 (high confidence, moves gently).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "• Matches (m) & Plays — Completed pairwise votes and synced Spotify listens.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
             // 3. Unified N-Tier Playlist Setup (1–4 Tiers; 1 Tier auto-switches to Single-Playlist Mode)
             item(key = "playlist_tiers_card") {
                 StudioCard(
@@ -854,6 +970,140 @@ fun SettingsScreen(
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("Defaults", style = MaterialTheme.typography.labelMedium)
                             }
+                        }
+                    }
+                }
+            }
+
+            // 3b. Favorite Albums & Favorite Artists Configuration Card
+            item(key = "favorite_entities_card") {
+                StudioCard {
+                    Text(
+                        text = "Favorite Albums & Artists",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Configure your Favorite Albums and Favorite Artists playlists (paste raw IDs or Spotify share URLs) and minimum library song thresholds for candidates.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    StudioIdTextField(
+                        label = "Favorite Albums Playlist ID / URL",
+                        value = favAlbumsPlaylistInput,
+                        onValueChange = { favAlbumsPlaylistInput = it },
+                        placeholder = "Paste Spotify playlist ID or link",
+                        testTag = "input_fav_albums_playlist",
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    StudioIdTextField(
+                        label = "Favorite Artists Playlist ID / URL",
+                        value = favArtistsPlaylistInput,
+                        onValueChange = { favArtistsPlaylistInput = it },
+                        placeholder = "Paste Spotify playlist ID or link",
+                        testTag = "input_fav_artists_playlist",
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    LabeledNumberSetting(
+                        label = "Min Ranked Songs for Album Candidate",
+                        value = favMinAlbumSongsInput,
+                        onValueChange = { favMinAlbumSongsInput = it },
+                        helper = "Albums with at least this many ranked songs in your library qualify as candidates (default 3). Editions like Deluxe/Remastered merge automatically.",
+                        testTag = "input_fav_min_album_songs",
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LabeledNumberSetting(
+                        label = "Min Ranked Songs for Artist Candidate",
+                        value = favMinArtistSongsInput,
+                        onValueChange = { favMinArtistSongsInput = it },
+                        helper = "Artists with at least this many ranked songs (including features) qualify as candidates (default 5).",
+                        testTag = "input_fav_min_artist_songs",
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LabeledNumberSetting(
+                        label = "Min Votes Before Add/Remove Suggestion",
+                        value = favMinMatchesInput,
+                        onValueChange = { favMinMatchesInput = it },
+                        helper = "Minimum head-to-head votes on an album or artist before suggesting playlist edits (default 3).",
+                        testTag = "input_fav_min_matches",
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LabeledNumberSetting(
+                        label = "Suggestion Hysteresis Buffer (Elo)",
+                        value = favHysteresisInput,
+                        onValueChange = { favHysteresisInput = it },
+                        helper = "Extra Elo margin past the playlist boundary required before suggesting an add or removal (default 25).",
+                        testTag = "input_fav_hysteresis",
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                val fallback = state.settings.favoriteEntitiesConfig
+                                viewModel.saveFavoriteEntitiesConfig(
+                                    FavoriteEntitiesConfig(
+                                        favoriteAlbumsPlaylistId = favAlbumsPlaylistInput,
+                                        favoriteArtistsPlaylistId = favArtistsPlaylistInput,
+                                        minSongsForAlbum = favMinAlbumSongsInput.toIntOrNull() ?: fallback.minSongsForAlbum,
+                                        minSongsForArtist = favMinArtistSongsInput.toIntOrNull() ?: fallback.minSongsForArtist,
+                                        minMatchesForSuggestion = favMinMatchesInput.toIntOrNull() ?: fallback.minMatchesForSuggestion,
+                                        suggestionHysteresisElo = favHysteresisInput.toDoubleOrNull() ?: fallback.suggestionHysteresisElo,
+                                    ),
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = studio.emerald,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("save_favorite_entities_button"),
+                        ) {
+                            if (recentSavedSection == "favorite_entities") {
+                                Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Saved Favorites", style = MaterialTheme.typography.labelLarge)
+                            } else {
+                                Text("Save Favorites", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.resetFavoriteEntitiesDefaults() },
+                            border = BorderStroke(1.dp, studio.borderStrong),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("reset_favorite_entities_button"),
+                        ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Defaults", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    if (state.trackCount > 0) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = onSeedFavoritesOnlyRequested,
+                            enabled = !state.isBusy && !state.settings.freezeLocalDb,
+                            border = BorderStroke(1.dp, studio.emerald.copy(alpha = 0.55f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.emerald),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("settings_seed_favorites_only_button"),
+                        ) {
+                            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Seed Albums & Artists Only (Keep Song Elo)", style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }

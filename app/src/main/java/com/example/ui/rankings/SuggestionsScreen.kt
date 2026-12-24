@@ -51,6 +51,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.ListenMoreCandidate
 import com.example.domain.ListenMoreGraduation
 import com.example.ui.components.AlbumArtworkThumbnail
+import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatElo
 import com.example.ui.theme.LocalStudioColors
@@ -70,6 +71,7 @@ fun SuggestionsScreen(
     viewModel: RankingsViewModel,
     onNavigateToRankings: () -> Unit,
     onNavigateToSettings: () -> Unit,
+    onReconnectSpotify: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -153,6 +155,15 @@ fun SuggestionsScreen(
                             )
                         }
                     }
+                }
+            }
+
+            if (state.authState.needsScopeUpgrade && !isMockMode) {
+                item(key = "suggestions_scope_banner") {
+                    ScopeUpgradeBanner(
+                        missingScopes = state.authState.missingScopes,
+                        onReconnect = onReconnectSpotify,
+                    )
                 }
             }
 

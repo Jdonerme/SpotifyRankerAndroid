@@ -40,6 +40,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -47,10 +50,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.db.FavoriteEntityType
 import com.example.data.db.RankingSessionEntity
 import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatTimestamp
+import com.example.ui.favorites.EntityPairwiseArenaView
+import com.example.ui.favorites.FavoriteEntitiesViewModel
+import com.example.ui.favorites.FavoriteEntityRankHub
+import com.example.ui.favorites.RankingCategorySubTabBar
+import com.example.ui.favorites.RankingCategoryTab
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
 import java.text.SimpleDateFormat
@@ -61,13 +70,29 @@ import java.util.Locale
 @Composable
 fun SessionsScreen(
     viewModel: SessionsViewModel,
+    favoriteEntitiesViewModel: FavoriteEntitiesViewModel,
     onNavigateToRankings: () -> Unit,
     onNavigateToSettings: () -> Unit,
     onReconnectSpotify: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val favoriteState by favoriteEntitiesViewModel.uiState.collectAsStateWithLifecycle()
     val studio = LocalStudioColors.current
+    var selectedCategory by remember { mutableStateOf(RankingCategoryTab.SONGS) }
+
+    // Switch into Album/Artist Pairwise Arena when active
+    if (favoriteState.arena.activeType != null) {
+        EntityPairwiseArenaView(
+            arena = favoriteState.arena,
+            onVote = { favoriteEntitiesViewModel.recordEntityVote(it) },
+            onSkip = { favoriteEntitiesViewModel.skipEntityMatchup() },
+            onUndo = { favoriteEntitiesViewModel.undoLastEntityVote() },
+            onSwitchScope = { favoriteEntitiesViewModel.switchArenaScope(it) },
+            onExit = { favoriteEntitiesViewModel.exitArena() },
+        )
+        return
+    }
 
     // Switch cleanly into the Pairwise Arena or Ordered List Ranker when active
     when (state.arena.mode) {
@@ -135,13 +160,75 @@ fun SessionsScreen(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "${state.totalComparisonsCount} lifetime comparisons · Quick Compare & listening sessions",
+                        text = when (selectedCategory) {
+                            RankingCategoryTab.SONGS ->
+                                "${state.totalComparisonsCount} lifetime comparisons · Quick Compare & listening sessions"
+                            RankingCategoryTab.ALBUMS ->
+                                "${favoriteState.albums.size} albums · ${favoriteState.albumComparisonsCount} pairwise votes"
+                            RankingCategoryTab.ARTISTS ->
+                                "${favoriteState.artists.size} artists · ${favoriteState.artistComparisonsCount} pairwise votes"
+                        },
                         style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
 
+            item(key = "category_subtabs") {
+                RankingCategorySubTabBar(
+                    selected = selectedCategory,
+                    onSelect = { selectedCategory = it },
+                    testTagPrefix = "rank_subtab",
+                )
+            }
+
+            if (selectedCategory != RankingCategoryTab.SONGS) {
+                val entityType = if (selectedCategory == RankingCategoryTab.ALBUMS) {
+                    FavoriteEntityType.ALBUM
+                } else {
+                    FavoriteEntityType.ARTIST
+                }
+                val favNotice = favoriteState.notice
+                if (favNotice != null) {
+                    item(key = "fav_notice_${favNotice.id}") {
+                        StudioCard(
+                            containerColor = if (favNotice.isError) MaterialTheme.colorScheme.errorContainer else studio.emeraldContainer,
+                            borderColor = (if (favNotice.isError) MaterialTheme.colorScheme.error else studio.emerald).copy(alpha = 0.4f),
+                            contentPadding = 12.dp,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = favNotice.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (favNotice.isError) MaterialTheme.colorScheme.onErrorContainer else studio.emerald,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(onClick = { favoriteEntitiesViewModel.dismissNotice() }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Dismiss message",
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                item(key = "favorite_rank_hub_${entityType.name}") {
+                    FavoriteEntityRankHub(
+                        entityType = entityType,
+                        state = favoriteState,
+                        onSeedFavoritesOnly = { favoriteEntitiesViewModel.seedFavoritesOnly(wipeEntityLogs = false) },
+                        onSelectScope = { favoriteEntitiesViewModel.selectCompareScope(entityType, it) },
+                        onStartCompare = { favoriteEntitiesViewModel.startPairwiseArena(entityType, it) },
+                        onOpenLeaderboard = onNavigateToRankings,
+                        onNavigateToSettings = onNavigateToSettings,
+                    )
+                }
+            } else {
             // Scope warning if live signed in without user-read-recently-played
             if (!isMockMode && state.authState.isConnected && !state.authState.hasRecentlyPlayedScope) {
                 item(key = "scope_banner") {
@@ -528,6 +615,7 @@ fun SessionsScreen(
                         PastSessionRowCard(item = item)
                     }
                 }
+            }
             }
 
             item(key = "bottom_spacer") {

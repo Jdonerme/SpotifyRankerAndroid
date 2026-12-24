@@ -33,10 +33,12 @@ data class AppSettings(
     val phase3Config: Phase3TuningConfig = Phase3TuningConfig(),
     val listenMoreConfig: ListenMoreConfig = ListenMoreConfig(),
     val effectiveRotationConfig: EffectiveRotationConfig = EffectiveRotationConfig(),
+    val favoriteEntitiesConfig: FavoriteEntitiesConfig = FavoriteEntitiesConfig(),
     val driveBackupConfig: DriveBackupConfig = DriveBackupConfig(),
     val cacheModeEnabled: Boolean = false,
     val mockDevModeEnabled: Boolean = false,
     val freezeLocalDb: Boolean = false,
+    val showSecondaryStats: Boolean = false,
     val recentlyPlayedAfterCursorMs: Long? = null,
     val lastHistorySyncMs: Long? = null,
 ) {
@@ -94,6 +96,7 @@ class AppSettingsStore(
         val CACHE_MODE_ENABLED = booleanPreferencesKey("developer_cache_mode")
         val MOCK_DEV_MODE_ENABLED = booleanPreferencesKey("offline_mock_dev_mode")
         val FREEZE_LOCAL_DB = booleanPreferencesKey("freeze_local_db")
+        val SHOW_SECONDARY_STATS = booleanPreferencesKey("leaderboard_show_secondary_stats")
 
         val P3_W1 = doublePreferencesKey("phase3_w1")
         val P3_W2 = doublePreferencesKey("phase3_w2")
@@ -115,6 +118,13 @@ class AppSettingsStore(
 
         val EFF_ROT_TARGET_PLAYLIST_ID = stringPreferencesKey("effective_rotation_target_playlist_id")
         val EFF_ROT_TOP_N = intPreferencesKey("effective_rotation_top_n")
+
+        val FAV_ALBUMS_PLAYLIST_ID = stringPreferencesKey("favorite_albums_playlist_id")
+        val FAV_ARTISTS_PLAYLIST_ID = stringPreferencesKey("favorite_artists_playlist_id")
+        val FAV_MIN_SONGS_ALBUM = intPreferencesKey("favorite_min_songs_album")
+        val FAV_MIN_SONGS_ARTIST = intPreferencesKey("favorite_min_songs_artist")
+        val FAV_MIN_MATCHES_SUGGESTION = intPreferencesKey("favorite_min_matches_suggestion")
+        val FAV_SUGGESTION_HYSTERESIS = doublePreferencesKey("favorite_suggestion_hysteresis_elo")
 
         val DRIVE_CONNECTED = booleanPreferencesKey("drive_backup_connected")
         val DRIVE_EMAIL = stringPreferencesKey("drive_backup_email")
@@ -205,6 +215,20 @@ class AppSettingsStore(
                     ?: EffectiveRotationConfig.DEFAULT_TARGET_PLAYLIST_ID,
                 topN = prefs[Keys.EFF_ROT_TOP_N] ?: EffectiveRotationConfig.DEFAULT_TOP_N,
             ),
+            favoriteEntitiesConfig = FavoriteEntitiesConfig(
+                favoriteAlbumsPlaylistId = prefs[Keys.FAV_ALBUMS_PLAYLIST_ID]
+                    ?: FavoriteEntitiesConfig.DEFAULT_FAVORITE_ALBUMS_PLAYLIST_ID,
+                favoriteArtistsPlaylistId = prefs[Keys.FAV_ARTISTS_PLAYLIST_ID]
+                    ?: FavoriteEntitiesConfig.DEFAULT_FAVORITE_ARTISTS_PLAYLIST_ID,
+                minSongsForAlbum = prefs[Keys.FAV_MIN_SONGS_ALBUM]
+                    ?: FavoriteEntitiesConfig.DEFAULT_MIN_SONGS_FOR_ALBUM,
+                minSongsForArtist = prefs[Keys.FAV_MIN_SONGS_ARTIST]
+                    ?: FavoriteEntitiesConfig.DEFAULT_MIN_SONGS_FOR_ARTIST,
+                minMatchesForSuggestion = prefs[Keys.FAV_MIN_MATCHES_SUGGESTION]
+                    ?: FavoriteEntitiesConfig.DEFAULT_MIN_MATCHES_FOR_SUGGESTION,
+                suggestionHysteresisElo = prefs[Keys.FAV_SUGGESTION_HYSTERESIS]
+                    ?: FavoriteEntitiesConfig.DEFAULT_SUGGESTION_HYSTERESIS_ELO,
+            ),
             driveBackupConfig = DriveBackupConfig(
                 isConnected = prefs[Keys.DRIVE_CONNECTED] ?: false,
                 connectedEmail = prefs[Keys.DRIVE_EMAIL],
@@ -223,6 +247,7 @@ class AppSettingsStore(
             cacheModeEnabled = prefs[Keys.CACHE_MODE_ENABLED] ?: false,
             mockDevModeEnabled = prefs[Keys.MOCK_DEV_MODE_ENABLED] ?: false,
             freezeLocalDb = prefs[Keys.FREEZE_LOCAL_DB] ?: false,
+            showSecondaryStats = prefs[Keys.SHOW_SECONDARY_STATS] ?: false,
             recentlyPlayedAfterCursorMs = prefs[Keys.RECENTLY_PLAYED_AFTER_CURSOR],
             lastHistorySyncMs = prefs[Keys.LAST_HISTORY_SYNC_MS],
         )
@@ -354,6 +379,18 @@ class AppSettingsStore(
         }
     }
 
+    suspend fun updateFavoriteEntitiesConfig(config: FavoriteEntitiesConfig) {
+        val clean = config.sanitized()
+        context.settingsDataStore.edit {
+            it[Keys.FAV_ALBUMS_PLAYLIST_ID] = clean.favoriteAlbumsPlaylistId
+            it[Keys.FAV_ARTISTS_PLAYLIST_ID] = clean.favoriteArtistsPlaylistId
+            it[Keys.FAV_MIN_SONGS_ALBUM] = clean.minSongsForAlbum
+            it[Keys.FAV_MIN_SONGS_ARTIST] = clean.minSongsForArtist
+            it[Keys.FAV_MIN_MATCHES_SUGGESTION] = clean.minMatchesForSuggestion
+            it[Keys.FAV_SUGGESTION_HYSTERESIS] = clean.suggestionHysteresisElo
+        }
+    }
+
     suspend fun setCacheModeEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.CACHE_MODE_ENABLED] = enabled }
     }
@@ -364,6 +401,10 @@ class AppSettingsStore(
 
     suspend fun setFreezeLocalDb(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.FREEZE_LOCAL_DB] = enabled }
+    }
+
+    suspend fun setShowSecondaryStats(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.SHOW_SECONDARY_STATS] = enabled }
     }
 
     suspend fun updateHistorySyncCursor(afterCursorMs: Long?, syncedAtMs: Long) {

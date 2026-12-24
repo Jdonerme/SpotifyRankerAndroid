@@ -107,6 +107,21 @@ class PlaylistSnapshotCache(
         rankerDao.deleteSnapshot(playlistId)
     }
 
+    suspend fun getAllCachedTracksById(): Map<String, NormalizedTrack> = withContext(Dispatchers.IO) {
+        val snapshots = runCatching { rankerDao.getAllSnapshotsOnce() }.getOrDefault(emptyList())
+        val result = LinkedHashMap<String, NormalizedTrack>()
+        for (snap in snapshots) {
+            val tracks = readPayload(snap.cachedJson) ?: continue
+            for (track in tracks) {
+                val existing = result[track.id]
+                if (existing == null || (existing.albumName.isBlank() && track.albumName.isNotBlank())) {
+                    result[track.id] = track
+                }
+            }
+        }
+        result
+    }
+
     suspend fun clearAll() = withContext(Dispatchers.IO) {
         payloadDir.listFiles()?.forEach { it.delete() }
         rankerDao.clearSnapshots()

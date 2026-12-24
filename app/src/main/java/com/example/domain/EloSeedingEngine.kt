@@ -372,6 +372,11 @@ class EloSeedingEngine(
                 title = draft.track.name,
                 artist = draft.track.artists,
                 albumArtUrl = draft.track.albumImageUrl,
+                albumName = draft.track.albumName.takeIf { it.isNotBlank() },
+                albumArtist = FavoriteEntityNormalizer.resolveAlbumArtist(draft.track).takeIf { it.isNotBlank() },
+                artistNamesSerialized = FavoriteEntityNormalizer.serializeArtistNames(
+                    FavoriteEntityNormalizer.extractCreditedArtists(draft.track),
+                ),
                 currentTier = draft.currentTier,
                 tier1Position = draft.tier1Position,
                 elo = finalElo,
@@ -513,6 +518,11 @@ class EloSeedingEngine(
                 title = track.name,
                 artist = track.artists,
                 albumArtUrl = track.albumImageUrl,
+                albumName = track.albumName.takeIf { it.isNotBlank() },
+                albumArtist = FavoriteEntityNormalizer.resolveAlbumArtist(track).takeIf { it.isNotBlank() },
+                artistNamesSerialized = FavoriteEntityNormalizer.serializeArtistNames(
+                    FavoriteEntityNormalizer.extractCreditedArtists(track),
+                ),
                 currentTier = 1,
                 tier1Position = pos,
                 elo = baseElo,

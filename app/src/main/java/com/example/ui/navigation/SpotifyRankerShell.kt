@@ -67,6 +67,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.AppContainer
 import com.example.ui.audit.AuditScreen
 import com.example.ui.audit.AuditViewModel
+import com.example.ui.favorites.FavoriteEntitiesViewModel
 import com.example.ui.rankings.RankingsScreen
 import com.example.ui.rankings.RankingsViewModel
 import com.example.ui.rankings.SuggestionsScreen
@@ -112,6 +113,9 @@ fun SpotifyRankerShell(
     )
     val rankingsViewModel: RankingsViewModel = viewModel(
         factory = RankingsViewModel.Factory(container),
+    )
+    val favoriteEntitiesViewModel: FavoriteEntitiesViewModel = viewModel(
+        factory = FavoriteEntitiesViewModel.Factory(container),
     )
     val settingsViewModel: SettingsViewModel = viewModel(
         factory = SettingsViewModel.Factory(container),
@@ -326,6 +330,7 @@ fun SpotifyRankerShell(
                             composable(AppTab.SESSIONS.route) {
                                 SessionsScreen(
                                     viewModel = sessionsViewModel,
+                                    favoriteEntitiesViewModel = favoriteEntitiesViewModel,
                                     onNavigateToRankings = { navigateToTab(AppTab.RANKINGS) },
                                     onNavigateToSettings = { navigateToTab(AppTab.SETTINGS) },
                                     onReconnectSpotify = reconnectAction,
@@ -334,12 +339,14 @@ fun SpotifyRankerShell(
                             composable(AppTab.RANKINGS.route) {
                                 RankingsScreen(
                                     viewModel = rankingsViewModel,
+                                    favoriteEntitiesViewModel = favoriteEntitiesViewModel,
                                     onNavigateToAudit = { navigateToTab(AppTab.AUDIT) },
                                     onOpenTierMoveSuggestions = {
                                         rankingsViewModel.selectSuggestionsSection(SuggestionsSection.TIER_MOVES)
                                         navigateToTab(AppTab.SUGGESTIONS)
                                     },
                                     onNavigateToSettings = { navigateToTab(AppTab.SETTINGS) },
+                                    onReconnectSpotify = reconnectAction,
                                 )
                             }
                             composable(AppTab.SUGGESTIONS.route) {
@@ -347,14 +354,22 @@ fun SpotifyRankerShell(
                                     viewModel = rankingsViewModel,
                                     onNavigateToRankings = { navigateToTab(AppTab.RANKINGS) },
                                     onNavigateToSettings = { navigateToTab(AppTab.SETTINGS) },
+                                    onReconnectSpotify = reconnectAction,
                                 )
                             }
                             composable(AppTab.SETTINGS.route) {
                                 SettingsScreen(
                                     viewModel = settingsViewModel,
-                                    onSeedDatabaseRequested = { wipeHistory ->
+                                    onSeedDatabaseRequested = { wipeHistory, alsoSeedFavorites ->
                                         navigateToTab(AppTab.RANKINGS)
-                                        rankingsViewModel.seedEloDatabase(wipeHistory = wipeHistory)
+                                        rankingsViewModel.seedEloDatabase(
+                                            wipeHistory = wipeHistory,
+                                            alsoSeedFavorites = alsoSeedFavorites,
+                                        )
+                                    },
+                                    onSeedFavoritesOnlyRequested = {
+                                        favoriteEntitiesViewModel.seedFavoritesOnly(wipeEntityLogs = false)
+                                        navigateToTab(AppTab.RANKINGS)
                                     },
                                 )
                             }

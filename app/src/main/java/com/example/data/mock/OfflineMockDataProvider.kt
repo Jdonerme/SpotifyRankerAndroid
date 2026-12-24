@@ -37,6 +37,10 @@ class OfflineMockDataProvider {
     private var modListenMore: MutableList<NormalizedTrack> = mutableListOf()
     private var modDemote: List<NormalizedTrack> = emptyList()
     private var effectiveRotation: MutableList<NormalizedTrack> = mutableListOf()
+    private var favoriteAlbums: MutableList<NormalizedTrack> = mutableListOf()
+    private var favoriteArtists: MutableList<NormalizedTrack> = mutableListOf()
+    private var mockFavAlbumsSnapSeq: Int = 1
+    private var mockFavArtistsSnapSeq: Int = 1
 
     init {
         resetSync()
@@ -215,6 +219,70 @@ class OfflineMockDataProvider {
         }
         mockEffectiveRotationSnapshotSeq += 1
         "mock_eff_rot_snap_$mockEffectiveRotationSnapshotSeq"
+    }
+
+    suspend fun getAllMockTracks(): List<NormalizedTrack> = mutex.withLock {
+        (tier1 + tier2 + tier3 + tier4 + favoriteAlbums + favoriteArtists).distinctBy { it.id }
+    }
+
+    suspend fun getFavoritePlaylistTracks(isAlbum: Boolean): List<NormalizedTrack> = mutex.withLock {
+        if (isAlbum) favoriteAlbums.toList() else favoriteArtists.toList()
+    }
+
+    suspend fun getMockFavoriteSnapshotId(isAlbum: Boolean): String = mutex.withLock {
+        if (isAlbum) "mock_fav_albums_snap_$mockFavAlbumsSnapSeq" else "mock_fav_artists_snap_$mockFavArtistsSnapSeq"
+    }
+
+    suspend fun addTrackToFavoritePlaylist(isAlbum: Boolean, track: NormalizedTrack): String = mutex.withLock {
+        val list = if (isAlbum) favoriteAlbums else favoriteArtists
+        if (list.none { it.id == track.id || it.uri == track.uri }) {
+            list.add(track)
+        }
+        if (isAlbum) {
+            mockFavAlbumsSnapSeq += 1
+            "mock_fav_albums_snap_$mockFavAlbumsSnapSeq"
+        } else {
+            mockFavArtistsSnapSeq += 1
+            "mock_fav_artists_snap_$mockFavArtistsSnapSeq"
+        }
+    }
+
+    suspend fun removeTrackFromFavoritePlaylist(isAlbum: Boolean, trackUri: String): String = mutex.withLock {
+        val list = if (isAlbum) favoriteAlbums else favoriteArtists
+        list.removeAll { it.uri == trackUri || it.id == trackUri }
+        if (isAlbum) {
+            mockFavAlbumsSnapSeq += 1
+            "mock_fav_albums_snap_$mockFavAlbumsSnapSeq"
+        } else {
+            mockFavArtistsSnapSeq += 1
+            "mock_fav_artists_snap_$mockFavArtistsSnapSeq"
+        }
+    }
+
+    suspend fun reorderFavoritePlaylistItem(
+        isAlbum: Boolean,
+        rangeStart: Int,
+        insertBefore: Int,
+        rangeLength: Int = 1,
+    ): String = mutex.withLock {
+        val list = if (isAlbum) favoriteAlbums else favoriteArtists
+        if (rangeStart in list.indices && rangeLength > 0 && rangeStart + rangeLength <= list.size) {
+            val slice = list.subList(rangeStart, rangeStart + rangeLength).toList()
+            val adjustedInsert = if (insertBefore > rangeStart) {
+                (insertBefore - rangeLength).coerceIn(0, list.size - rangeLength)
+            } else {
+                insertBefore.coerceIn(0, list.size - rangeLength)
+            }
+            repeat(rangeLength) { list.removeAt(rangeStart) }
+            list.addAll(adjustedInsert, slice)
+        }
+        if (isAlbum) {
+            mockFavAlbumsSnapSeq += 1
+            "mock_fav_albums_snap_$mockFavAlbumsSnapSeq"
+        } else {
+            mockFavArtistsSnapSeq += 1
+            "mock_fav_artists_snap_$mockFavArtistsSnapSeq"
+        }
     }
 
     /**
@@ -427,6 +495,24 @@ class OfflineMockDataProvider {
             addAll(generatedTier1.take(20))
             addAll(generatedTier2.take(15))
         }
+
+        // Mock Favorite Albums & Favorite Artists playlists (realistic subset with distinct rep tracks)
+        favoriteAlbums = mutableListOf(
+            t1Midnight,
+            t1Velvet,
+            t1Obsidian,
+            t1PaperPlanes,
+            t1Emerald,
+            t1Golden,
+        )
+        favoriteArtists = mutableListOf(
+            t2Quartz,   // Solaris Drive (different track from t1Midnight to exercise cross-playlist variety)
+            t1Drift,    // Sable & Pine
+            t2Glass,    // Maren Vale
+            t2Neon,     // Tidal Circuit
+            t1Cobalt,   // Nora Solis
+            t1Starlight, // Vespera
+        )
     }
 
     private fun generateSyntheticTracks(

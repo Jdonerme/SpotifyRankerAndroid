@@ -58,18 +58,28 @@ fun interface RateLimitWaitListener {
 class SpotifyApiClient(
     private val okHttpClient: OkHttpClient,
     private val moshi: Moshi,
+    private val onWritePermissionDenied: (() -> Unit)? = null,
 ) {
     private val paginatedAdapter = moshi.adapter(SpotifyPaginatedResponseDto::class.java)
     private val errorBodyAdapter = moshi.adapter(SpotifyErrorBodyDto::class.java)
     private val playlistMetaAdapter = moshi.adapter(SpotifyPlaylistMetaDto::class.java)
     private val userProfileAdapter = moshi.adapter(SpotifyUserProfileDto::class.java)
     private val urisBodyAdapter = moshi.adapter(SpotifyUrisBodyDto::class.java)
-    private val idsBodyAdapter = moshi.adapter(SpotifyIdsBodyDto::class.java)
     private val deleteItemsAdapter = moshi.adapter(SpotifyDeleteItemsBodyDto::class.java)
-    private val deleteTracksAdapter = moshi.adapter(SpotifyDeleteTracksBodyDto::class.java)
     private val recentlyPlayedAdapter = moshi.adapter(SpotifyRecentlyPlayedResponseDto::class.java)
     private val reorderItemsAdapter = moshi.adapter(SpotifyReorderItemsBodyDto::class.java)
     private val snapshotResponseAdapter = moshi.adapter(SpotifySnapshotResponseDto::class.java)
+
+    internal fun buildDeletePlaylistItemsUrl(playlistId: String): String =
+        "$SPOTIFY_API_BASE/playlists/${encodePathSegment(playlistId)}/items"
+
+    internal fun buildDeletePlaylistItemsJson(uris: List<String>): String =
+        deleteItemsAdapter.toJson(SpotifyDeleteItemsBodyDto(uris.map { SpotifyUriItemDto(it) }))
+
+    internal fun buildLikedSongsLibraryUrl(uris: List<String>): String {
+        val encodedUris = uris.joinToString(",") { URLEncoder.encode(it, Charsets.UTF_8.name()) }
+        return "$SPOTIFY_API_BASE/me/library?uris=$encodedUris"
+    }
 
     suspend fun fetchCurrentUserDisplayName(accessToken: String): String? {
         return runCatching {
@@ -345,31 +355,16 @@ class SpotifyApiClient(
             )
         }
 
-        val encodedUri = URLEncoder.encode(track.uri, Charsets.UTF_8.name())
-        try {
-            writeRequest(
-                url = "$SPOTIFY_API_BASE/me/library?uris=$encodedUri",
-                method = "PUT",
-                accessToken = accessToken,
-                jsonBody = "",
-            )
-        } catch (err: SpotifyApiException) {
-            if (err.status == 400 || err.status == 404 || err.status == 405) {
-                val idsJson = idsBodyAdapter.toJson(SpotifyIdsBodyDto(listOf(track.id)))
-                writeRequest(
-                    url = "$SPOTIFY_API_BASE/me/tracks",
-                    method = "PUT",
-                    accessToken = accessToken,
-                    jsonBody = idsJson,
-                )
-            } else {
-                throw err
-            }
-        }
+        writeRequest(
+            url = buildLikedSongsLibraryUrl(listOf(track.uri)),
+            method = "PUT",
+            accessToken = accessToken,
+            jsonBody = "",
+        )
     }
 
     /**
-     * Saves up to 40 non-local tracks to the user's Liked Songs in a single Spotify API call.
+     * Saves up to 40 non-local tracks to the user's Liked Songs using the 2026 `/me/library` endpoint.
      */
     suspend fun addTracksToLikedSongsBatch(
         accessToken: String,
@@ -381,60 +376,72 @@ class SpotifyApiClient(
             "Spotify allows at most $MAX_BATCH_LIKED_URIS tracks per Liked Songs batch save."
         }
 
-        val encodedUris = validTracks.joinToString(",") { URLEncoder.encode(it.uri, Charsets.UTF_8.name()) }
-        try {
-            writeRequest(
-                url = "$SPOTIFY_API_BASE/me/library?uris=$encodedUris",
-                method = "PUT",
-                accessToken = accessToken,
-                jsonBody = "",
-            )
-        } catch (err: SpotifyApiException) {
-            if (err.status == 400 || err.status == 404 || err.status == 405) {
-                val idsJson = idsBodyAdapter.toJson(SpotifyIdsBodyDto(validTracks.map { it.id }))
-                writeRequest(
-                    url = "$SPOTIFY_API_BASE/me/tracks",
-                    method = "PUT",
-                    accessToken = accessToken,
-                    jsonBody = idsJson,
-                )
-            } else {
-                throw err
-            }
-        }
+        writeRequest(
+            url = buildLikedSongsLibraryUrl(validTracks.map { it.uri }),
+            method = "PUT",
+            accessToken = accessToken,
+            jsonBody = "",
+        )
     }
 
+    /**
+     * Removes a track from the user's Liked Songs using the 2026 `DELETE /v1/me/library` endpoint.
+     */
+    suspend fun removeTrackFromLikedSongs(
+        accessToken: String,
+        track: NormalizedTrack,
+    ) {
+        if (track.isLocal || track.uri.startsWith("spotify:local:")) {
+            throw SpotifyApiException(
+                "Local files cannot be removed from Liked Songs via the Spotify Web API.",
+            )
+        }
+
+        writeRequest(
+            url = buildLikedSongsLibraryUrl(listOf(track.uri)),
+            method = "DELETE",
+            accessToken = accessToken,
+            jsonBody = null,
+        )
+    }
+
+    /**
+     * Removes up to 40 non-local tracks from the user's Liked Songs using `DELETE /v1/me/library`.
+     */
+    suspend fun removeTracksFromLikedSongsBatch(
+        accessToken: String,
+        tracks: List<NormalizedTrack>,
+    ) {
+        val validTracks = tracks.filter { !it.isLocal && it.uri.isNotBlank() && !it.uri.startsWith("spotify:local:") }
+        if (validTracks.isEmpty()) return
+        require(validTracks.size <= MAX_BATCH_LIKED_URIS) {
+            "Spotify allows at most $MAX_BATCH_LIKED_URIS tracks per Liked Songs batch remove."
+        }
+
+        writeRequest(
+            url = buildLikedSongsLibraryUrl(validTracks.map { it.uri }),
+            method = "DELETE",
+            accessToken = accessToken,
+            jsonBody = null,
+        )
+    }
+
+    /**
+     * Removes a single item from a playlist using the 2026 endpoint:
+     * `DELETE /v1/playlists/{playlist_id}/items` with `{"items": [{"uri": "..."}]}`.
+     */
     suspend fun removeTrackFromPlaylist(
         accessToken: String,
         playlistId: String,
         track: NormalizedTrack,
     ) {
-        val encodedId = encodePathSegment(playlistId)
-        val itemsJson = deleteItemsAdapter.toJson(
-            SpotifyDeleteItemsBodyDto(listOf(SpotifyUriItemDto(track.uri))),
+        val itemsJson = buildDeletePlaylistItemsJson(listOf(track.uri))
+        writeRequest(
+            url = buildDeletePlaylistItemsUrl(playlistId),
+            method = "DELETE",
+            accessToken = accessToken,
+            jsonBody = itemsJson,
         )
-        try {
-            writeRequest(
-                url = "$SPOTIFY_API_BASE/playlists/$encodedId/items",
-                method = "DELETE",
-                accessToken = accessToken,
-                jsonBody = itemsJson,
-            )
-        } catch (err: SpotifyApiException) {
-            if (err.status == 400 || err.status == 404 || err.status == 405) {
-                val tracksJson = deleteTracksAdapter.toJson(
-                    SpotifyDeleteTracksBodyDto(listOf(SpotifyUriItemDto(track.uri))),
-                )
-                writeRequest(
-                    url = "$SPOTIFY_API_BASE/playlists/$encodedId/tracks",
-                    method = "DELETE",
-                    accessToken = accessToken,
-                    jsonBody = tracksJson,
-                )
-            } else {
-                throw err
-            }
-        }
     }
 
     /**
@@ -479,8 +486,8 @@ class SpotifyApiClient(
     }
 
     /**
-     * Removes up to 100 track URIs from a playlist in a single Spotify API call and returns
-     * the resulting `snapshot_id`.
+     * Removes up to 100 track URIs from a playlist in a single Spotify 2026 API call:
+     * `DELETE /v1/playlists/{playlist_id}/items` with `{"items": [{"uri": "..."}]}`.
      */
     suspend fun removeTracksFromPlaylistBatch(
         accessToken: String,
@@ -493,29 +500,13 @@ class SpotifyApiClient(
             "Spotify allows at most $MAX_BATCH_TRACK_URIS URIs per batch remove."
         }
 
-        val encodedId = encodePathSegment(playlistId)
-        val uriItems = validUris.map { SpotifyUriItemDto(it) }
-        val itemsJson = deleteItemsAdapter.toJson(SpotifyDeleteItemsBodyDto(uriItems))
-        val responseBody = try {
-            writeRequestForBody(
-                url = "$SPOTIFY_API_BASE/playlists/$encodedId/items",
-                method = "DELETE",
-                accessToken = accessToken,
-                jsonBody = itemsJson,
-            )
-        } catch (err: SpotifyApiException) {
-            if (err.status == 400 || err.status == 404 || err.status == 405) {
-                val tracksJson = deleteTracksAdapter.toJson(SpotifyDeleteTracksBodyDto(uriItems))
-                writeRequestForBody(
-                    url = "$SPOTIFY_API_BASE/playlists/$encodedId/tracks",
-                    method = "DELETE",
-                    accessToken = accessToken,
-                    jsonBody = tracksJson,
-                )
-            } else {
-                throw err
-            }
-        }
+        val itemsJson = buildDeletePlaylistItemsJson(validUris)
+        val responseBody = writeRequestForBody(
+            url = buildDeletePlaylistItemsUrl(playlistId),
+            method = "DELETE",
+            accessToken = accessToken,
+            jsonBody = itemsJson,
+        )
         return runCatching { snapshotResponseAdapter.fromJson(responseBody)?.snapshotId }
             .getOrNull()
             ?.takeIf { it.isNotBlank() }
@@ -709,14 +700,19 @@ class SpotifyApiClient(
                 "Spotify authorization expired (401). Please reconnect your account in Settings.",
                 status = 401,
             )
-            403 -> throw SpotifyApiException(
+            403 -> {
                 if (isWrite) {
-                    "Missing edit permission (403). Tap \"Reconnect Spotify\" to grant playlist & library modify permissions."
-                } else {
-                    "Spotify denied access (403). Ensure your account is added in the Spotify Dashboard and scopes are granted."
-                },
-                status = 403,
-            )
+                    onWritePermissionDenied?.invoke()
+                }
+                throw SpotifyApiException(
+                    if (isWrite) {
+                        "Missing edit permission (403). Reconnect Spotify to update permissions for playlist & library edits."
+                    } else {
+                        "Spotify denied access (403). Ensure your account is added in the Spotify Dashboard and scopes are granted."
+                    },
+                    status = 403,
+                )
+            }
             else -> {
                 val apiMsg = runCatching { errorBodyAdapter.fromJson(result.body) }.getOrNull()
                     ?.let { it.error?.message ?: it.message }
@@ -791,11 +787,18 @@ class SpotifyApiClient(
             val canonicalId = raw.id?.takeIf { it.isNotBlank() } ?: raw.uri?.takeIf { it.isNotBlank() }
                 ?: return null
 
-            val artistNames = raw.artists
+            val parsedArtistList = raw.artists
                 ?.mapNotNull { it.name?.trim()?.takeIf { n -> n.isNotEmpty() } }
-                ?.joinToString(", ")
-                ?.takeIf { it.isNotEmpty() }
+                .orEmpty()
+            val artistNames = parsedArtistList
+                .joinToString(", ")
+                .takeIf { it.isNotEmpty() }
                 ?: "Unknown Artist"
+            val albumArtist = raw.album?.artists
+                ?.firstOrNull { !it.name.isNullOrBlank() }
+                ?.name
+                ?.trim()
+                ?: parsedArtistList.firstOrNull().orEmpty()
 
             val uri = raw.uri?.takeIf { it.isNotBlank() } ?: "spotify:track:$canonicalId"
             val isLocal = entryIsLocal == true || raw.isLocal == true || uri.startsWith("spotify:local:")
@@ -812,7 +815,10 @@ class SpotifyApiClient(
                 isLocal = isLocal,
                 name = raw.name?.trim()?.takeIf { it.isNotEmpty() } ?: "Untitled Track",
                 artists = artistNames,
+                artistNames = parsedArtistList,
                 albumName = raw.album?.name?.trim().orEmpty(),
+                albumArtist = albumArtist,
+                albumType = raw.album?.albumType?.trim().orEmpty(),
                 albumImageUrl = albumImgUrl,
                 spotifyUrl = raw.externalUrls?.spotify?.takeIf { it.isNotBlank() },
                 uri = uri,
