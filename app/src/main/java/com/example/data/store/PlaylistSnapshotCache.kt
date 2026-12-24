@@ -67,6 +67,20 @@ class PlaylistSnapshotCache(
         )
     }
 
+    suspend fun getLatestCached(
+        playlistId: String,
+    ): SnapshotCacheHit? = withContext(Dispatchers.IO) {
+        val cleanId = playlistId.trim().takeIf { it.isNotEmpty() } ?: return@withContext null
+        val cached = runCatching { rankerDao.getSnapshot(cleanId) }.getOrNull() ?: return@withContext null
+        val parsed = readPayload(cached.cachedJson) ?: return@withContext null
+        SnapshotCacheHit(
+            playlistName = cached.playlistName,
+            tracks = parsed,
+            snapshotId = cached.snapshotId,
+            cachedAt = cached.cachedAt,
+        )
+    }
+
     suspend fun save(
         playlistId: String,
         snapshotId: String?,

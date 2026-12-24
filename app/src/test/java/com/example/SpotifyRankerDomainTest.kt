@@ -1693,6 +1693,85 @@ class SpotifyRankerDomainTest {
         )
     }
 
+    @Test
+    fun `librarySyncEnginePreservesEloHandlesRelinksAppliesModifiersAndGuardsPartialFetch`() {
+        val now = 1_700_000_000_000L
+
+        val existingKept = sampleTrackElo("tr_keep", "Keep Song", tier = 1, elo = 1880.0, rd = 85.0, matches = 12).copy(playCount = 9)
+        val existingMoved = sampleTrackElo("tr_move", "Moved Song", tier = 3, elo = 1365.0, rd = 110.0, matches = 7).copy(playCount = 5)
+        val existingRelinked = sampleTrackElo("tr_old_id", "Relinked Song", tier = 2, elo = 1490.0, rd = 95.0, matches = 9).copy(playCount = 4)
+        val existingRemovedHigh = sampleTrackElo("tr_rem_hi", "Removed High", tier = 1, elo = 1790.0, rd = 75.0, matches = 18)
+        val existingRemovedLow = sampleTrackElo("tr_rem_lo", "Removed Low", tier = 4, elo = 980.0, rd = 190.0, matches = 1)
+
+        val existing = listOf(existingKept, existingMoved, existingRelinked, existingRemovedLow, existingRemovedHigh)
+
+        fun norm(id: String, name: String, linkedFrom: String? = null) = com.example.data.api.NormalizedTrack(
+            id = id,
+            uri = "spotify:track:$id",
+            name = name,
+            artists = "Test Artist",
+            linkedFromId = linkedFrom,
+        )
+
+        val tier1 = listOf(norm("tr_keep", "Keep Song"), norm("tr_new_t1", "Brand New T1"))
+        val tier2 = listOf(
+            norm("tr_move", "Moved Song"),
+            norm("tr_new_relink_id", "Relinked Song", linkedFrom = "tr_old_id"),
+            norm("tr_new_t2", "Brand New T2"),
+        )
+        val modifierRule = com.example.data.store.EloModifierRule(
+            id = "mod_boost",
+            name = "Replay Favs",
+            playlistId = "pl_mod",
+            eloDelta = 50.0,
+            excludeTier1 = true,
+        )
+
+        val diff = com.example.domain.LibrarySyncEngine.computeDiff(
+            tierTracksByNumber = mapOf(1 to tier1, 2 to tier2),
+            existingTracks = existing,
+            modifierTracksByRule = listOf(modifierRule to listOf(norm("tr_new_t1", "Brand New T1"), norm("tr_new_t2", "Brand New T2"))),
+            nowMs = now,
+        )
+
+        // 1. Relinked song must NOT appear as removed or added; its Elo/RD/matches/playCount stay intact
+        assertEquals(2, diff.addedTracks.size)
+        assertEquals(setOf("tr_new_t1", "tr_new_t2"), diff.addedTracks.map { it.baseEntity.trackId }.toSet())
+        assertEquals(2, diff.removedTracks.size)
+        assertEquals(listOf("tr_rem_hi", "tr_rem_lo"), diff.removedTracks.map { it.trackId }) // sorted by Elo DESC
+        assertTrue(diff.metadataUpdatedTracks.any { it.trackId == "tr_old_id" && it.elo == 1490.0 && it.matchCount == 9 && it.playCount == 4 })
+
+        // 2. External tier move updates tier 3 -> 2 while strictly preserving Elo, RD, matchCount, playCount
+        assertEquals(1, diff.tierChangedTracks.size)
+        val moved = diff.tierChangedTracks.single()
+        assertEquals(3, moved.oldTier)
+        assertEquals(2, moved.newTier)
+        assertEquals(1365.0, moved.updated.elo, 0.001)
+        assertEquals(110.0, moved.updated.ratingDeviation, 0.001)
+        assertEquals(7, moved.updated.matchCount)
+        assertEquals(5, moved.updated.playCount)
+
+        // 3. New songs get tier baseline + modifier delta (respecting excludeTier1)
+        val addedT1 = diff.addedTracks.first { it.baseEntity.trackId == "tr_new_t1" }
+        assertEquals(0.0, addedT1.modifierDelta, 0.001)
+        assertEquals(1600.0, addedT1.resolveEntity(applyModifiers = true).elo, 0.001) // bottom of 2-track Tier 1
+
+        val addedT2 = diff.addedTracks.first { it.baseEntity.trackId == "tr_new_t2" }
+        assertEquals(50.0, addedT2.modifierDelta, 0.001)
+        assertEquals(1400.0, addedT2.resolveEntity(applyModifiers = false).elo, 0.001)
+        assertEquals(1450.0, addedT2.resolveEntity(applyModifiers = true).elo, 0.001)
+
+        // 4. Partial-fetch guard blocks ALL removals when any tier playlist failed to fetch
+        val partialDiff = com.example.domain.LibrarySyncEngine.computeDiff(
+            tierTracksByNumber = mapOf(1 to tier1),
+            existingTracks = existing,
+            removalsBlockedReason = "Tier 2 failed to fetch",
+            nowMs = now,
+        )
+        assertTrue("Removals must be empty when removalsBlockedReason is set", partialDiff.removedTracks.isEmpty())
+        assertEquals("Tier 2 failed to fetch", partialDiff.removalsBlockedReason)
+    }
+
 
     private fun sampleTrackElo(
         id: String,

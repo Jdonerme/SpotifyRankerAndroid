@@ -106,6 +106,14 @@ class AppContainer(context: Context) {
         rankerDao = rankerDao,
     )
 
+    val librarySyncEngine: com.example.domain.LibrarySyncEngine = com.example.domain.LibrarySyncEngine(
+        apiClient = apiClient,
+        cacheStore = cacheStore,
+        snapshotCache = snapshotCache,
+        mockDataProvider = mockDataProvider,
+        rankerDao = rankerDao,
+    )
+
     val favoriteEntitySeedingEngine: FavoriteEntitySeedingEngine = FavoriteEntitySeedingEngine(
         apiClient = apiClient,
         cacheStore = cacheStore,

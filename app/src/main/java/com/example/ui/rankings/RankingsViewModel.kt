@@ -33,6 +33,7 @@ import com.example.domain.TierSyncBatchResult
 import com.example.domain.TierSyncDirection
 import com.example.domain.TierSyncEngine
 import com.example.domain.TierSyncSuggestion
+import com.example.ui.components.LibrarySyncUiState
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
@@ -237,6 +238,8 @@ class RankingsViewModel(
     private val listenMoreState = MutableStateFlow(ListenMoreUiState())
     private val dragLeaderboardState = MutableStateFlow(DragLeaderboardUiState())
     private val binarySearchRankState = MutableStateFlow(BinarySearchRankUiState())
+    private val _librarySyncState = MutableStateFlow(LibrarySyncUiState())
+    val librarySyncState: StateFlow<LibrarySyncUiState> = _librarySyncState.asStateFlow()
 
     private data class BaseData(
         val auth: SpotifyAuthState,
@@ -1342,6 +1345,115 @@ class RankingsViewModel(
                 seedError.value = err.message ?: "Elo seeding failed."
             } finally {
                 isSeeding.value = false
+            }
+        }
+    }
+
+    // ---- Incremental Library Sync (Non-Destructive) ----
+
+    fun checkLibrarySync() {
+        val current = _librarySyncState.value
+        if (current.isChecking || current.isApplying || isSeeding.value) return
+        viewModelScope.launch {
+            _librarySyncState.value = LibrarySyncUiState(
+                isChecking = true,
+                progressLabel = "Checking Tier playlists…",
+            )
+            try {
+                val settings = container.settingsStore.current()
+                val token = if (!settings.mockDevModeEnabled && container.authManager.authState.value.isConnected) {
+                    container.authManager.getValidAccessToken(settings.clientId)
+                } else {
+                    null
+                }
+                val diff = container.librarySyncEngine.computeDiffLiveOrCached(
+                    accessToken = token,
+                    settings = settings,
+                    onProgress = { label ->
+                        _librarySyncState.value = _librarySyncState.value.copy(progressLabel = label)
+                    },
+                )
+                if (!diff.hasAnyChanges) {
+                    _librarySyncState.value = LibrarySyncUiState()
+                    val msg = if (diff.removalsBlockedReason != null) {
+                        diff.removalsBlockedReason
+                    } else {
+                        "Rankings DB is already up to date with your Tier playlists."
+                    }
+                    emitTransientNotice(msg)
+                } else {
+                    _librarySyncState.value = LibrarySyncUiState(
+                        isChecking = false,
+                        pendingDiff = diff,
+                        selectedRemovalIds = diff.removedTracks.map { it.trackId }.toSet(),
+                        applyModifiersToNew = true,
+                    )
+                }
+            } catch (err: Exception) {
+                _librarySyncState.value = LibrarySyncUiState()
+                emitTransientNotice(err.message ?: "Library Sync check failed.")
+            }
+        }
+    }
+
+    fun toggleLibrarySyncRemoval(trackId: String) {
+        val cur = _librarySyncState.value
+        val next = if (trackId in cur.selectedRemovalIds) {
+            cur.selectedRemovalIds - trackId
+        } else {
+            cur.selectedRemovalIds + trackId
+        }
+        _librarySyncState.value = cur.copy(selectedRemovalIds = next, errorMessage = null)
+    }
+
+    fun setAllLibrarySyncRemovals(selectAll: Boolean) {
+        val cur = _librarySyncState.value
+        val diff = cur.pendingDiff ?: return
+        val next = if (selectAll) diff.removedTracks.map { it.trackId }.toSet() else emptySet()
+        _librarySyncState.value = cur.copy(selectedRemovalIds = next, errorMessage = null)
+    }
+
+    fun setLibrarySyncApplyModifiers(apply: Boolean) {
+        _librarySyncState.value = _librarySyncState.value.copy(applyModifiersToNew = apply)
+    }
+
+    fun dismissLibrarySyncSheet() {
+        if (_librarySyncState.value.isApplying) return
+        _librarySyncState.value = LibrarySyncUiState()
+    }
+
+    fun confirmApplyLibrarySync() {
+        val cur = _librarySyncState.value
+        val diff = cur.pendingDiff ?: return
+        if (cur.isApplying) return
+        viewModelScope.launch {
+            _librarySyncState.value = cur.copy(isApplying = true, errorMessage = null)
+            try {
+                val settings = container.settingsStore.current()
+                val res = container.librarySyncEngine.applyDiff(
+                    diff = diff,
+                    selectedRemovalIds = cur.selectedRemovalIds,
+                    applyModifiersToNew = cur.applyModifiersToNew,
+                    freezeLocalDb = settings.freezeLocalDb,
+                )
+                _librarySyncState.value = LibrarySyncUiState()
+                val parts = buildList {
+                    if (res.addedCount > 0) add("+${res.addedCount} added")
+                    if (res.tierChangedCount > 0) add("${res.tierChangedCount} tier moved")
+                    if (res.removedCount > 0) add("${res.removedCount} removed")
+                    if (isEmpty() && res.metadataUpdatedCount > 0) add("${res.metadataUpdatedCount} refreshed")
+                }
+                val summary = if (parts.isEmpty()) {
+                    "No library changes applied."
+                } else {
+                    "Synced library: ${parts.joinToString(", ")} — Elo preserved."
+                }
+                emitTransientNotice(summary)
+            } catch (err: Exception) {
+                _librarySyncState.value = _librarySyncState.value.copy(
+                    isApplying = false,
+                    errorMessage = err.message ?: "Failed to apply Library Sync.",
+                )
             }
         }
     }

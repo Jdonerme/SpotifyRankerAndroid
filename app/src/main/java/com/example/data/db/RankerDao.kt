@@ -261,6 +261,75 @@ interface RankerDao {
         }
     }
 
+    @Query("DELETE FROM track_elo WHERE trackId IN (:trackIds)")
+    suspend fun deleteTracksByIds(trackIds: List<String>)
+
+    @Query(
+        """
+        DELETE FROM play_event
+        WHERE trackId IN (:trackIds)
+          AND isRanked = 0
+          AND sessionId IN (SELECT sessionId FROM ranking_session WHERE status = 'PENDING')
+        """
+    )
+    suspend fun deleteUnrankedPendingPlayEventsForTracks(trackIds: List<String>)
+
+    @Query("SELECT * FROM ranking_session WHERE status = 'PENDING'")
+    suspend fun getPendingSessionsOnce(): List<RankingSessionEntity>
+
+    @Query("DELETE FROM ranking_session WHERE sessionId IN (:sessionIds)")
+    suspend fun deleteSessionsByIds(sessionIds: List<String>)
+
+    @Transaction
+    suspend fun applyLibrarySync(
+        tracksToUpsert: List<TrackEloEntity>,
+        trackIdsToDelete: List<String>,
+    ) {
+        for (chunk in tracksToUpsert.chunked(500)) {
+            upsertTracks(chunk)
+        }
+        if (trackIdsToDelete.isNotEmpty()) {
+            for (chunk in trackIdsToDelete.chunked(500)) {
+                deleteTracksByIds(chunk)
+                deleteUnrankedPendingPlayEventsForTracks(chunk)
+            }
+            val pendingSessions = getPendingSessionsOnce()
+            val emptySessionIds = mutableListOf<String>()
+            val updatedSessions = mutableListOf<RankingSessionEntity>()
+            for (session in pendingSessions) {
+                val remainingEvents = getPlayEventsForSession(session.sessionId)
+                if (remainingEvents.isEmpty()) {
+                    emptySessionIds.add(session.sessionId)
+                } else {
+                    val distinctTracks = remainingEvents.map { it.trackId }.distinct().size
+                    val minStarted = remainingEvents.minOf { it.playedAt }
+                    val maxEnded = remainingEvents.maxOf { it.playedAt }
+                    if (
+                        distinctTracks != session.trackCount ||
+                        minStarted != session.startedAt ||
+                        maxEnded != session.endedAt
+                    ) {
+                        updatedSessions.add(
+                            session.copy(
+                                startedAt = minStarted,
+                                endedAt = maxEnded,
+                                trackCount = distinctTracks,
+                            ),
+                        )
+                    }
+                }
+            }
+            if (updatedSessions.isNotEmpty()) {
+                insertSessions(updatedSessions)
+            }
+            if (emptySessionIds.isNotEmpty()) {
+                for (chunk in emptySessionIds.chunked(500)) {
+                    deleteSessionsByIds(chunk)
+                }
+            }
+        }
+    }
+
     @Transaction
     suspend fun restoreFullBackup(
         tracks: List<TrackEloEntity>,

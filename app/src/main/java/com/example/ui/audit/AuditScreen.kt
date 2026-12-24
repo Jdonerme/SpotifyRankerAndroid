@@ -72,6 +72,8 @@ import com.example.domain.AuditResult
 import com.example.domain.PlaylistAuditor
 import com.example.domain.PlaylistFetchStatus
 import com.example.domain.PlaylistManifestEntry
+import com.example.ui.components.LibrarySyncReviewSheet
+import com.example.ui.components.PostAuditLibrarySyncBanner
 import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatTimestamp
@@ -87,6 +89,8 @@ fun AuditScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val postAuditDriftDiff by viewModel.postAuditDriftDiff.collectAsStateWithLifecycle()
+    val librarySyncState by viewModel.librarySyncState.collectAsStateWithLifecycle()
     val studio = LocalStudioColors.current
     val clipboardManager = LocalClipboardManager.current
     var manifestExpanded by rememberSaveable { mutableStateOf(false) }
@@ -95,6 +99,18 @@ fun AuditScreen(
     var copiedNotice by remember { mutableStateOf(false) }
 
     val effectiveBusyActionKey = state.busyActionKey ?: if (state.isCommittingStaged) "__committing__" else null
+
+    if (librarySyncState.pendingDiff != null) {
+        LibrarySyncReviewSheet(
+            state = librarySyncState,
+            isDbFrozen = state.settings.freezeLocalDb,
+            onToggleRemovalId = { viewModel.toggleLibrarySyncRemoval(it) },
+            onSelectAllRemovals = { viewModel.setAllLibrarySyncRemovals(it) },
+            onToggleApplyModifiers = { viewModel.setLibrarySyncApplyModifiers(it) },
+            onConfirmApply = { viewModel.confirmApplyLibrarySync() },
+            onDismiss = { viewModel.dismissLibrarySyncSheet() },
+        )
+    }
 
     if (showDiscardStagedDialog) {
         AlertDialog(
@@ -380,6 +396,19 @@ fun AuditScreen(
                             }
                         },
                     )
+                }
+
+                // Post-Audit Incremental Library Sync Prompt (0 extra API calls)
+                val drift = postAuditDriftDiff
+                if (drift != null && drift.hasVisibleChanges && !state.isRunning) {
+                    item(key = "post_audit_library_sync_prompt") {
+                        PostAuditLibrarySyncBanner(
+                            diff = drift,
+                            isDbFrozen = state.settings.freezeLocalDb,
+                            isBusy = librarySyncState.isChecking || librarySyncState.isApplying,
+                            onReviewClick = { viewModel.openPostAuditLibrarySync() },
+                        )
+                    }
                 }
 
                 // Filter Tabs + Search Input

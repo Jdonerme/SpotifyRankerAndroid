@@ -19,6 +19,7 @@ import com.example.domain.AuditResult
 import com.example.domain.AuditWorker
 import com.example.domain.DuplicateTrackDiscrepancy
 import com.example.domain.ExtraTrackDiscrepancy
+import com.example.domain.LibrarySyncDiff
 import com.example.domain.MissingTrackDiscrepancy
 import com.example.domain.PlaylistAuditor
 import com.example.domain.StagedAuditCommitEngine
@@ -27,11 +28,17 @@ import com.example.domain.StagedCommitProgress
 import com.example.domain.TierOption
 import com.example.domain.VersionDuplicateGroup
 import com.example.domain.VersionDuplicateOccurrence
+import com.example.ui.components.LibrarySyncUiState
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -75,6 +82,32 @@ class AuditViewModel(
     private val writeForbiddenFlag = MutableStateFlow(false)
     private val isCommittingStaged = MutableStateFlow(false)
     private val commitProgressState = MutableStateFlow(StagedCommitProgress())
+    private val librarySyncRefreshTrigger = MutableStateFlow(0L)
+    private val _librarySyncState = MutableStateFlow(LibrarySyncUiState())
+    val librarySyncState: StateFlow<LibrarySyncUiState> = _librarySyncState.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val postAuditDriftDiff: StateFlow<LibrarySyncDiff?> = combine(
+        container.auditResultStore.snapshot,
+        container.settingsStore.settingsFlow,
+        container.rankerDao.observeTrackCount(),
+        container.cacheStore.summary,
+        librarySyncRefreshTrigger,
+    ) { snapshot, settings, trackCount, _, _ ->
+        Triple(snapshot.result, settings, trackCount)
+    }.mapLatest { (auditResult, settings, trackCount) ->
+        if (auditResult == null || auditResult.isPartial || settings.isSinglePlaylistMode || trackCount == 0) {
+            null
+        } else {
+            runCatching {
+                container.librarySyncEngine.computeDiffFromLocalCacheOnly(settings)
+            }.getOrNull()?.takeIf { it.hasVisibleChanges }
+        }
+    }.flowOn(Dispatchers.IO).stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = null,
+    )
 
     private val workInfoFlow = WorkManager.getInstance(appContext)
         .getWorkInfosForUniqueWorkFlow(AuditWorker.UNIQUE_WORK_NAME)
@@ -944,6 +977,120 @@ class AuditViewModel(
                 feedbackState.value = (err.message ?: "Action failed.") to true
             } finally {
                 busyActionKey.value = null
+                librarySyncRefreshTrigger.value += 1L
+            }
+        }
+    }
+
+    // ---- Post-Audit Incremental Library Sync ----
+
+    fun openPostAuditLibrarySync() {
+        val cur = _librarySyncState.value
+        if (cur.isChecking || cur.isApplying) return
+        val cachedDiff = postAuditDriftDiff.value
+        if (cachedDiff != null && cachedDiff.hasAnyChanges) {
+            _librarySyncState.value = LibrarySyncUiState(
+                pendingDiff = cachedDiff,
+                selectedRemovalIds = cachedDiff.removedTracks.map { it.trackId }.toSet(),
+                applyModifiersToNew = true,
+            )
+            return
+        }
+        viewModelScope.launch {
+            _librarySyncState.value = LibrarySyncUiState(
+                isChecking = true,
+                progressLabel = "Preparing Library Sync…",
+            )
+            try {
+                val settings = container.settingsStore.current()
+                val token = if (!settings.mockDevModeEnabled && container.authManager.authState.value.isConnected) {
+                    container.authManager.getValidAccessToken(settings.clientId)
+                } else {
+                    null
+                }
+                val diff = container.librarySyncEngine.computeDiffLiveOrCached(
+                    accessToken = token,
+                    settings = settings,
+                    onProgress = { label ->
+                        _librarySyncState.value = _librarySyncState.value.copy(progressLabel = label)
+                    },
+                )
+                if (!diff.hasAnyChanges) {
+                    _librarySyncState.value = LibrarySyncUiState()
+                    feedbackState.value = "Rankings DB is already up to date with your Tier playlists." to false
+                } else {
+                    _librarySyncState.value = LibrarySyncUiState(
+                        pendingDiff = diff,
+                        selectedRemovalIds = diff.removedTracks.map { it.trackId }.toSet(),
+                        applyModifiersToNew = true,
+                    )
+                }
+            } catch (err: Exception) {
+                _librarySyncState.value = LibrarySyncUiState()
+                feedbackState.value = (err.message ?: "Failed to prepare Library Sync.") to true
+            }
+        }
+    }
+
+    fun toggleLibrarySyncRemoval(trackId: String) {
+        val cur = _librarySyncState.value
+        val next = if (trackId in cur.selectedRemovalIds) {
+            cur.selectedRemovalIds - trackId
+        } else {
+            cur.selectedRemovalIds + trackId
+        }
+        _librarySyncState.value = cur.copy(selectedRemovalIds = next, errorMessage = null)
+    }
+
+    fun setAllLibrarySyncRemovals(selectAll: Boolean) {
+        val cur = _librarySyncState.value
+        val diff = cur.pendingDiff ?: return
+        val next = if (selectAll) diff.removedTracks.map { it.trackId }.toSet() else emptySet()
+        _librarySyncState.value = cur.copy(selectedRemovalIds = next, errorMessage = null)
+    }
+
+    fun setLibrarySyncApplyModifiers(apply: Boolean) {
+        _librarySyncState.value = _librarySyncState.value.copy(applyModifiersToNew = apply)
+    }
+
+    fun dismissLibrarySyncSheet() {
+        if (_librarySyncState.value.isApplying) return
+        _librarySyncState.value = LibrarySyncUiState()
+    }
+
+    fun confirmApplyLibrarySync() {
+        val cur = _librarySyncState.value
+        val diff = cur.pendingDiff ?: return
+        if (cur.isApplying) return
+        viewModelScope.launch {
+            _librarySyncState.value = cur.copy(isApplying = true, errorMessage = null)
+            try {
+                val settings = container.settingsStore.current()
+                val res = container.librarySyncEngine.applyDiff(
+                    diff = diff,
+                    selectedRemovalIds = cur.selectedRemovalIds,
+                    applyModifiersToNew = cur.applyModifiersToNew,
+                    freezeLocalDb = settings.freezeLocalDb,
+                )
+                _librarySyncState.value = LibrarySyncUiState()
+                librarySyncRefreshTrigger.value += 1L
+                val parts = buildList {
+                    if (res.addedCount > 0) add("+${res.addedCount} added")
+                    if (res.tierChangedCount > 0) add("${res.tierChangedCount} tier moved")
+                    if (res.removedCount > 0) add("${res.removedCount} removed")
+                    if (isEmpty() && res.metadataUpdatedCount > 0) add("${res.metadataUpdatedCount} refreshed")
+                }
+                val summary = if (parts.isEmpty()) {
+                    "No library changes applied."
+                } else {
+                    "Synced rankings DB: ${parts.joinToString(", ")} — Elo preserved."
+                }
+                feedbackState.value = summary to false
+            } catch (err: Exception) {
+                _librarySyncState.value = _librarySyncState.value.copy(
+                    isApplying = false,
+                    errorMessage = err.message ?: "Failed to apply Library Sync.",
+                )
             }
         }
     }

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.SyncAlt
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
@@ -73,6 +74,7 @@ import com.example.domain.SeedProgress
 import com.example.domain.SeedStepStatus
 import com.example.domain.SeedSummary
 import com.example.ui.components.LeaderboardFastScrollOverlay
+import com.example.ui.components.LibrarySyncReviewSheet
 import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
 import com.example.ui.favorites.FavoriteEntitiesViewModel
@@ -98,6 +100,7 @@ fun RankingsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val favoriteState by favoriteEntitiesViewModel.uiState.collectAsStateWithLifecycle()
+    val librarySyncState by viewModel.librarySyncState.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQueryState.collectAsStateWithLifecycle()
     val favoriteSearchQuery by favoriteEntitiesViewModel.leaderboardSearchState.collectAsStateWithLifecycle()
     val studio = LocalStudioColors.current
@@ -196,6 +199,18 @@ fun RankingsScreen(
             return
         }
         RankingsSubView.LEADERBOARD -> Unit
+    }
+
+    if (librarySyncState.pendingDiff != null) {
+        LibrarySyncReviewSheet(
+            state = librarySyncState,
+            isDbFrozen = isDbFrozen,
+            onToggleRemovalId = { viewModel.toggleLibrarySyncRemoval(it) },
+            onSelectAllRemovals = { viewModel.setAllLibrarySyncRemovals(it) },
+            onToggleApplyModifiers = { viewModel.setLibrarySyncApplyModifiers(it) },
+            onConfirmApply = { viewModel.confirmApplyLibrarySync() },
+            onDismiss = { viewModel.dismissLibrarySyncSheet() },
+        )
     }
 
     if (showReseedDialog) {
@@ -486,12 +501,11 @@ fun RankingsScreen(
         ) {
             // Header
             item(key = "header") {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         Text(
                             text = "Leaderboard",
                             style = MaterialTheme.typography.headlineSmall,
@@ -512,26 +526,74 @@ fun RankingsScreen(
                         )
                     }
                     if (state.allTrackCount > 0 && canSeed) {
-                        OutlinedButton(
-                            onClick = {
-                                preserveHistoryChecked = true
-                                showReseedDialog = true
-                            },
-                            enabled = !state.isSeeding && !isDbFrozen,
-                            border = BorderStroke(1.dp, if (isDbFrozen) studio.amber.copy(alpha = 0.5f) else studio.borderStrong),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            modifier = Modifier.testTag("rankings_reseed_button"),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (isDbFrozen) "DB Frozen" else "Re-Seed",
-                                style = MaterialTheme.typography.labelMedium,
-                            )
+                            Button(
+                                onClick = { viewModel.checkLibrarySync() },
+                                enabled = !state.isSeeding && !librarySyncState.isChecking && !isDbFrozen,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = studio.emerald,
+                                    contentColor = MaterialTheme.colorScheme.background,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("rankings_sync_library_button"),
+                            ) {
+                                if (librarySyncState.isChecking) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp),
+                                        color = MaterialTheme.colorScheme.background,
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = librarySyncState.progressLabel ?: "Checking…",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Sync,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isDbFrozen) "DB Frozen" else "Sync Library",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    preserveHistoryChecked = true
+                                    showReseedDialog = true
+                                },
+                                enabled = !state.isSeeding && !librarySyncState.isChecking && !isDbFrozen,
+                                border = BorderStroke(1.dp, if (isDbFrozen) studio.amber.copy(alpha = 0.5f) else studio.borderStrong),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("rankings_reseed_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Re-Seed",
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
                         }
                     }
                 }
