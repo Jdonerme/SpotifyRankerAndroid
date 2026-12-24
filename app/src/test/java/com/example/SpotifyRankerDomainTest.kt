@@ -448,7 +448,7 @@ class SpotifyRankerDomainTest {
         val overplayed = sampleTrackElo("hot", "Overplayed Favorite", tier = 1, elo = 1600.0, rd = 100.0, matches = 5)
         val fresh = sampleTrackElo("fresh", "Fresh Challenger", tier = 1, elo = 1600.0, rd = 100.0, matches = 5)
 
-        // When the overplayed track LOSES (equal Elo, K=28 -> raw -14), 50% shield dampens loss to -7
+        // When the overplayed track LOSES (equal Elo, RD=100 -> K=18 -> raw -9), 50% shield dampens loss to -4.5
         val lossResult = com.example.domain.EloMath.evaluateMatchup(
             trackA = overplayed,
             trackB = fresh,
@@ -460,12 +460,12 @@ class SpotifyRankerDomainTest {
             overplayThreshold = 5,
             overplayLossShieldPct = 50.0,
         )
-        assertEquals(-7.0, lossResult.deltaA, 0.01)
-        assertEquals(14.0, lossResult.deltaB, 0.01)
+        assertEquals(-4.5, lossResult.deltaA, 0.01)
+        assertEquals(9.0, lossResult.deltaB, 0.01)
         assertTrue(lossResult.trackALossShielded)
         assertFalse(lossResult.trackBLossShielded)
 
-        // When the overplayed track WINS, it gets full 100% +14 Elo (no dampening on wins!)
+        // When the overplayed track WINS, it gets full 100% +9 Elo (no dampening on wins!)
         val winResult = com.example.domain.EloMath.evaluateMatchup(
             trackA = overplayed,
             trackB = fresh,
@@ -477,8 +477,8 @@ class SpotifyRankerDomainTest {
             overplayThreshold = 5,
             overplayLossShieldPct = 50.0,
         )
-        assertEquals(14.0, winResult.deltaA, 0.01)
-        assertEquals(-14.0, winResult.deltaB, 0.01)
+        assertEquals(9.0, winResult.deltaA, 0.01)
+        assertEquals(-9.0, winResult.deltaB, 0.01)
         assertFalse(winResult.trackALossShielded)
         assertFalse(winResult.trackBLossShielded)
     }
@@ -711,11 +711,16 @@ class SpotifyRankerDomainTest {
         // Single-track edge case -> 2000.0
         assertEquals(2000.0, com.example.domain.EloSeedingEngine.computeSinglePlaylistBaseElo(0, 1, false), 0.001)
 
-        // Tier 1 pre-calibrated maturity (RD=120, matchCount=15) vs Tiers 2-4 (RD=200, matchCount=0)
-        assertEquals(120.0 to 15, com.example.domain.EloSeedingEngine.initialMaturityForTier(1))
+        // Tier 1 pre-calibrated maturity (RD=120, honest matchCount=0) vs Tiers 2-4 (RD=200, matchCount=0)
+        assertEquals(120.0 to 0, com.example.domain.EloSeedingEngine.initialMaturityForTier(1))
         assertEquals(200.0 to 0, com.example.domain.EloSeedingEngine.initialMaturityForTier(2))
         assertEquals(200.0 to 0, com.example.domain.EloSeedingEngine.initialMaturityForTier(3))
         assertEquals(200.0 to 0, com.example.domain.EloSeedingEngine.initialMaturityForTier(4))
+
+        // RD-aware K-factor keeps freshly seeded Tier 1 (0 matches, RD=120) calm at K=18 while uncalibrated Tiers 2-4 stay K=28
+        assertEquals(18.0, com.example.domain.EloMath.kFactorFor(0, 120.0), 0.001)
+        assertEquals(28.0, com.example.domain.EloMath.kFactorFor(0, 200.0), 0.001)
+        assertEquals(12.0, com.example.domain.EloMath.kFactorFor(0, 70.0), 0.001)
     }
 
     @Test
@@ -1199,6 +1204,290 @@ class SpotifyRankerDomainTest {
         }
         // All 3 anchor slots should rotate across the 3 distinct local anchors instead of repeating one!
         assertEquals(3, pickedAnchorIds.toSet().size)
+    }
+
+    @Test
+    fun `binarySearchRankEngine narrows ±250 Elo bracket in 4-6 comparisons, logs comparisons, reduces RD, and computes exact midpoint Elo`() {
+        // 40 tracks spanning 2000 down to 1220 (step = 20 Elo each)
+        val allTracks = (0 until 40).map { i ->
+            sampleTrackElo(
+                id = "s_$i",
+                title = "Song $i",
+                tier = if (i < 20) 1 else 2,
+                elo = 2000.0 - i * 20.0,
+                rd = 200.0,
+                matches = 2,
+            )
+        }
+        // Target is s_20 (1600 Elo, index 20 -> rank #21). True preference is 1670 Elo (between s_16=1680 and s_17=1660)
+        val target = allTracks[20]
+        var session = com.example.domain.BinarySearchRankEngine.startSession(
+            target = target,
+            allTracks = allTracks,
+            initialWindowElo = 250.0,
+        )!!
+        assertEquals(21, session.initialGlobalRank)
+        assertFalse(session.isComplete)
+        // Initial bracket covers ±250 Elo around 1600 (1350..1850) -> indices ~8..31
+        assertTrue(session.lowPos > 0)
+        assertTrue(session.highPos < session.sortedOthers.size)
+
+        val trueRating = 1670.0
+        var guard = 0
+        while (!session.isComplete && guard < 20) {
+            val bench = session.currentChallenger!!
+            val vote = if (trueRating > bench.elo) {
+                com.example.domain.BinarySearchVote.PREFER_TARGET
+            } else {
+                com.example.domain.BinarySearchVote.PREFER_CHALLENGER
+            }
+            session = com.example.domain.BinarySearchRankEngine.applyVote(session, vote)
+            guard++
+        }
+
+        assertTrue("Expected binary search to finish", session.isComplete)
+        assertTrue("Expected ~4-6 comparisons, got ${session.steps.size}", session.steps.size in 4..7)
+
+        val result = com.example.domain.BinarySearchRankEngine.finalizePlacement(session, nowMs = 1_790_000_000_000L)
+        // Must land strictly between s_16 (1680) and s_17 (1660) -> exact midpoint 1670.0!
+        assertEquals(1670.0, result.targetAfter.elo, 0.001)
+        assertEquals(18, result.newRank) // 17 tracks above (indices 0..16), target becomes index 17 -> rank #18
+        assertEquals(session.steps.size, result.logs.size)
+        assertEquals(target.matchCount + session.steps.size, result.targetAfter.matchCount)
+        assertTrue("RD must contract after binary search", result.targetAfter.ratingDeviation < target.ratingDeviation)
+        assertTrue(result.logs.all { it.winnerTrackId == target.trackId || it.loserTrackId == target.trackId })
+    }
+
+    @Test
+    fun `binarySearchRankEngine gallops upward to #1, gallops downward to last place, handles ties, and separates flat tied neighbors`() {
+        val allTracks = (0 until 30).map { i ->
+            sampleTrackElo(
+                id = "g_$i",
+                title = "Song $i",
+                tier = 1,
+                elo = 1980.0 - i * 20.0, // 1980 down to 1400
+                rd = 180.0,
+                matches = 1,
+            )
+        }
+
+        // 1. Galloping UP: start at g_25 (1480 Elo), beat every challenger -> expands out of ±250 bracket all the way to #1!
+        var upSession = com.example.domain.BinarySearchRankEngine.startSession(
+            target = allTracks[25],
+            allTracks = allTracks,
+            initialWindowElo = 250.0,
+        )!!
+        var steps = 0
+        while (!upSession.isComplete && steps < 25) {
+            upSession = com.example.domain.BinarySearchRankEngine.applyVote(
+                upSession,
+                com.example.domain.BinarySearchVote.PREFER_TARGET,
+            )
+            steps++
+        }
+        assertTrue(upSession.isComplete)
+        val upResult = com.example.domain.BinarySearchRankEngine.finalizePlacement(upSession, nowMs = 1000L)
+        assertEquals(1, upResult.newRank)
+        assertEquals(1990.0, upResult.targetAfter.elo, 0.001) // topNeighbor (1980) + 10.0
+
+        // 2. Galloping DOWN: start at g_3 (1920 Elo), lose to every challenger -> expands downward to #30!
+        var downSession = com.example.domain.BinarySearchRankEngine.startSession(
+            target = allTracks[3],
+            allTracks = allTracks,
+            initialWindowElo = 250.0,
+        )!!
+        steps = 0
+        while (!downSession.isComplete && steps < 25) {
+            downSession = com.example.domain.BinarySearchRankEngine.applyVote(
+                downSession,
+                com.example.domain.BinarySearchVote.PREFER_CHALLENGER,
+            )
+            steps++
+        }
+        assertTrue(downSession.isComplete)
+        val downResult = com.example.domain.BinarySearchRankEngine.finalizePlacement(downSession, nowMs = 1000L)
+        assertEquals(30, downResult.newRank)
+        assertEquals(1390.0, downResult.targetAfter.elo, 0.001) // bottomNeighbor (1400) - 10.0
+
+        // 3. Tie immediately places adjacent and records isTie = true
+        val tieStart = com.example.domain.BinarySearchRankEngine.startSession(
+            target = allTracks[15],
+            allTracks = allTracks,
+            initialWindowElo = 250.0,
+        )!!
+        val tieChallenger = tieStart.currentChallenger!!
+        val tieEnd = com.example.domain.BinarySearchRankEngine.applyVote(
+            tieStart,
+            com.example.domain.BinarySearchVote.TIE,
+        )
+        assertTrue(tieEnd.isComplete)
+        val tieResult = com.example.domain.BinarySearchRankEngine.finalizePlacement(tieEnd, nowMs = 1000L)
+        assertEquals(1, tieResult.logs.size)
+        assertTrue(tieResult.logs.first().isTie)
+        assertTrue(tieResult.targetAfter.elo < tieChallenger.elo)
+
+        // 4. Flat tied tier (all tracks at 1400.0): finalization guarantees strict monotonic order around placed target
+        val flatTracks = (0 until 8).map { i ->
+            sampleTrackElo("flat_$i", "Flat $i", tier = 2, elo = 1400.0, rd = 200.0, matches = 0)
+        }
+        var flatSession = com.example.domain.BinarySearchRankEngine.startSession(
+            target = flatTracks[4],
+            allTracks = flatTracks,
+            initialWindowElo = 250.0,
+        )!!
+        var flip = true
+        while (!flatSession.isComplete) {
+            flatSession = com.example.domain.BinarySearchRankEngine.applyVote(
+                flatSession,
+                if (flip) com.example.domain.BinarySearchVote.PREFER_TARGET else com.example.domain.BinarySearchVote.PREFER_CHALLENGER,
+            )
+            flip = !flip
+        }
+        val flatResult = com.example.domain.BinarySearchRankEngine.finalizePlacement(flatSession, nowMs = 1000L)
+        val updatedById = flatResult.updatedTracks.associateBy { it.trackId }
+        val finalPos = flatResult.newRank - 1
+        val upperNeighbor = flatSession.sortedOthers.getOrNull(finalPos - 1)
+        val lowerNeighbor = flatSession.sortedOthers.getOrNull(finalPos)
+        if (upperNeighbor != null) {
+            val upperElo = updatedById[upperNeighbor.trackId]?.elo ?: upperNeighbor.elo
+            assertTrue("Upper neighbor ($upperElo) must stay > target (${flatResult.targetAfter.elo})", upperElo > flatResult.targetAfter.elo)
+        }
+        if (lowerNeighbor != null) {
+            val lowerElo = updatedById[lowerNeighbor.trackId]?.elo ?: lowerNeighbor.elo
+            assertTrue("Target (${flatResult.targetAfter.elo}) must stay > lower neighbor ($lowerElo)", flatResult.targetAfter.elo > lowerElo)
+        }
+    }
+
+    @Test
+    fun `favoriteEntitySyncEngine groups tracks by Album and Artist Elo contiguously even on tied Elos and unranked tracks`() {
+        // Interleaved playlist:
+        // 0: Album B track 1 (Tied 1600 Elo)
+        // 1: Album C track 1 (Tied 1600 Elo)
+        // 2: Album A track 1 (Top 1800 Elo)
+        // 3: Album B track 2 (Tied 1600 Elo)
+        // 4: Unranked Album Z track 1
+        // 5: Album C track 2 (Tied 1600 Elo)
+        // 6: Album A track 2 (Top 1800 Elo)
+        val tracks = listOf(
+            NormalizedTrack(id = "t0", name = "B1", artists = "Artist B", albumName = "Album B", albumArtist = "Artist B", uri = "spotify:track:t0"),
+            NormalizedTrack(id = "t1", name = "C1", artists = "Artist C", albumName = "Album C", albumArtist = "Artist C", uri = "spotify:track:t1"),
+            NormalizedTrack(id = "t2", name = "A1", artists = "Artist A", albumName = "Album A", albumArtist = "Artist A", uri = "spotify:track:t2"),
+            NormalizedTrack(id = "t3", name = "B2", artists = "Artist B", albumName = "Album B", albumArtist = "Artist B", uri = "spotify:track:t3"),
+            NormalizedTrack(id = "t4", name = "Z1", artists = "Artist Z", albumName = "Album Z", albumArtist = "Artist Z", uri = "spotify:track:t4"),
+            NormalizedTrack(id = "t5", name = "C2", artists = "Artist C", albumName = "Album C", albumArtist = "Artist C", uri = "spotify:track:t5"),
+            NormalizedTrack(id = "t6", name = "A2", artists = "Artist A", albumName = "Album A (Deluxe Edition)", albumArtist = "Artist A", uri = "spotify:track:t6"),
+        )
+        val items = tracks.mapIndexed { idx, t ->
+            com.example.domain.IndexedPlaylistItem(idx, t.id, t.uri, t.albumName, t.artists, false)
+        }
+        val entities = listOf(
+            com.example.data.db.FavoriteEntityElo(
+                entityKey = com.example.domain.FavoriteEntityNormalizer.canonicalAlbumKey("Artist A", "Album A"),
+                entityType = com.example.data.db.FavoriteEntityType.ALBUM.dbValue,
+                displayName = "Album A",
+                subtitle = "Artist A",
+                elo = 1800.0,
+                baseElo = 1800.0,
+                inPlaylist = true,
+                representativeTrackId = "t2",
+                updatedAt = 0L,
+            ),
+            com.example.data.db.FavoriteEntityElo(
+                entityKey = com.example.domain.FavoriteEntityNormalizer.canonicalAlbumKey("Artist B", "Album B"),
+                entityType = com.example.data.db.FavoriteEntityType.ALBUM.dbValue,
+                displayName = "Album B",
+                subtitle = "Artist B",
+                elo = 1600.0,
+                baseElo = 1600.0,
+                inPlaylist = true,
+                representativeTrackId = "t0",
+                updatedAt = 0L,
+            ),
+            com.example.data.db.FavoriteEntityElo(
+                entityKey = com.example.domain.FavoriteEntityNormalizer.canonicalAlbumKey("Artist C", "Album C"),
+                entityType = com.example.data.db.FavoriteEntityType.ALBUM.dbValue,
+                displayName = "Album C",
+                subtitle = "Artist C",
+                elo = 1600.0, // Tied with Album B!
+                baseElo = 1600.0,
+                inPlaylist = true,
+                representativeTrackId = "t1",
+                updatedAt = 0L,
+            ),
+        )
+
+        val grouped = com.example.domain.FavoriteEntitySyncEngine.computeGroupedTargetOrder(
+            currentTracks = tracks,
+            currentItems = items,
+            entityType = com.example.data.db.FavoriteEntityType.ALBUM,
+            entities = entities,
+        )
+
+        // Expected order: [A1, A2] (1800), [B1, B2] (1600, seen first at 0), [C1, C2] (1600, seen at 1), [Z1] (unranked)
+        assertEquals(
+            listOf("t2", "t6", "t0", "t3", "t1", "t5", "t4"),
+            grouped.targetOrder.map { it.trackId },
+        )
+
+        // Simulating the planned minimal LIS moves produces the exact grouped target order
+        val (_, moves) = com.example.domain.Tier1ReorderEngine.planMinimalMoves(items, grouped.targetOrder)
+        val simulated = com.example.domain.Tier1ReorderEngine.simulateMoves(items, moves)
+        assertEquals(grouped.targetOrder.map { it.trackId }, simulated.map { it.trackId })
+    }
+
+    @Test
+    fun `playlistAuditor resolves Missing demote target tiers and cached-snapshot fallbacks cleanly`() {
+        val dummyTrack = NormalizedTrack(id = "trk_1", name = "2ba Master", artists = "Artist", uri = "spotify:track:trk_1")
+        val config3Tier = com.example.data.store.PlaylistConfig(
+            tier1Id = "p_t1",
+            tier2Id = "p_t2",
+            tier3Id = "p_t3",
+            tier4Id = "",
+            cumulative12Id = "p_c12",
+            cumulative13Id = "p_c13",
+        )
+        val config4Tier = config3Tier.copy(tier4Id = "p_t4")
+        val manifest = listOf(
+            com.example.domain.PlaylistManifestEntry("tier2", "Tier 2", "Tier 2 (Great)", "", "p_t2", 10, 1, com.example.domain.PlaylistFetchStatus.COMPLETED_CACHED),
+            com.example.domain.PlaylistManifestEntry("tier3", "Tier 3", "Tier 3 (Good)", "", "p_t3", 10, 1, com.example.domain.PlaylistFetchStatus.COMPLETED_CACHED),
+            com.example.domain.PlaylistManifestEntry("tier4", "Tier 4", "Tier 4 (Bench)", "", "p_t4", 10, 1, com.example.domain.PlaylistFetchStatus.COMPLETED_CACHED),
+        )
+
+        // 1. Legacy cached snapshot missing from Cum 1-2 (demoteTargetTier = null, sourceTierOptions empty) -> falls back to Tier 3!
+        val legacyCum12 = com.example.domain.MissingTrackDiscrepancy(
+            id = "missing:cum12:trk_1",
+            track = dummyTrack,
+            sourceTiers = listOf("Tier 2 (Great)"),
+            targetRoleKey = com.example.domain.PlaylistRole.CUMULATIVE_12.key,
+            targetLabel = "Cumulative 1-2",
+            targetPlaylistId = "p_c12",
+            sourceTierOptions = emptyList(),
+            demoteTargetTier = null,
+        )
+        val resolvedSources12 = com.example.domain.PlaylistAuditor.resolveSourceTierOptions(legacyCum12, manifest, config3Tier, activeTierCount = 3)
+        assertEquals(listOf("tier2"), resolvedSources12.map { it.key })
+        val demote12 = com.example.domain.PlaylistAuditor.resolveDemoteTargetTier(legacyCum12, manifest, config3Tier, activeTierCount = 3, resolvedSources = resolvedSources12)
+        assertEquals("tier3", demote12?.key)
+        assertEquals("Tier 3 (Good)", demote12?.label)
+
+        // 2. Missing from Cum 1-3 in 4-tier setup -> resolves demote target to Tier 4!
+        val cum13Item = com.example.domain.MissingTrackDiscrepancy(
+            id = "missing:cum13:trk_1",
+            track = dummyTrack,
+            sourceTiers = listOf("Tier 3 (Good)"),
+            targetRoleKey = com.example.domain.PlaylistRole.CUMULATIVE_13.key,
+            targetLabel = "Cumulative 1-3",
+            targetPlaylistId = "p_c13",
+            sourceTierOptions = listOf(com.example.domain.TierOption("tier3", "Tier 3 (Good)", "p_t3")),
+            demoteTargetTier = null,
+        )
+        val demote13WithTier4 = com.example.domain.PlaylistAuditor.resolveDemoteTargetTier(cum13Item, manifest, config4Tier, activeTierCount = 4)
+        assertEquals("tier4", demote13WithTier4?.key)
+        assertEquals("Tier 4 (Bench)", demote13WithTier4?.label)
+
+        // 3. Missing from Cum 1-3 in 3-tier setup (no Tier 4) -> returns null so UI shows "Remove from Tier 3"
+        val demote13WithoutTier4 = com.example.domain.PlaylistAuditor.resolveDemoteTargetTier(cum13Item, manifest, config3Tier, activeTierCount = 3)
+        assertEquals(null, demote13WithoutTier4)
     }
 
     private fun sampleTrackElo(

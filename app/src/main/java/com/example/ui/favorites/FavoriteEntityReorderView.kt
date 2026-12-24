@@ -24,10 +24,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -36,6 +39,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -45,10 +52,17 @@ import androidx.compose.ui.unit.dp
 import com.example.data.db.FavoriteEntityType
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
+import kotlin.math.roundToInt
+
+private enum class ReorderPreviewTab {
+    MOVES,
+    FINAL_ORDER,
+}
 
 /**
  * In-place LIS minimal-move playlist sorter for Favorite Albums or Favorite Artists.
- * Preserves Spotify `added_at` timestamps by reordering items in place without deleting or re-adding tracks.
+ * Groups tracks belonging to the same album/artist together in Elo order while preserving
+ * Spotify `added_at` timestamps via `PUT /v1/playlists/{id}/items`.
  */
 @Composable
 fun FavoriteEntityReorderView(
@@ -56,6 +70,7 @@ fun FavoriteEntityReorderView(
     reorderState: EntityReorderUiState,
     onRefreshPlan: () -> Unit,
     onExecutePlan: () -> Unit,
+    onOpenSettings: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
@@ -64,6 +79,7 @@ fun FavoriteEntityReorderView(
     val isAlbum = entityType == FavoriteEntityType.ALBUM
     val playlistLabel = if (isAlbum) "Favorite Albums" else "Favorite Artists"
     val plan = reorderState.plan
+    var selectedTab by remember(entityType) { mutableStateOf(ReorderPreviewTab.MOVES) }
 
     Box(
         modifier = Modifier
@@ -109,7 +125,7 @@ fun FavoriteEntityReorderView(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "In-place LIS reorder · preserves date added & pinned tracks",
+                            text = "In-place LIS reorder · groups by ${entityType.singularLabel.lowercase()} Elo · preserves date added",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -134,30 +150,53 @@ fun FavoriteEntityReorderView(
                 }
             }
 
-            // Error banner
+            // Error / unconfigured playlist banner
             if (!reorderState.errorMessage.isNullOrBlank()) {
+                val mentionsSettings = reorderState.errorMessage.contains("Settings", ignoreCase = true)
                 Surface(
                     shape = MaterialTheme.shapes.small,
                     color = MaterialTheme.colorScheme.errorContainer,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.WarningAmber,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = reorderState.errorMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.WarningAmber,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = reorderState.errorMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
+                        if (mentionsSettings) {
+                            OutlinedButton(
+                                onClick = onOpenSettings,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("favorite_reorder_open_settings"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Settings,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Configure Playlist in Settings")
+                            }
+                        }
                     }
                 }
             }
@@ -295,7 +334,48 @@ fun FavoriteEntityReorderView(
                     )
                 }
 
-                // Move list
+                // Preview diff mode toggle: Planned LIS Moves vs Full Grouped Final Order
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = selectedTab == ReorderPreviewTab.MOVES,
+                        onClick = { selectedTab = ReorderPreviewTab.MOVES },
+                        label = {
+                            Text(
+                                text = "Planned Moves (${plan.moves.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = studio.emeraldContainer,
+                            selectedLabelColor = studio.emerald,
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("favorite_reorder_tab_moves"),
+                    )
+                    FilterChip(
+                        selected = selectedTab == ReorderPreviewTab.FINAL_ORDER,
+                        onClick = { selectedTab = ReorderPreviewTab.FINAL_ORDER },
+                        label = {
+                            Text(
+                                text = "Final Order (${plan.totalItems})",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = studio.emeraldContainer,
+                            selectedLabelColor = studio.emerald,
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("favorite_reorder_tab_order"),
+                    )
+                }
+
+                // Preview list
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -303,78 +383,159 @@ fun FavoriteEntityReorderView(
                     contentPadding = PaddingValues(vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (plan.moves.isEmpty()) {
-                        item(key = "already_sorted") {
-                            Surface(
-                                shape = MaterialTheme.shapes.medium,
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, studio.emerald.copy(alpha = 0.4f)),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(18.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    if (selectedTab == ReorderPreviewTab.MOVES) {
+                        if (plan.moves.isEmpty()) {
+                            item(key = "already_sorted") {
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, studio.emerald.copy(alpha = 0.4f)),
+                                    modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text(
-                                        text = "$playlistLabel is already in Elo order",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = studio.emerald,
-                                    )
-                                    Text(
-                                        text = "No Spotify moves required.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    Column(
+                                        modifier = Modifier.padding(18.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = "$playlistLabel is already in Elo order",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = studio.emerald,
+                                        )
+                                        Text(
+                                            text = "All tracks are grouped by ${entityType.singularLabel.lowercase()} Elo. No Spotify moves required.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            itemsIndexed(plan.moves, key = { idx, m -> "${idx}_${m.item.trackId}" }) { idx, move ->
+                                val trackKey = "${move.item.originalIndex}_${move.item.trackId}"
+                                val elo = plan.entityEloByTrackKey[trackKey]
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, studio.border),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Text(
+                                            text = "${idx + 1}.",
+                                            style = MonoTabularStyle.copy(
+                                                fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                                fontWeight = FontWeight.Bold,
+                                            ),
+                                            color = studio.emerald,
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = move.item.title,
+                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = move.item.artist,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(
+                                                text = "#${move.rangeStart + 1} → #${move.insertBefore + 1}",
+                                                style = MonoTabularStyle.copy(
+                                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                color = studio.amber,
+                                            )
+                                            if (elo != null) {
+                                                Text(
+                                                    text = "${elo.roundToInt()} Elo",
+                                                    style = MonoTabularStyle.copy(
+                                                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                                    ),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     } else {
-                        itemsIndexed(plan.moves, key = { idx, m -> "${idx}_${m.item.trackId}" }) { idx, move ->
+                        itemsIndexed(
+                            plan.targetOrder,
+                            key = { idx, item -> "order_${idx}_${item.originalIndex}_${item.trackId}" },
+                        ) { targetIdx, item ->
+                            val trackKey = "${item.originalIndex}_${item.trackId}"
+                            val elo = plan.entityEloByTrackKey[trackKey]
+                            val moved = item.originalIndex != targetIdx
                             Surface(
                                 shape = MaterialTheme.shapes.small,
                                 color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, studio.border),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (moved) studio.amber.copy(alpha = 0.45f) else studio.border,
+                                ),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     Text(
-                                        text = "${idx + 1}.",
+                                        text = "#${targetIdx + 1}",
                                         style = MonoTabularStyle.copy(
                                             fontSize = MaterialTheme.typography.labelSmall.fontSize,
                                             fontWeight = FontWeight.Bold,
                                         ),
-                                        color = studio.emerald,
+                                        color = if (moved) studio.amber else studio.emerald,
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = move.item.title,
+                                            text = plan.entityLabelByTrackKey[trackKey] ?: item.title,
                                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                                             color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
-                                            text = move.item.artist,
+                                            text = item.artist,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    Text(
-                                        text = "#${move.rangeStart + 1} → #${move.insertBefore + 1}",
-                                        style = MonoTabularStyle.copy(
-                                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                                            fontWeight = FontWeight.SemiBold,
-                                        ),
-                                        color = studio.amber,
-                                    )
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            text = elo?.let { "${it.roundToInt()} Elo" } ?: "Unranked",
+                                            style = MonoTabularStyle.copy(
+                                                fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            color = if (elo != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            text = if (moved) "was #${item.originalIndex + 1}" else "unchanged",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (moved) studio.amber else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
                         }

@@ -82,8 +82,8 @@ object FavoriteEntityMatchmaker {
         val expectedA = EloMath.expectedScore(entityA.elo, entityB.elo)
         val expectedB = 1.0 - expectedA
 
-        val kA = EloMath.kFactorFor(entityA.matchCount)
-        val kB = EloMath.kFactorFor(entityB.matchCount)
+        val kA = EloMath.kFactorFor(entityA.matchCount, entityA.ratingDeviation)
+        val kB = EloMath.kFactorFor(entityB.matchCount, entityB.ratingDeviation)
 
         val deltaA = kA * (scoreA - expectedA)
         val deltaB = kB * (scoreB - expectedB)
@@ -401,7 +401,7 @@ object FavoriteEntityMatchmaker {
         val logs = mutableListOf<EntityComparisonLogEntity>()
         val perLogShare = if (loggedPassed.isNotEmpty()) draggedDelta / loggedPassed.size.toDouble() else 0.0
         for (passed in loggedPassed) {
-            val kEff = ((EloMath.kFactorFor(dragged.matchCount) + EloMath.kFactorFor(passed.matchCount)) / 2.0) * SOFT_NUDGE_K_SCALE
+            val kEff = ((EloMath.kFactorFor(dragged.matchCount, dragged.ratingDeviation) + EloMath.kFactorFor(passed.matchCount, passed.ratingDeviation)) / 2.0) * SOFT_NUDGE_K_SCALE
             logs.add(
                 if (movedUp) {
                     EntityComparisonLogEntity(

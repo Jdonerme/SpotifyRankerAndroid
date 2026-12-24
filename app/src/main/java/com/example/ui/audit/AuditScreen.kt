@@ -69,6 +69,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.AuditResult
+import com.example.domain.PlaylistAuditor
 import com.example.domain.PlaylistFetchStatus
 import com.example.domain.PlaylistManifestEntry
 import com.example.ui.components.ScopeUpgradeBanner
@@ -511,11 +512,42 @@ fun AuditScreen(
                             SectionLabel("Missing from Cumulative / Liked Songs", filteredMissing.size, studio.amber)
                         }
                         items(filteredMissing, key = { it.id }) { item ->
+                            val resolvedSources = remember(item, result.manifest, state.settings.playlistConfig, state.settings.tierCount) {
+                                PlaylistAuditor.resolveSourceTierOptions(
+                                    item = item,
+                                    manifest = result.manifest,
+                                    config = state.settings.playlistConfig,
+                                    activeTierCount = state.settings.tierCount,
+                                )
+                            }
+                            val resolvedDemoteTarget = remember(item, result.manifest, state.settings.playlistConfig, state.settings.tierCount, resolvedSources) {
+                                PlaylistAuditor.resolveDemoteTargetTier(
+                                    item = item,
+                                    manifest = result.manifest,
+                                    config = state.settings.playlistConfig,
+                                    activeTierCount = state.settings.tierCount,
+                                    resolvedSources = resolvedSources,
+                                )
+                            }
                             MissingDiscrepancyCard(
                                 item = item,
                                 busyActionKey = effectiveBusyActionKey,
                                 onAdd = { viewModel.fixAddMissing(item) },
-                                onMoveToTier = { targetTier -> viewModel.fixMoveMissingToTier(item, targetTier) },
+                                resolvedDemoteTarget = resolvedDemoteTarget,
+                                resolvedSourceTiers = resolvedSources,
+                                onMoveToTier = { targetTier ->
+                                    viewModel.fixMoveMissingToTier(
+                                        item = item,
+                                        targetTier = targetTier,
+                                        resolvedSourceTiers = resolvedSources,
+                                    )
+                                },
+                                onRemoveFromSourceTiers = {
+                                    viewModel.fixRemoveMissingFromSourceTiers(
+                                        item = item,
+                                        resolvedSourceTiers = resolvedSources,
+                                    )
+                                },
                             )
                         }
                     }

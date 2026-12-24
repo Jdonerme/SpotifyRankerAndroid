@@ -203,7 +203,7 @@ object DragRankEloEngine {
             0.0
         }
         for (passed in loggedPassed) {
-            val kEff = ((EloMath.kFactorFor(dragged.matchCount) + EloMath.kFactorFor(passed.matchCount)) / 2.0) * SOFT_LOG_K_SCALE
+            val kEff = ((EloMath.kFactorFor(dragged.matchCount, dragged.ratingDeviation) + EloMath.kFactorFor(passed.matchCount, passed.ratingDeviation)) / 2.0) * SOFT_LOG_K_SCALE
             logs.add(
                 if (movedUp) {
                     ComparisonLogEntity(

@@ -48,6 +48,14 @@ data class FavoriteReorderPlan(
     val moves: List<LisReorderMove>,
     val targetOrder: List<IndexedPlaylistItem>,
     val usedMockData: Boolean,
+    val entityEloByTrackKey: Map<String, Double> = emptyMap(),
+    val entityLabelByTrackKey: Map<String, String> = emptyMap(),
+)
+
+data class GroupedTargetOrderResult(
+    val targetOrder: List<IndexedPlaylistItem>,
+    val entityEloByTrackKey: Map<String, Double>,
+    val entityLabelByTrackKey: Map<String, String>,
 )
 
 data class FavoriteReorderExecutionResult(
@@ -266,10 +274,6 @@ class FavoriteEntitySyncEngine(
         }
 
         val entities = rankerDao.getFavoriteEntitiesOnce(entityType.dbValue)
-        val entityByRepTrackId = entities
-            .filter { !it.representativeTrackId.isNullOrBlank() }
-            .associateBy { it.representativeTrackId!! }
-        val entityByKey = entities.associateBy { it.entityKey }
 
         val currentItems = currentTracks.mapIndexed { idx, track ->
             IndexedPlaylistItem(
@@ -290,22 +294,14 @@ class FavoriteEntitySyncEngine(
             )
         }
 
-        val targetOrder = currentItems.sortedWith(
-            compareByDescending<IndexedPlaylistItem> { item ->
-                val track = currentTracks[item.originalIndex]
-                val matched = entityByRepTrackId[track.id]
-                    ?: if (isAlbum) {
-                        FavoriteEntityNormalizer.canonicalAlbumKeyForTrack(track)?.let { entityByKey[it] }
-                    } else {
-                        FavoriteEntityNormalizer.extractCreditedArtists(track).firstOrNull()
-                            ?.let { FavoriteEntityNormalizer.canonicalArtistKey(it) }
-                            ?.let { entityByKey[it] }
-                    }
-                matched?.elo ?: Double.NEGATIVE_INFINITY
-            }.thenBy { it.originalIndex },
+        val grouped = computeGroupedTargetOrder(
+            currentTracks = currentTracks,
+            currentItems = currentItems,
+            entityType = entityType,
+            entities = entities,
         )
 
-        val (lisKept, moves) = Tier1ReorderEngine.planMinimalMoves(currentItems, targetOrder)
+        val (lisKept, moves) = Tier1ReorderEngine.planMinimalMoves(currentItems, grouped.targetOrder)
 
         return FavoriteReorderPlan(
             entityType = entityType,
@@ -314,8 +310,10 @@ class FavoriteEntitySyncEngine(
             totalItems = currentItems.size,
             lisKeptCount = lisKept,
             moves = moves,
-            targetOrder = targetOrder,
+            targetOrder = grouped.targetOrder,
             usedMockData = mockDevModeEnabled,
+            entityEloByTrackKey = grouped.entityEloByTrackKey,
+            entityLabelByTrackKey = grouped.entityLabelByTrackKey,
         )
     }
 
@@ -433,6 +431,82 @@ class FavoriteEntitySyncEngine(
     }
 
     companion object {
+        /**
+         * Builds the target playlist order for Favorite Albums or Favorite Artists:
+         * 1. Sorts groups by descending Album Elo or Artist Elo (unranked tracks trail at the bottom).
+         * 2. Strictly groups multiple tracks belonging to the SAME album or artist contiguously
+         *    together (even when two albums/artists have tied Elo or are unranked) using the
+         *    group's first-seen playlist position as the stable tiebreaker.
+         * 3. Preserves original relative track order inside each group to minimize LIS moves.
+         */
+        fun computeGroupedTargetOrder(
+            currentTracks: List<NormalizedTrack>,
+            currentItems: List<IndexedPlaylistItem>,
+            entityType: FavoriteEntityType,
+            entities: List<FavoriteEntityElo>,
+        ): GroupedTargetOrderResult {
+            val isAlbum = entityType == FavoriteEntityType.ALBUM
+            val entityByRepTrackId = entities
+                .filter { !it.representativeTrackId.isNullOrBlank() }
+                .associateBy { it.representativeTrackId!! }
+            val entityByKey = entities.associateBy { it.entityKey }
+
+            val groupKeyByOrigIndex = HashMap<Int, String>(currentItems.size)
+            val groupEloByOrigIndex = HashMap<Int, Double>(currentItems.size)
+            val groupFirstIndex = LinkedHashMap<String, Int>(currentItems.size)
+            val eloByTrackKey = HashMap<String, Double>(currentItems.size)
+            val labelByTrackKey = HashMap<String, String>(currentItems.size)
+
+            for (item in currentItems) {
+                val track = currentTracks[item.originalIndex]
+                val canonicalKey = if (isAlbum) {
+                    FavoriteEntityNormalizer.canonicalAlbumKeyForTrack(track)
+                } else {
+                    FavoriteEntityNormalizer.extractCreditedArtists(track).firstOrNull()
+                        ?.let { FavoriteEntityNormalizer.canonicalArtistKey(it) }
+                }
+                val matched = entityByRepTrackId[track.id] ?: canonicalKey?.let { entityByKey[it] }
+                val groupKey = matched?.entityKey
+                    ?: canonicalKey
+                    ?: if (isAlbum) {
+                        "unmatched_album:${track.albumName.trim().lowercase()}:${track.id}"
+                    } else {
+                        "unmatched_artist:${track.artists.trim().lowercase()}:${track.id}"
+                    }
+                val groupElo = matched?.elo ?: Double.NEGATIVE_INFINITY
+                val groupLabel = matched?.displayName ?: item.title
+
+                groupKeyByOrigIndex[item.originalIndex] = groupKey
+                groupEloByOrigIndex[item.originalIndex] = groupElo
+                if (!groupFirstIndex.containsKey(groupKey)) {
+                    groupFirstIndex[groupKey] = item.originalIndex
+                }
+                val trackKey = "${item.originalIndex}_${item.trackId}"
+                if (matched != null) {
+                    eloByTrackKey[trackKey] = matched.elo
+                }
+                labelByTrackKey[trackKey] = groupLabel
+            }
+
+            val targetOrder = currentItems.sortedWith(
+                compareByDescending<IndexedPlaylistItem> { item ->
+                    groupEloByOrigIndex[item.originalIndex] ?: Double.NEGATIVE_INFINITY
+                }
+                    .thenBy { item ->
+                        val gKey = groupKeyByOrigIndex[item.originalIndex]
+                        groupFirstIndex[gKey] ?: item.originalIndex
+                    }
+                    .thenBy { item -> groupKeyByOrigIndex[item.originalIndex].orEmpty() }
+                    .thenBy { it.originalIndex },
+            )
+
+            return GroupedTargetOrderResult(
+                targetOrder = targetOrder,
+                entityEloByTrackKey = eloByTrackKey,
+                entityLabelByTrackKey = labelByTrackKey,
+            )
+        }
+
         fun trackEntityToNormalized(track: TrackEloEntity): NormalizedTrack = NormalizedTrack(
             id = track.trackId,
             isLocal = track.uri.startsWith("spotify:local:"),

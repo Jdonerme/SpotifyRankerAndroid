@@ -246,13 +246,13 @@ fun SettingsScreen(
                     Text(
                         text = when {
                             isSinglePlaylist && state.settings.mockDevModeEnabled ->
-                                "Seeds your mock single playlist (0 API calls) using your selected seed style (Playlist Order: 2000 → 1600, pre-calibrated RD 120 / 15 matches; Neutral: 1500, RD 200 / 0 matches)."
+                                "Seeds your mock single playlist (0 API calls) using your selected seed style (Playlist Order: 2000 → 1600, pre-calibrated RD 120; Neutral: 1500, RD 200). All tracks start at 0 matches."
                             isSinglePlaylist ->
-                                "Recomputes Elo ratings from your configured playlist using your selected seed style (Playlist Order: 2000 → 1600, pre-calibrated RD 120 / 15 matches; Neutral: 1500, RD 200 / 0 matches)."
+                                "Recomputes Elo ratings from your configured playlist using your selected seed style (Playlist Order: 2000 → 1600, pre-calibrated RD 120; Neutral: 1500, RD 200). All tracks start at 0 matches."
                             state.settings.mockDevModeEnabled ->
-                                "Recomputes baseline Elo ratings from Offline Mock Dev Mode playlists (0 API calls) for your $tierCount-tier setup and ${state.settings.modifierRules.size} modifier rule(s). Tier 1 seeds 2000 → 1600 pre-calibrated (RD 120, 15 matches); Tiers 2–$tierCount start at RD 200, 0 matches."
+                                "Recomputes baseline Elo ratings from Offline Mock Dev Mode playlists (0 API calls) for your $tierCount-tier setup and ${state.settings.modifierRules.size} modifier rule(s). Tier 1 seeds 2000 → 1600 pre-calibrated (RD 120); Tiers 2–$tierCount start at RD 200. All tracks start at 0 matches."
                             else ->
-                                "Recomputes baseline Elo ratings from Tiers 1–$tierCount and ${state.settings.modifierRules.size} modifier rule(s). Tier 1 seeds 2000 → 1600 pre-calibrated (RD 120, 15 matches); Tiers 2–$tierCount start at RD 200, 0 matches."
+                                "Recomputes baseline Elo ratings from Tiers 1–$tierCount and ${state.settings.modifierRules.size} modifier rule(s). Tier 1 seeds 2000 → 1600 pre-calibrated (RD 120); Tiers 2–$tierCount start at RD 200. All tracks start at 0 matches."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -991,25 +991,25 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Configure your Favorite Albums and Favorite Artists playlists (paste raw IDs or Spotify share URLs) and minimum library song thresholds for candidates.",
+                        text = "Optional target Spotify playlists for Add/Remove suggestions and in-place LIS Elo Auto-Sort (groups tracks by Album/Artist Elo while preserving date added). Leave blank to rank library candidates locally.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(modifier = Modifier.height(12.dp))
 
                     StudioIdTextField(
-                        label = "Favorite Albums Playlist ID / URL",
+                        label = "Favorite Albums Playlist ID / URL (Optional)",
                         value = favAlbumsPlaylistInput,
                         onValueChange = { favAlbumsPlaylistInput = it },
-                        placeholder = "Paste Spotify playlist ID or link",
+                        placeholder = "Paste Spotify playlist ID or link (optional)",
                         testTag = "input_fav_albums_playlist",
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     StudioIdTextField(
-                        label = "Favorite Artists Playlist ID / URL",
+                        label = "Favorite Artists Playlist ID / URL (Optional)",
                         value = favArtistsPlaylistInput,
                         onValueChange = { favArtistsPlaylistInput = it },
-                        placeholder = "Paste Spotify playlist ID or link",
+                        placeholder = "Paste Spotify playlist ID or link (optional)",
                         testTag = "input_fav_artists_playlist",
                     )
                     Spacer(modifier = Modifier.height(10.dp))

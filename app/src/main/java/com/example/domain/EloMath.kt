@@ -30,7 +30,7 @@ data class OrderedRankingResult(
 
 /**
  * Dynamic Chess Elo + Glicko-2-inspired Rating Deviation (RD) math engine:
- * - Dynamic K-factors: K=28 (<10 matches), K=18 (10-25 matches), K=12 (>25 matches)
+ * - Dynamic K-factors: K=28 (<10 matches), K=18 (10-25 matches or RD <= 125), K=12 (>25 matches or RD <= 75)
  * - Supports decisive wins (1.0 / 0.0) and Too Close to Call ties (0.5 / 0.5)
  * - Asymmetric Overplay Loss Shield: when a track has been played heavily within the Ear Fatigue
  *   window (`recentPlays > overplayThreshold`), negative Elo deltas are dampened by
@@ -39,10 +39,27 @@ data class OrderedRankingResult(
  */
 object EloMath {
 
-    fun kFactorFor(matchCount: Int): Double = when {
-        matchCount < 10 -> 28.0
-        matchCount <= 25 -> 18.0
-        else -> 12.0
+    const val K_EARLY = 28.0
+    const val K_MATURE = 18.0
+    const val K_STABLE = 12.0
+    const val RD_MATURE_CAP = 125.0
+    const val RD_STABLE_CAP = 75.0
+
+    fun kFactorFor(
+        matchCount: Int,
+        ratingDeviation: Double = TrackEloEntity.DEFAULT_RATING_DEVIATION,
+    ): Double {
+        val byMatches = when {
+            matchCount < 10 -> K_EARLY
+            matchCount <= 25 -> K_MATURE
+            else -> K_STABLE
+        }
+        val byRd = when {
+            ratingDeviation <= RD_STABLE_CAP -> K_STABLE
+            ratingDeviation <= RD_MATURE_CAP -> K_MATURE
+            else -> K_EARLY
+        }
+        return minOf(byMatches, byRd)
     }
 
     fun expectedScore(ratingA: Double, ratingB: Double): Double {
@@ -79,8 +96,8 @@ object EloMath {
         val expectedA = expectedScore(trackA.elo, trackB.elo)
         val expectedB = 1.0 - expectedA
 
-        val kA = kFactorFor(trackA.matchCount)
-        val kB = kFactorFor(trackB.matchCount)
+        val kA = kFactorFor(trackA.matchCount, trackA.ratingDeviation)
+        val kB = kFactorFor(trackB.matchCount, trackB.ratingDeviation)
 
         val rawDeltaA = kA * (scoreA - expectedA)
         val rawDeltaB = kB * (scoreB - expectedB)
@@ -179,8 +196,8 @@ object EloMath {
                 val expWinner = expectedScore(winner.elo, loser.elo)
                 val expLoser = 1.0 - expWinner
 
-                val kW = kFactorFor(winner.matchCount) * scale
-                val kL = kFactorFor(loser.matchCount) * scale
+                val kW = kFactorFor(winner.matchCount, winner.ratingDeviation) * scale
+                val kL = kFactorFor(loser.matchCount, loser.ratingDeviation) * scale
                 val dW = kW * (1.0 - expWinner)
                 val rawDL = kL * (0.0 - expLoser)
                 val loserPlays = recentPlaysByTrack[loser.trackId] ?: 0

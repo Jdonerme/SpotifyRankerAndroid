@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -54,17 +55,22 @@ fun MissingDiscrepancyCard(
     item: MissingTrackDiscrepancy,
     busyActionKey: String?,
     onAdd: () -> Unit,
+    resolvedDemoteTarget: TierOption? = item.demoteTargetTier,
+    resolvedSourceTiers: List<TierOption> = item.sourceTierOptions,
     onMoveToTier: (TierOption) -> Unit = {},
+    onRemoveFromSourceTiers: () -> Unit = {},
 ) {
     val studio = LocalStudioColors.current
     val context = LocalContext.current
     val isAddBusy = busyActionKey == item.id
     val anyBusy = busyActionKey != null
     val isLocal = item.track.isLocal
-    val demoteTarget = item.demoteTargetTier?.takeIf { target ->
-        item.sourceTierOptions.any { it.key != target.key }
+    val effectiveSources = resolvedSourceTiers.ifEmpty { item.sourceTierOptions }
+    val demoteTarget = resolvedDemoteTarget?.takeIf { target ->
+        effectiveSources.any { it.key != target.key }
     }
     val isMoveBusy = demoteTarget != null && busyActionKey == "${item.id}:move:${demoteTarget.key}"
+    val isRemoveBusy = busyActionKey == "${item.id}:remove_source"
 
     StudioCard(contentPadding = 12.dp) {
         Row(
@@ -140,7 +146,9 @@ fun MissingDiscrepancyCard(
                         containerColor = studio.emerald,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
                     ),
-                    modifier = Modifier.testTag("fix_add_${item.id}"),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("fix_add_${item.id}"),
                 ) {
                     if (isAddBusy) {
                         CircularProgressIndicator(
@@ -171,7 +179,9 @@ fun MissingDiscrepancyCard(
                         border = BorderStroke(1.dp, studio.amber.copy(alpha = 0.55f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.amber),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier.testTag("fix_missing_move_${item.id}_${demoteTarget.key}"),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("fix_missing_move_${item.id}_${demoteTarget.key}"),
                     ) {
                         if (isMoveBusy) {
                             CircularProgressIndicator(
@@ -188,6 +198,39 @@ fun MissingDiscrepancyCard(
                             Spacer(modifier = Modifier.width(5.dp))
                             Text(
                                 text = "Move to ${demoteTarget.label}",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                } else if (effectiveSources.isNotEmpty()) {
+                    val removeLabel = effectiveSources.joinToString(", ") { it.label }
+                    OutlinedButton(
+                        onClick = onRemoveFromSourceTiers,
+                        enabled = !anyBusy,
+                        border = BorderStroke(1.dp, studio.rose.copy(alpha = 0.55f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.rose),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("fix_missing_remove_${item.id}"),
+                    ) {
+                        if (isRemoveBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(15.dp),
+                                strokeWidth = 2.dp,
+                                color = studio.rose,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Remove from $removeLabel",
                                 style = MaterialTheme.typography.labelMedium,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,

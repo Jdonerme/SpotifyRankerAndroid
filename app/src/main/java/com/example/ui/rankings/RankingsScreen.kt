@@ -138,6 +138,10 @@ fun RankingsScreen(
                     reorderState = favoriteState.reorderState,
                     onRefreshPlan = { favoriteEntitiesViewModel.refreshReorderPlan(activeEntityType) },
                     onExecutePlan = { favoriteEntitiesViewModel.executeReorderPlan() },
+                    onOpenSettings = {
+                        favoriteEntitiesViewModel.closeLeaderboardSubView()
+                        onNavigateToSettings()
+                    },
                     onBack = { favoriteEntitiesViewModel.closeLeaderboardSubView() },
                 )
                 return
@@ -174,6 +178,19 @@ fun RankingsScreen(
                     onNavigateToSettings()
                 },
                 onBack = { viewModel.closeSubView() },
+                modifier = modifier,
+            )
+            return
+        }
+        RankingsSubView.BINARY_SEARCH_RANK -> {
+            BinarySearchRankView(
+                state = state.binarySearchState,
+                showTierBadge = !isSinglePlaylistMode,
+                onVote = { viewModel.voteBinarySearch(it) },
+                onUndoStep = { viewModel.undoBinarySearchStep() },
+                onUndoCompleted = { viewModel.undoCompletedBinarySearch() },
+                onDoneLocate = { viewModel.finishBinarySearchAndLocate() },
+                onCancel = { viewModel.cancelBinarySearch() },
                 modifier = modifier,
             )
             return
@@ -291,8 +308,10 @@ fun RankingsScreen(
             row = selectedRow,
             showTierBadge = !isSinglePlaylistMode,
             showLocateAction = isFiltered,
+            canRankSong = !isDbFrozen && state.allTrackCount >= 2,
             recentBoostWindowDays = state.settings.phase3Config.recentBoostWindowDays,
             earFatigueWindowDays = state.settings.phase3Config.earFatigueWindowDays,
+            onRankSongClick = { viewModel.startBinarySearchRank(selectedRow.entity.trackId) },
             onLocateClick = { viewModel.locateTrackInFullList(selectedRow.entity.trackId) },
             onDismiss = { detailTrackRow = null },
         )
@@ -430,6 +449,7 @@ fun RankingsScreen(
                     onManualAddCandidate = { favoriteEntitiesViewModel.manualAddCandidateToPlaylist(it) },
                     onNavigateToSettings = onNavigateToSettings,
                     onReconnectSpotify = onReconnectSpotify,
+                    onClearHighlight = { favoriteEntitiesViewModel.clearHighlight(it) },
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -912,7 +932,9 @@ fun RankingsScreen(
                             dragOffsetY = if (isRowDragging) dragController.dragOffsetY else 0f,
                             isHighlighted = state.dragState.highlightedTrackId == trackId,
                             recentDragDelta = state.dragState.recentDeltaByTrackId[trackId],
+                            canRankSong = !isDbFrozen && state.allTrackCount >= 2,
                             onRowClick = { detailTrackRow = row },
+                            onRankSongClick = { viewModel.startBinarySearchRank(trackId) },
                             onLocateClick = { viewModel.locateTrackInFullList(trackId) },
                             onDragStart = { dragController.startDrag(trackId, state.displayedTracks) },
                             onDragDelta = { deltaY -> dragController.onDragDelta(deltaY, autoScrollEdgePx) },

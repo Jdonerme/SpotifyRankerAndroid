@@ -66,7 +66,7 @@ data class SeedSummary(
  * - Supports Phase 1A Offline / Mock Dev Mode (0 API calls) and Room `snapshot_id` caching
  * - Respects Freeze Local DB lock when enabled in Settings
  * - Tiers 1-4 sequentially (Tier 1 linear 2000 -> 1600, T2 = 1400, T3 = 1200, T4 = 1000)
- * - Pre-calibrates seeded Tier 1 tracks with `matchCount = 15` and `ratingDeviation = 120.0`;
+ * - Pre-calibrates seeded Tier 1 tracks with `ratingDeviation = 120.0` while keeping honest `matchCount = 0`;
  *   Tiers 2-4 initialize with `ratingDeviation = 200.0` (high uncertainty) & `matchCount = 0`
  * - Highest tier (lowest tier number) wins on cross-tier duplicates, surfacing a non-blocking warning
  * - All 5 modifier playlists stack additively while respecting the "NOT in Tier 1" guard
@@ -671,7 +671,7 @@ class EloSeedingEngine(
         const val TIER_1_TOP_ELO = 2000.0
         const val TIER_1_BOTTOM_ELO = 1600.0
         const val TIER_1_SPREAD_ELO = TIER_1_TOP_ELO - TIER_1_BOTTOM_ELO
-        const val TIER_1_SEEDED_MATCH_COUNT = 15
+        const val TIER_1_SEEDED_MATCH_COUNT = 0
         const val TIER_1_SEEDED_RD = 120.0
 
         const val TIER_2_BASE_ELO = 1400.0
@@ -688,8 +688,8 @@ class EloSeedingEngine(
 
         /**
          * Returns `(ratingDeviation, matchCount)` for a freshly seeded track in [tierNumber].
-         * Seeded Tier 1 tracks are treated as pre-calibrated (`RD = 120`, `matchCount = 15`)
-         * so their Elo doesn't swing wildly on a single early comparison.
+         * Seeded Tier 1 tracks are treated as pre-calibrated (`RD = 120`, `matchCount = 0`)
+         * so K-factor stays calm (`K = 18` via RD cap) without reporting synthetic match counts.
          */
         fun initialMaturityForTier(tierNumber: Int): Pair<Double, Int> =
             if (tierNumber == 1) {

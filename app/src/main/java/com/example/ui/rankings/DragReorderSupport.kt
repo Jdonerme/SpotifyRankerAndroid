@@ -31,12 +31,17 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -522,7 +527,9 @@ fun DraggableRankingTrackRow(
     dragOffsetY: Float,
     isHighlighted: Boolean,
     recentDragDelta: Double?,
+    canRankSong: Boolean = true,
     onRowClick: () -> Unit,
+    onRankSongClick: () -> Unit = {},
     onLocateClick: () -> Unit,
     onDragStart: () -> Unit,
     onDragDelta: (Float) -> Unit,
@@ -530,6 +537,7 @@ fun DraggableRankingTrackRow(
     onDragCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
     val studio = LocalStudioColors.current
     val haptic = LocalHapticFeedback.current
     val entity = row.entity
@@ -728,6 +736,74 @@ fun DraggableRankingTrackRow(
                         )
                     }
                 }
+
+                if (!isEditMode) {
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier.testTag("track_row_menu_${entity.trackId}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "More actions for ${entity.title}",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                            containerColor = studio.surfaceElevated,
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Rank This Song") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CompareArrows,
+                                        contentDescription = null,
+                                        tint = studio.emerald,
+                                    )
+                                },
+                                enabled = canRankSong,
+                                onClick = {
+                                    menuExpanded = false
+                                    onRankSongClick()
+                                },
+                                modifier = Modifier.testTag("row_menu_rank_song_${entity.trackId}"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Song Details") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Info,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onRowClick()
+                                },
+                            )
+                            if (showLocateAction) {
+                                DropdownMenuItem(
+                                    text = { Text("Locate in Full List") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.MyLocation,
+                                            contentDescription = null,
+                                            tint = studio.sky,
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onLocateClick()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // Optional secondary metadata row — cleanly wrapped across full card width so RD/matches/plays never clip!
@@ -787,8 +863,10 @@ fun TrackDetailBottomSheet(
     row: RankedTrackRow,
     showTierBadge: Boolean,
     showLocateAction: Boolean,
+    canRankSong: Boolean = true,
     recentBoostWindowDays: Int = 180,
     earFatigueWindowDays: Int = 60,
+    onRankSongClick: () -> Unit = {},
     onLocateClick: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -941,6 +1019,30 @@ fun TrackDetailBottomSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+
+            Button(
+                onClick = {
+                    onDismiss()
+                    onRankSongClick()
+                },
+                enabled = canRankSong,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = studio.emerald,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("detail_rank_song_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.CompareArrows,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Rank This Song (Binary Search)")
             }
 
             if (showLocateAction) {

@@ -129,6 +129,8 @@ data class FavoriteEntitiesUiState(
     val leaderboardSubView: FavoriteLeaderboardSubView = FavoriteLeaderboardSubView.LIST,
     val isEditMode: Boolean = false,
     val lastDragUndo: EntityDragUndoSnapshot? = null,
+    val highlightedEntityKey: String? = null,
+    val recentDragDeltaByKey: Map<String, Double> = emptyMap(),
     val reorderState: EntityReorderUiState = EntityReorderUiState(),
     val isSeeding: Boolean = false,
     val seedingStepText: String? = null,
@@ -195,6 +197,7 @@ class FavoriteEntitiesViewModel(
     private val dismissedSuggestions = MutableStateFlow<Set<String>>(emptySet())
     private val isEditMode = MutableStateFlow(false)
     private val lastDragUndo = MutableStateFlow<EntityDragUndoSnapshot?>(null)
+    private val highlightState = MutableStateFlow<Pair<String?, Map<String, Double>>>(null to emptyMap())
     private val reorderState = MutableStateFlow(EntityReorderUiState())
     private val isSeeding = MutableStateFlow(false)
     private val seedingStepText = MutableStateFlow<String?>(null)
@@ -226,6 +229,7 @@ class FavoriteEntitiesViewModel(
         val artistScope: EntityCompareScope,
         val arena: EntityArenaState,
         val filter: EntityLeaderboardFilter,
+        val highlight: Pair<String?, Map<String, Double>>,
     )
 
     private data class SecondaryControlBundle(
@@ -272,8 +276,9 @@ class FavoriteEntitiesViewModel(
         artistCompareScope,
         arenaState,
         leaderboardFilter,
-    ) { albScope, artScope, arena, filter ->
-        UiControlBundle(albScope, artScope, arena, filter)
+        highlightState,
+    ) { albScope, artScope, arena, filter, highlight ->
+        UiControlBundle(albScope, artScope, arena, filter, highlight)
     }
 
     private val secondaryFlow = combine(
@@ -359,6 +364,8 @@ class FavoriteEntitiesViewModel(
             leaderboardSubView = sec.subView,
             isEditMode = sec.editMode,
             lastDragUndo = sec.dragUndo,
+            highlightedEntityKey = ctrl.highlight.first,
+            recentDragDeltaByKey = ctrl.highlight.second,
             reorderState = sec.reorder,
             isSeeding = st.seeding,
             seedingStepText = st.stepText,
@@ -727,6 +734,9 @@ class FavoriteEntitiesViewModel(
                     previousEntities = result.previousEntities,
                     insertedLogIds = logIds,
                 )
+                highlightState.value = result.movedAfter.entityKey to mapOf(
+                    result.movedAfter.entityKey to result.movedDeltaElo,
+                )
                 emitNotice(
                     message = "Moved \"${result.movedAfter.displayName}\" ($signed Elo)",
                     showUndoDrag = true,
@@ -734,6 +744,13 @@ class FavoriteEntitiesViewModel(
             } catch (err: Exception) {
                 emitNotice(err.message ?: "Failed to save rank order.", isError = true)
             }
+        }
+    }
+
+    fun clearHighlight(entityKey: String) {
+        val current = highlightState.value
+        if (current.first == entityKey) {
+            highlightState.value = null to emptyMap()
         }
     }
 
@@ -751,6 +768,7 @@ class FavoriteEntitiesViewModel(
                     }
                 }
                 lastDragUndo.value = null
+                highlightState.value = snap.movedKey to emptyMap()
                 emitNotice("Undid rank move for \"${snap.movedName}\".")
             } catch (err: Exception) {
                 emitNotice(err.message ?: "Failed to undo rank change.", isError = true)

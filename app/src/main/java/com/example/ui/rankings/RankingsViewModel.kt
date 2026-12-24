@@ -8,6 +8,10 @@ import com.example.data.auth.SpotifyAuthState
 import com.example.data.db.TrackEloEntity
 import com.example.data.store.AppSettings
 import com.example.data.store.CacheSummary
+import com.example.domain.BinarySearchRankEngine
+import com.example.domain.BinarySearchRankResult
+import com.example.domain.BinarySearchSessionState
+import com.example.domain.BinarySearchVote
 import com.example.domain.DragRankEloEngine
 import com.example.domain.EffectiveRotationExecutionResult
 import com.example.domain.EffectiveRotationPlan
@@ -66,6 +70,7 @@ enum class RankingsSubView {
     LEADERBOARD,
     TIER1_AUTO_SORT,
     EFFECTIVE_ROTATION,
+    BINARY_SEARCH_RANK,
 }
 
 enum class SuggestionsSection(val label: String) {
@@ -172,6 +177,18 @@ data class DragLeaderboardUiState(
     val transientNotice: RankingsTransientNotice? = null,
 )
 
+data class BinarySearchRankUiState(
+    val session: BinarySearchSessionState? = null,
+    val historyStack: List<BinarySearchSessionState> = emptyList(),
+    val isPersisting: Boolean = false,
+    val completionResult: BinarySearchRankResult? = null,
+    val lastCompletedUndoSnapshot: DragUndoSnapshot? = null,
+    val errorMessage: String? = null,
+) {
+    val canUndoStep: Boolean
+        get() = historyStack.isNotEmpty() && !isPersisting && completionResult == null
+}
+
 data class RankingsUiState(
     val authState: SpotifyAuthState = SpotifyAuthState(),
     val settings: AppSettings = AppSettings(),
@@ -193,6 +210,7 @@ data class RankingsUiState(
     val effectiveRotation: EffectiveRotationUiState = EffectiveRotationUiState(),
     val listenMore: ListenMoreUiState = ListenMoreUiState(),
     val dragState: DragLeaderboardUiState = DragLeaderboardUiState(),
+    val binarySearchState: BinarySearchRankUiState = BinarySearchRankUiState(),
 )
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -218,6 +236,7 @@ class RankingsViewModel(
     private val effectiveRotationState = MutableStateFlow(EffectiveRotationUiState())
     private val listenMoreState = MutableStateFlow(ListenMoreUiState())
     private val dragLeaderboardState = MutableStateFlow(DragLeaderboardUiState())
+    private val binarySearchRankState = MutableStateFlow(BinarySearchRankUiState())
 
     private data class BaseData(
         val auth: SpotifyAuthState,
@@ -322,7 +341,8 @@ class RankingsViewModel(
         seedingFlow,
         subViewStatesFlow,
         dragLeaderboardState,
-    ) { base, seed, subStates, dragUi ->
+        binarySearchRankState,
+    ) { base, seed, subStates, dragUi, binaryUi ->
         val (syncCtrl, t1State, effRotState, lmState, activeSection) = subStates
         val tuning = base.settings.phase3Config
         val isSinglePlaylist = base.settings.isSinglePlaylistMode
@@ -433,6 +453,7 @@ class RankingsViewModel(
             effectiveRotation = effRotState,
             listenMore = lmState,
             dragState = dragUi,
+            binarySearchState = binaryUi,
         )
     }.flowOn(Dispatchers.Default)
         .stateIn(
@@ -639,6 +660,162 @@ class RankingsViewModel(
     }
 
     fun closeSubView() {
+        subView.value = RankingsSubView.LEADERBOARD
+    }
+
+    // ---- "Rank This Song" Windowed Binary Search Insertion ----
+
+    fun startBinarySearchRank(trackId: String) {
+        if (uiState.value.settings.freezeLocalDb) {
+            emitTransientNotice("Local Room DB is frozen in Settings — unlock it to rank songs.")
+            return
+        }
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                container.rankerDao.getAllTracksOnce()
+            }
+            val target = loaded.firstOrNull { it.trackId == trackId }
+            if (target == null || loaded.size < 2) {
+                emitTransientNotice("Need at least 2 seeded songs in the leaderboard to rank.")
+                return@launch
+            }
+            val session = BinarySearchRankEngine.startSession(target, loaded)
+            if (session == null) {
+                emitTransientNotice("Need at least 2 seeded songs in the leaderboard to rank.")
+                return@launch
+            }
+            binarySearchRankState.value = BinarySearchRankUiState(session = session)
+            subView.value = RankingsSubView.BINARY_SEARCH_RANK
+        }
+    }
+
+    fun voteBinarySearch(vote: BinarySearchVote) {
+        val current = binarySearchRankState.value
+        val activeSession = current.session ?: return
+        if (current.isPersisting || current.completionResult != null) return
+
+        val nextSession = BinarySearchRankEngine.applyVote(activeSession, vote)
+        val nextHistory = current.historyStack + activeSession
+
+        if (!nextSession.isComplete) {
+            binarySearchRankState.value = current.copy(
+                session = nextSession,
+                historyStack = nextHistory,
+                errorMessage = null,
+            )
+            return
+        }
+
+        // Converged! Compute final neighbor-midpoint placement & persist atomically to Room
+        viewModelScope.launch {
+            binarySearchRankState.value = current.copy(
+                session = nextSession,
+                historyStack = nextHistory,
+                isPersisting = true,
+                errorMessage = null,
+            )
+            try {
+                val result = BinarySearchRankEngine.finalizePlacement(nextSession)
+                val insertedLogIds = withContext(Dispatchers.IO) {
+                    container.rankerDao.applyDragReorder(
+                        updatedTracks = result.updatedTracks,
+                        logs = result.logs,
+                    )
+                }
+                val undoSnapshot = DragUndoSnapshot(
+                    movedTrackId = result.targetAfter.trackId,
+                    movedTrackTitle = result.targetAfter.title,
+                    previousTracks = result.previousTracks,
+                    insertedLogIds = insertedLogIds,
+                    movedDeltaElo = result.deltaElo,
+                )
+                dragLeaderboardState.value = dragLeaderboardState.value.copy(
+                    lastUndoSnapshot = undoSnapshot,
+                )
+                binarySearchRankState.value = binarySearchRankState.value.copy(
+                    isPersisting = false,
+                    completionResult = result,
+                    lastCompletedUndoSnapshot = undoSnapshot,
+                )
+            } catch (err: Exception) {
+                binarySearchRankState.value = current.copy(
+                    isPersisting = false,
+                    errorMessage = err.message ?: "Failed to save song placement.",
+                )
+            }
+        }
+    }
+
+    fun undoBinarySearchStep() {
+        val current = binarySearchRankState.value
+        if (!current.canUndoStep) return
+        val prev = current.historyStack.last()
+        binarySearchRankState.value = current.copy(
+            session = prev,
+            historyStack = current.historyStack.dropLast(1),
+            errorMessage = null,
+        )
+    }
+
+    fun undoCompletedBinarySearch() {
+        val current = binarySearchRankState.value
+        val snap = current.lastCompletedUndoSnapshot ?: return
+        if (current.isPersisting) return
+        viewModelScope.launch {
+            binarySearchRankState.value = current.copy(isPersisting = true)
+            try {
+                withContext(Dispatchers.IO) {
+                    container.rankerDao.undoDragReorder(
+                        previousTracks = snap.previousTracks,
+                        insertedLogIds = snap.insertedLogIds,
+                    )
+                }
+                binarySearchRankState.value = BinarySearchRankUiState()
+                subView.value = RankingsSubView.LEADERBOARD
+                dragLeaderboardState.value = dragLeaderboardState.value.copy(
+                    lastUndoSnapshot = null,
+                    highlightedTrackId = snap.movedTrackId,
+                    recentDeltaByTrackId = emptyMap(),
+                    transientNotice = RankingsTransientNotice(
+                        id = noticeIdGen.incrementAndGet(),
+                        message = "Undid placement for \"${snap.movedTrackTitle}\".",
+                        showUndoAction = false,
+                    ),
+                )
+            } catch (err: Exception) {
+                binarySearchRankState.value = current.copy(
+                    isPersisting = false,
+                    errorMessage = err.message ?: "Failed to undo placement.",
+                )
+            }
+        }
+    }
+
+    fun finishBinarySearchAndLocate() {
+        val result = binarySearchRankState.value.completionResult
+        binarySearchRankState.value = BinarySearchRankUiState()
+        subView.value = RankingsSubView.LEADERBOARD
+        if (result != null) {
+            _searchQuery.value = ""
+            selectedTier.value = TierFilter.ALL
+            sortMode.value = RankingsSortMode.PURE_ELO
+            val deltaRounded = result.deltaElo.roundToInt()
+            val signed = if (deltaRounded >= 0) "+$deltaRounded" else "$deltaRounded"
+            dragLeaderboardState.value = dragLeaderboardState.value.copy(
+                pendingScrollToTrackId = result.targetAfter.trackId,
+                highlightedTrackId = result.targetAfter.trackId,
+                recentDeltaByTrackId = mapOf(result.targetAfter.trackId to result.deltaElo),
+                transientNotice = RankingsTransientNotice(
+                    id = noticeIdGen.incrementAndGet(),
+                    message = "Ranked \"${result.targetAfter.title}\" at #${result.newRank} ($signed Elo)",
+                    showUndoAction = true,
+                ),
+            )
+        }
+    }
+
+    fun cancelBinarySearch() {
+        binarySearchRankState.value = BinarySearchRankUiState()
         subView.value = RankingsSubView.LEADERBOARD
     }
 

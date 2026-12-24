@@ -396,7 +396,7 @@ class PlaylistAuditor(
 
         val tier1Opt = TierOption(PlaylistRole.TIER_1.key, labelFor(PlaylistRole.TIER_1), config.tier1Id)
         val tier2Opt = TierOption(PlaylistRole.TIER_2.key, labelFor(PlaylistRole.TIER_2), config.tier2Id)
-        val tier3Opt = if (tier3Active) {
+        val tier3Opt = if (tier3Active && config.tier3Id.isNotBlank()) {
             TierOption(PlaylistRole.TIER_3.key, labelFor(PlaylistRole.TIER_3), config.tier3Id)
         } else {
             null
@@ -717,6 +717,82 @@ class PlaylistAuditor(
                 return role.displayRole
             }
             return "${role.displayRole} ($clean)"
+        }
+
+        /**
+         * Resolves source tier options for a Missing track discrepancy, falling back to
+         * manifest + configured PlaylistConfig when viewing an older cached AuditResult.
+         */
+        fun resolveSourceTierOptions(
+            item: MissingTrackDiscrepancy,
+            manifest: List<PlaylistManifestEntry>,
+            config: PlaylistConfig,
+            activeTierCount: Int,
+        ): List<TierOption> {
+            if (item.sourceTierOptions.isNotEmpty()) return item.sourceTierOptions
+            val clean = config.sanitized()
+            val manifestByKey = manifest.associateBy { it.roleKey }
+            val candidates = buildList {
+                if (clean.tier1Id.isNotBlank()) {
+                    add(TierOption(PlaylistRole.TIER_1.key, manifestByKey[PlaylistRole.TIER_1.key]?.displayLabel ?: PlaylistRole.TIER_1.displayRole, clean.tier1Id))
+                }
+                if (activeTierCount >= 2 && clean.tier2Id.isNotBlank()) {
+                    add(TierOption(PlaylistRole.TIER_2.key, manifestByKey[PlaylistRole.TIER_2.key]?.displayLabel ?: PlaylistRole.TIER_2.displayRole, clean.tier2Id))
+                }
+                if (activeTierCount >= 3 && clean.tier3Id.isNotBlank()) {
+                    add(TierOption(PlaylistRole.TIER_3.key, manifestByKey[PlaylistRole.TIER_3.key]?.displayLabel ?: PlaylistRole.TIER_3.displayRole, clean.tier3Id))
+                }
+                if (activeTierCount >= 4 && clean.tier4Id.isNotBlank()) {
+                    add(TierOption(PlaylistRole.TIER_4.key, manifestByKey[PlaylistRole.TIER_4.key]?.displayLabel ?: PlaylistRole.TIER_4.displayRole, clean.tier4Id))
+                }
+            }
+            return candidates.filter { opt ->
+                val rolePrefix = opt.label.substringBefore(" (").trim()
+                item.sourceTiers.any { src ->
+                    src.equals(opt.label, ignoreCase = true) || src.startsWith(rolePrefix, ignoreCase = true)
+                }
+            }
+        }
+
+        /**
+         * Resolves the downward demote target tier for a Missing track discrepancy
+         * (e.g. Tier 3 for Missing from Cum 1-2, Tier 4 for Missing from Cum 1-3 when configured),
+         * falling back to manifest + PlaylistConfig for older cached AuditResults.
+         */
+        fun resolveDemoteTargetTier(
+            item: MissingTrackDiscrepancy,
+            manifest: List<PlaylistManifestEntry>,
+            config: PlaylistConfig,
+            activeTierCount: Int,
+            resolvedSources: List<TierOption> = resolveSourceTierOptions(item, manifest, config, activeTierCount),
+        ): TierOption? {
+            val clean = config.sanitized()
+            val manifestByKey = manifest.associateBy { it.roleKey }
+            val candidate = item.demoteTargetTier ?: when (item.targetRoleKey) {
+                PlaylistRole.CUMULATIVE_12.key -> {
+                    if (activeTierCount >= 3 && clean.tier3Id.isNotBlank()) {
+                        TierOption(
+                            key = PlaylistRole.TIER_3.key,
+                            label = manifestByKey[PlaylistRole.TIER_3.key]?.displayLabel ?: PlaylistRole.TIER_3.displayRole,
+                            playlistId = clean.tier3Id,
+                        )
+                    } else null
+                }
+                PlaylistRole.CUMULATIVE_13.key -> {
+                    if (activeTierCount >= 4 && clean.tier4Id.isNotBlank()) {
+                        TierOption(
+                            key = PlaylistRole.TIER_4.key,
+                            label = manifestByKey[PlaylistRole.TIER_4.key]?.displayLabel ?: PlaylistRole.TIER_4.displayRole,
+                            playlistId = clean.tier4Id,
+                        )
+                    } else null
+                }
+                else -> null
+            } ?: return null
+
+            return candidate.takeIf { target ->
+                target.playlistId.isNotBlank() && resolvedSources.any { it.key != target.key }
+            }
         }
 
         fun buildMarkdownReport(result: AuditResult): String {

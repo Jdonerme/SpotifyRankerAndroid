@@ -91,6 +91,7 @@ import com.example.ui.rankings.SecondaryStatPill
 import com.example.ui.rankings.rememberLeaderboardDragController
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
@@ -117,6 +118,7 @@ fun FavoriteEntityLeaderboardContent(
     onManualAddCandidate: (FavoriteEntityElo) -> Unit,
     onNavigateToSettings: () -> Unit,
     onReconnectSpotify: () -> Unit,
+    onClearHighlight: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val studio = LocalStudioColors.current
@@ -257,6 +259,12 @@ fun FavoriteEntityLeaderboardContent(
             val scrolled = dragController.performAutoScrollStep(autoScrollEdgePx)
             delay(if (scrolled) 16L else 24L)
         }
+    }
+
+    LaunchedEffect(state.highlightedEntityKey) {
+        val key = state.highlightedEntityKey ?: return@LaunchedEffect
+        delay(2600L)
+        onClearHighlight(key)
     }
 
     detailRow?.let { selected ->
@@ -488,11 +496,14 @@ fun FavoriteEntityLeaderboardContent(
                 ) { row ->
                     val entityKey = row.entity.entityKey
                     val isRowDragging = dragController.draggingKey == entityKey
+                    val isRowHighlighted = state.highlightedEntityKey == entityKey
                     DraggableFavoriteEntityRow(
                         row = row,
                         isEditMode = isEditMode,
                         showSecondaryStats = showSecondaryStats,
                         isDragging = isRowDragging,
+                        isHighlighted = isRowHighlighted,
+                        recentDeltaElo = state.recentDragDeltaByKey[entityKey],
                         dragOffsetY = if (isRowDragging) dragController.dragOffsetY else 0f,
                         isMutating = state.isMutatingSuggestion,
                         onRowClick = { detailRow = row },
@@ -527,6 +538,8 @@ private fun DraggableFavoriteEntityRow(
     isEditMode: Boolean,
     showSecondaryStats: Boolean,
     isDragging: Boolean,
+    isHighlighted: Boolean,
+    recentDeltaElo: Double?,
     dragOffsetY: Float,
     isMutating: Boolean,
     onRowClick: () -> Unit,
@@ -553,13 +566,18 @@ private fun DraggableFavoriteEntityRow(
     val borderColor by animateColorAsState(
         targetValue = when {
             isDragging -> studio.emerald
+            isHighlighted -> studio.emerald
             isEditMode -> studio.borderStrong
             else -> studio.border
         },
         label = "entity_drag_border",
     )
     val containerColor by animateColorAsState(
-        targetValue = if (isDragging) studio.surfaceElevated else MaterialTheme.colorScheme.surface,
+        targetValue = when {
+            isDragging -> studio.surfaceElevated
+            isHighlighted -> studio.emeraldContainer.copy(alpha = 0.42f)
+            else -> MaterialTheme.colorScheme.surface
+        },
         label = "entity_drag_bg",
     )
 
@@ -720,14 +738,37 @@ private fun DraggableFavoriteEntityRow(
                         }
                     }
 
-                    Text(
-                        text = "${entity.elo.roundToInt()}",
-                        style = MonoTabularStyle.copy(
-                            fontSize = MaterialTheme.typography.titleMedium.fontSize,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = if (isDragging) studio.emerald else MaterialTheme.colorScheme.onSurface,
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "${entity.elo.roundToInt()}",
+                            style = MonoTabularStyle.copy(
+                                fontSize = MaterialTheme.typography.titleMedium.fontSize,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = if (isDragging || isHighlighted) studio.emerald else MaterialTheme.colorScheme.onSurface,
+                        )
+                        if (recentDeltaElo != null && abs(recentDeltaElo) >= 0.5) {
+                            val rounded = recentDeltaElo.roundToInt()
+                            val positive = rounded >= 0
+                            Surface(
+                                shape = MaterialTheme.shapes.extraSmall,
+                                color = if (positive) studio.emeraldContainer else studio.amberContainer,
+                            ) {
+                                Text(
+                                    text = if (positive) "+$rounded" else "$rounded",
+                                    style = MonoTabularStyle.copy(
+                                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    color = if (positive) studio.emerald else studio.amber,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

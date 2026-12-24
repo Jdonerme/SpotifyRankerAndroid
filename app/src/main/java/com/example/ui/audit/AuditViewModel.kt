@@ -289,8 +289,12 @@ class AuditViewModel(
         }
     }
 
-    fun fixMoveMissingToTier(item: MissingTrackDiscrepancy, targetTier: TierOption) {
-        val fromTiers = item.sourceTierOptions.filter { it.key != targetTier.key }
+    fun fixMoveMissingToTier(
+        item: MissingTrackDiscrepancy,
+        targetTier: TierOption,
+        resolvedSourceTiers: List<TierOption> = item.sourceTierOptions,
+    ) {
+        val fromTiers = resolvedSourceTiers.ifEmpty { item.sourceTierOptions }.filter { it.key != targetTier.key }
         if (fromTiers.isEmpty()) return
 
         executeFix(actionKey = "${item.id}:move:${targetTier.key}") { token, settings ->
@@ -370,13 +374,25 @@ class AuditViewModel(
 
             val removedTierKeys = fromTiers.map { it.key }.toSet()
             container.auditResultStore.updateResult { current ->
-                val remainingMissing = current.missingFromCumulative.filterNot { m ->
-                    m.id == item.id || (
+                val remainingMissing = current.missingFromCumulative.mapNotNull { m ->
+                    val resolved = m.id == item.id || (
                         m.track.id == item.track.id && (
                             (targetTier.key == "tier3" && m.targetRoleKey == "cumulative12") ||
                                 (targetTier.key == "tier4" && (m.targetRoleKey == "cumulative12" || m.targetRoleKey == "cumulative13"))
                             )
                         )
+                    if (resolved) {
+                        null
+                    } else if (m.track.id == item.track.id) {
+                        val updatedOpts = (m.sourceTierOptions.filterNot { it.key in removedTierKeys } + targetTier)
+                            .distinctBy { it.key }
+                        m.copy(
+                            sourceTierOptions = updatedOpts,
+                            sourceTiers = updatedOpts.map { it.label },
+                        )
+                    } else {
+                        m
+                    }
                 }
                 val remainingDups = current.duplicateAcrossTiers.mapNotNull { dup ->
                     if (dup.track.id != item.track.id) {
@@ -396,6 +412,103 @@ class AuditViewModel(
                 settings.mockDevModeEnabled -> "Moved \"${item.track.name}\" from $fromLabel to ${targetTier.label} (mock)"
                 settings.cacheModeEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
                 else -> "Moved \"${item.track.name}\" from $fromLabel to ${targetTier.label}"
+            }
+        }
+    }
+
+    fun fixRemoveMissingFromSourceTiers(
+        item: MissingTrackDiscrepancy,
+        resolvedSourceTiers: List<TierOption> = item.sourceTierOptions,
+    ) {
+        val fromTiers = resolvedSourceTiers.ifEmpty { item.sourceTierOptions }
+        if (fromTiers.isEmpty()) return
+
+        executeFix(actionKey = "${item.id}:remove_source") { token, settings ->
+            val fromLabel = fromTiers.joinToString(", ") { it.label }
+            val summary = "Remove \"${item.track.name}\" from $fromLabel"
+
+            when {
+                settings.mockDevModeEnabled -> {
+                    for (sourceTier in fromTiers) {
+                        container.mockDataProvider.removeTrackFromPlaylist(
+                            sourceTier.playlistId,
+                            item.track,
+                            settings.playlistConfig,
+                        )
+                    }
+                }
+                settings.cacheModeEnabled -> {
+                    val ops = fromTiers.map { sourceTier ->
+                        container.cacheStore.removeTrack(
+                            container.cacheStore.playlistKey(sourceTier.playlistId),
+                            item.track,
+                        )
+                        StagedTrackOp(
+                            op = StagedEditOp.REMOVE_FROM_PLAYLIST,
+                            targetPlaylistId = sourceTier.playlistId,
+                            targetLabel = sourceTier.label,
+                            track = item.track,
+                        )
+                    }
+                    container.stagedAuditCommitStore.enqueue(
+                        StagedAuditAction(
+                            id = UUID.randomUUID().toString(),
+                            summary = summary,
+                            operations = ops,
+                        ),
+                    )
+                }
+                else -> {
+                    for (sourceTier in fromTiers) {
+                        container.apiClient.removeTrackFromPlaylist(token!!, sourceTier.playlistId, item.track)
+                        container.cacheStore.removeTrack(
+                            container.cacheStore.playlistKey(sourceTier.playlistId),
+                            item.track,
+                        )
+                        container.snapshotCache.invalidate(sourceTier.playlistId)
+                    }
+                }
+            }
+
+            val removedTierKeys = fromTiers.map { it.key }.toSet()
+            container.auditResultStore.updateResult { current ->
+                val remainingMissing = current.missingFromCumulative.mapNotNull { m ->
+                    if (m.id == item.id) {
+                        null
+                    } else if (m.track.id == item.track.id) {
+                        val keptOpts = m.sourceTierOptions.filterNot { it.key in removedTierKeys }
+                        if (m.sourceTierOptions.isNotEmpty() && keptOpts.isEmpty()) {
+                            null
+                        } else if (keptOpts.size != m.sourceTierOptions.size) {
+                            m.copy(
+                                sourceTierOptions = keptOpts,
+                                sourceTiers = keptOpts.map { it.label },
+                            )
+                        } else {
+                            m
+                        }
+                    } else {
+                        m
+                    }
+                }
+                val remainingDups = current.duplicateAcrossTiers.mapNotNull { dup ->
+                    if (dup.track.id != item.track.id) {
+                        dup
+                    } else {
+                        val kept = dup.tiers.filterNot { it.key in removedTierKeys }
+                        if (kept.size <= 1) null else dup.copy(tiers = kept)
+                    }
+                }
+                current.copy(
+                    missingFromCumulative = remainingMissing,
+                    duplicateAcrossTiers = remainingDups,
+                )
+            }
+
+            when {
+                settings.mockDevModeEnabled -> "Removed \"${item.track.name}\" from $fromLabel (mock)"
+                settings.cacheModeEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
+                else -> "Removed \"${item.track.name}\" from $fromLabel"
             }
         }
     }
