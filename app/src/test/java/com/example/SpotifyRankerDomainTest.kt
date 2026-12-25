@@ -2103,6 +2103,72 @@ class SpotifyRankerDomainTest {
         assertEquals(3, batchResult.updatedTracks.size)
     }
 
+    @Test
+    fun `selectPastSessionIdsToPrune keeps max 15 or 30 days whichever expires first and ignores pending`() {
+        val now = 1_750_000_000_000L
+        val dayMs = 86_400_000L
+
+        // Case 1: 18 recent past sessions (all within 30 days) -> prune oldest 3, keep newest 15
+        val recent18 = (0 until 18).map { i ->
+            com.example.data.db.RankingSessionEntity(
+                sessionId = "r_$i",
+                startedAt = now - (i + 1) * dayMs,
+                endedAt = now - i * dayMs,
+                status = if (i % 2 == 0) {
+                    com.example.data.db.RankingSessionEntity.STATUS_COMPLETED
+                } else {
+                    com.example.data.db.RankingSessionEntity.STATUS_DISMISSED
+                },
+                trackCount = 10,
+                comparisonsDone = if (i % 2 == 0) 8 else 0,
+            )
+        }
+        val oldPending = com.example.data.db.RankingSessionEntity(
+            sessionId = "pending_old",
+            startedAt = now - 90 * dayMs,
+            endedAt = now - 90 * dayMs,
+            status = com.example.data.db.RankingSessionEntity.STATUS_PENDING,
+            trackCount = 12,
+            comparisonsDone = 0,
+        )
+        val prunedByCount = com.example.domain.ListeningHistorySyncer.selectPastSessionIdsToPrune(
+            allSessions = recent18 + oldPending,
+            nowMs = now,
+        )
+        assertEquals(setOf("r_15", "r_16", "r_17"), prunedByCount.toSet())
+        assertFalse("pending_old" in prunedByCount)
+
+        // Case 2: Only 3 past sessions, 2 older than 30 days -> prune both old ones even though < 15 total
+        val mixedAge = listOf(
+            com.example.data.db.RankingSessionEntity(
+                sessionId = "fresh",
+                startedAt = now - 5 * dayMs,
+                endedAt = now - 5 * dayMs,
+                status = com.example.data.db.RankingSessionEntity.STATUS_COMPLETED,
+            ),
+            com.example.data.db.RankingSessionEntity(
+                sessionId = "stale_completed",
+                startedAt = now - 31 * dayMs,
+                endedAt = now - 31 * dayMs,
+                status = com.example.data.db.RankingSessionEntity.STATUS_COMPLETED,
+            ),
+            com.example.data.db.RankingSessionEntity(
+                sessionId = "stale_dismissed",
+                startedAt = now - 45 * dayMs,
+                endedAt = now - 45 * dayMs,
+                status = com.example.data.db.RankingSessionEntity.STATUS_DISMISSED,
+            ),
+            oldPending,
+        )
+        val prunedByAge = com.example.domain.ListeningHistorySyncer.selectPastSessionIdsToPrune(
+            allSessions = mixedAge,
+            nowMs = now,
+        )
+        assertEquals(setOf("stale_completed", "stale_dismissed"), prunedByAge.toSet())
+        assertFalse("fresh" in prunedByAge)
+        assertFalse("pending_old" in prunedByAge)
+    }
+
     private fun sampleTrackElo(
         id: String,
         title: String,

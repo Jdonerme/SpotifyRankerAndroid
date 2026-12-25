@@ -317,6 +317,9 @@ interface RankerDao {
     @Query("SELECT * FROM ranking_session WHERE status = 'PENDING'")
     suspend fun getPendingSessionsOnce(): List<RankingSessionEntity>
 
+    @Query("SELECT * FROM ranking_session WHERE status != 'PENDING' ORDER BY endedAt DESC")
+    suspend fun getPastSessionsOnce(): List<RankingSessionEntity>
+
     @Query("DELETE FROM ranking_session WHERE sessionId IN (:sessionIds)")
     suspend fun deleteSessionsByIds(sessionIds: List<String>)
 

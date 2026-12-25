@@ -1,6 +1,7 @@
 package com.example.ui.sessions
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.outlined.Leaderboard
 import androidx.compose.material.icons.outlined.Reorder
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -616,10 +618,13 @@ fun SessionsScreen(
                         }
                     }
                     items(
-                        items = state.pastSessions.take(15),
+                        items = state.pastSessions,
                         key = { "past_${it.session.sessionId}" },
                     ) { item ->
-                        PastSessionRowCard(item = item)
+                        PastSessionRowCard(
+                            item = item,
+                            onClick = { viewModel.openPastSessionDetail(item.session.sessionId) },
+                        )
                     }
                 }
             }
@@ -629,6 +634,22 @@ fun SessionsScreen(
                 Spacer(modifier = Modifier.height(24.dp))
             }
         }
+    }
+
+    val selectedDetail = state.selectedPastSessionDetail
+    if (selectedDetail != null) {
+        PastSessionDetailSheet(
+            detail = selectedDetail,
+            timeWindowLabel = formatSessionTimeWindow(
+                selectedDetail.session.startedAt,
+                selectedDetail.session.endedAt,
+            ),
+            onOrderList = { viewModel.orderPastSession(selectedDetail.session.sessionId) },
+            onRunCardRound = { viewModel.rerankPastSessionCards(selectedDetail.session.sessionId) },
+            onRestoreToPending = { viewModel.restoreDismissedSession(selectedDetail.session.sessionId) },
+            onDelete = { viewModel.deletePastSession(selectedDetail.session.sessionId) },
+            onDismiss = { viewModel.dismissPastSessionDetail() },
+        )
     }
 }
 
@@ -736,12 +757,20 @@ private fun PendingSessionCard(
 }
 
 @Composable
-private fun PastSessionRowCard(item: SessionCardItem) {
+private fun PastSessionRowCard(
+    item: SessionCardItem,
+    onClick: () -> Unit,
+) {
     val studio = LocalStudioColors.current
     val session = item.session
     val isCompleted = session.status == RankingSessionEntity.STATUS_COMPLETED
 
-    StudioCard(contentPadding = 12.dp) {
+    StudioCard(
+        contentPadding = 12.dp,
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .testTag("past_session_row_${session.sessionId}"),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -766,6 +795,13 @@ private fun PastSessionRowCard(item: SessionCardItem) {
                     fontWeight = FontWeight.SemiBold,
                 ),
                 color = if (isCompleted) studio.emerald else studio.muted,
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = "Open session details",
+                tint = studio.muted,
+                modifier = Modifier.size(18.dp),
             )
         }
     }

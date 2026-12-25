@@ -119,6 +119,11 @@ data class ArenaState(
     val completionSummary: ArenaCompletionSummary? = null,
 )
 
+data class PastSessionDetail(
+    val session: RankingSessionEntity,
+    val tracks: List<TrackEloEntity>,
+)
+
 data class SessionsUiState(
     val authState: SpotifyAuthState = SpotifyAuthState(),
     val settings: AppSettings = AppSettings(),
@@ -128,6 +133,7 @@ data class SessionsUiState(
     val tierDisplayLabels: Map<Int, String> = emptyMap(),
     val pendingSessions: List<SessionCardItem> = emptyList(),
     val pastSessions: List<SessionCardItem> = emptyList(),
+    val selectedPastSessionDetail: PastSessionDetail? = null,
     val selectedQuickCompareScope: QuickCompareScope = QuickCompareScope.AllTiers,
     val isSyncing: Boolean = false,
     val statusMessage: String? = null,
@@ -147,6 +153,7 @@ class SessionsViewModel(
     private val isSyncing = MutableStateFlow(false)
     private val statusFeedback = MutableStateFlow<Pair<String?, Boolean>>(null to false)
     private val arenaState = MutableStateFlow(ArenaState())
+    private val selectedPastSessionDetail = MutableStateFlow<PastSessionDetail?>(null)
 
     private val undoStack = ArrayDeque<UndoRecord>()
     private val quickSeenPairKeys = mutableSetOf<String>()
@@ -183,6 +190,7 @@ class SessionsViewModel(
         val syncing: Boolean,
         val feedback: Pair<String?, Boolean>,
         val arena: ArenaState,
+        val pastDetail: PastSessionDetail?,
     )
 
     private val summaryFlow = combine(
@@ -238,8 +246,9 @@ class SessionsViewModel(
         isSyncing,
         statusFeedback,
         arenaState,
-    ) { quickScope, syncing, feedback, arena ->
-        UiControls(quickScope, syncing, feedback, arena)
+        selectedPastSessionDetail,
+    ) { quickScope, syncing, feedback, arena, pastDetail ->
+        UiControls(quickScope, syncing, feedback, arena, pastDetail)
     }
 
     private val tierLabelsFlow = combine(
@@ -278,6 +287,7 @@ class SessionsViewModel(
             tierDisplayLabels = tierLabels,
             pendingSessions = sessionData.pending,
             pastSessions = sessionData.past,
+            selectedPastSessionDetail = ctrl.pastDetail,
             selectedQuickCompareScope = ctrl.quickScope,
             isSyncing = ctrl.syncing,
             statusMessage = ctrl.feedback.first,
@@ -298,6 +308,7 @@ class SessionsViewModel(
             HistorySyncWorker.schedulePeriodic(appContext, mins)
             withContext(Dispatchers.IO) {
                 runCatching { container.listeningHistorySyncer.coalescePendingSessions() }
+                runCatching { container.listeningHistorySyncer.prunePastSessions() }
             }
         }
     }
@@ -541,8 +552,8 @@ class SessionsViewModel(
         }
     }
 
-    fun startPostSessionReorder() {
-        val sessionId = arenaState.value.activeSessionId ?: return
+    fun startPostSessionReorder(overrideSessionId: String? = null) {
+        val sessionId = overrideSessionId ?: arenaState.value.activeSessionId ?: return
         viewModelScope.launch {
             refreshActiveFatigueContext()
             val (tracks, sessionLogs) = withContext(Dispatchers.IO) {
@@ -772,6 +783,59 @@ class SessionsViewModel(
                 )
             }
             statusFeedback.value = "Session dismissed." to false
+        }
+    }
+
+    fun openPastSessionDetail(sessionId: String) {
+        viewModelScope.launch {
+            val detail = withContext(Dispatchers.IO) {
+                val session = container.rankerDao.getSessionById(sessionId) ?: return@withContext null
+                val events = container.rankerDao.getPlayEventsForSession(sessionId)
+                val ids = events.map { it.trackId }.distinct()
+                val byId = loadTracksByIdsChunked(ids)
+                val tracks = ids.mapNotNull { byId[it] }.sortedByDescending { it.elo }
+                PastSessionDetail(session = session, tracks = tracks)
+            }
+            selectedPastSessionDetail.value = detail
+        }
+    }
+
+    fun dismissPastSessionDetail() {
+        selectedPastSessionDetail.value = null
+    }
+
+    fun orderPastSession(sessionId: String) {
+        selectedPastSessionDetail.value = null
+        startPostSessionReorder(overrideSessionId = sessionId)
+    }
+
+    fun rerankPastSessionCards(sessionId: String) {
+        selectedPastSessionDetail.value = null
+        startSessionBurst(sessionId)
+    }
+
+    fun restoreDismissedSession(sessionId: String) {
+        selectedPastSessionDetail.value = null
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val existing = container.rankerDao.getSessionById(sessionId) ?: return@withContext
+                container.rankerDao.updateSessionProgress(
+                    sessionId = sessionId,
+                    status = RankingSessionEntity.STATUS_PENDING,
+                    comparisonsDone = existing.comparisonsDone,
+                )
+            }
+            statusFeedback.value = "Session restored to active queue." to false
+        }
+    }
+
+    fun deletePastSession(sessionId: String) {
+        selectedPastSessionDetail.value = null
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                container.rankerDao.deleteSessionsByIds(listOf(sessionId))
+            }
+            statusFeedback.value = "Session removed from history." to false
         }
     }
 

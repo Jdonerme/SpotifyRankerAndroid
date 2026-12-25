@@ -63,6 +63,33 @@ class ListeningHistorySyncer(
         return grouped.sessionIdsToDelete.size
     }
 
+    /**
+     * Silently deletes stale COMPLETED/DISMISSED `ranking_session` rows beyond [MAX_PAST_SESSIONS]
+     * (15) or older than [PAST_SESSION_MAX_AGE_DAYS] (30 days), whichever expires first.
+     *
+     * Never deletes `PENDING` sessions, `play_event` rows, or `comparison_log` rows so Effective
+     * Score time decay, Ear Fatigue, Discovery Gap, and Elo cooldown history remain 100% intact.
+     */
+    suspend fun prunePastSessions(
+        nowMs: Long = System.currentTimeMillis(),
+        maxKeep: Int = MAX_PAST_SESSIONS,
+        maxAgeDays: Int = PAST_SESSION_MAX_AGE_DAYS,
+    ): Int {
+        val pastSessions = rankerDao.getPastSessionsOnce()
+        if (pastSessions.isEmpty()) return 0
+        val idsToDelete = selectPastSessionIdsToPrune(
+            allSessions = pastSessions,
+            nowMs = nowMs,
+            maxKeep = maxKeep,
+            maxAgeDays = maxAgeDays,
+        )
+        if (idsToDelete.isEmpty()) return 0
+        idsToDelete.chunked(500).forEach { chunk ->
+            rankerDao.deleteSessionsByIds(chunk)
+        }
+        return idsToDelete.size
+    }
+
     suspend fun syncRecentlyPlayed(
         accessToken: String?,
         mockDevModeEnabled: Boolean,
@@ -172,6 +199,8 @@ class ListeningHistorySyncer(
             settingsStore.updateHistorySyncCursor(newCursorMs, nowMs)
         }
 
+        prunePastSessions(nowMs = nowMs)
+
         return HistorySyncSummary(
             fetchedItems = fetchedItems.size,
             matchedSeededPlays = matchedTotal,
@@ -187,6 +216,38 @@ class ListeningHistorySyncer(
         const val DEDUP_WINDOW_MS = 45L * 1000L // +-45 seconds
         const val MIN_BATCH_TRACKS = 30
         const val MAX_BATCH_TRACKS = 50
+        const val MAX_PAST_SESSIONS = 15
+        const val PAST_SESSION_MAX_AGE_DAYS = 30
+        private const val MS_PER_DAY = 86_400_000L
+
+        /**
+         * Pure retention filter for past (`COMPLETED` / `DISMISSED`) sessions:
+         * keeps only rows where both `rankIndex < maxKeep` (newest by `endedAt`) AND
+         * `endedAt >= nowMs - maxAgeDays`. `PENDING` sessions are always excluded from pruning.
+         */
+        fun selectPastSessionIdsToPrune(
+            allSessions: List<RankingSessionEntity>,
+            nowMs: Long = System.currentTimeMillis(),
+            maxKeep: Int = MAX_PAST_SESSIONS,
+            maxAgeDays: Int = PAST_SESSION_MAX_AGE_DAYS,
+        ): List<String> {
+            val safeKeep = maxKeep.coerceAtLeast(0)
+            val cutoffMs = nowMs - maxAgeDays.coerceAtLeast(0).toLong() * MS_PER_DAY
+            val pastSortedNewestFirst = allSessions
+                .filter { it.status != RankingSessionEntity.STATUS_PENDING }
+                .sortedWith(
+                    compareByDescending<RankingSessionEntity> { it.endedAt }
+                        .thenByDescending { it.startedAt }
+                        .thenBy { it.sessionId },
+                )
+            val toDelete = mutableListOf<String>()
+            pastSortedNewestFirst.forEachIndexed { index, session ->
+                if (index >= safeKeep || session.endedAt < cutoffMs) {
+                    toDelete.add(session.sessionId)
+                }
+            }
+            return toDelete
+        }
 
         data class GroupedSessionResult(
             val sessionsToUpsert: List<RankingSessionEntity>,
