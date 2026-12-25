@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -197,14 +198,15 @@ fun LibrarySyncReviewSheet(
         onDismissRequest = { if (!state.isApplying) onDismiss() },
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.statusBarsPadding(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             // Header
             Row(
@@ -282,32 +284,35 @@ fun LibrarySyncReviewSheet(
                 )
             }
 
-            if (diff.crossTierDuplicates.isNotEmpty()) {
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = studio.surfaceElevated,
-                    border = BorderStroke(1.dp, studio.border),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = "Highest tier wins on ${diff.crossTierDuplicates.size} cross-tier duplicate(s): ${diff.crossTierDuplicates.take(2).joinToString(", ")}${if (diff.crossTierDuplicates.size > 2) "…" else ""}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(10.dp),
-                    )
-                }
-            }
-
             HorizontalDivider(color = studio.border)
 
-            // Scrollable categorized diff list
+            // Scrollable categorized diff list: weight(1f, fill = false) guarantees
+            // the pinned header and bottom action buttons are always fully measured first.
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 380.dp),
+                    .weight(1f, fill = false),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(vertical = 2.dp),
             ) {
+                if (diff.crossTierDuplicates.isNotEmpty()) {
+                    item(key = "cross_tier_duplicates_note") {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = studio.surfaceElevated,
+                            border = BorderStroke(1.dp, studio.border),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Highest tier wins on ${diff.crossTierDuplicates.size} cross-tier duplicate(s): ${diff.crossTierDuplicates.take(2).joinToString(", ")}${if (diff.crossTierDuplicates.size > 2) "…" else ""}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+                }
+
                 // 1. Removed tracks (most critical for confirmation)
                 if (diff.removedTracks.isNotEmpty() && diff.removalsBlockedReason == null) {
                     item(key = "header_removed") {
@@ -470,12 +475,13 @@ fun LibrarySyncReviewSheet(
                     onClick = onDismiss,
                     enabled = !state.isApplying,
                     border = BorderStroke(1.dp, studio.borderStrong),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
                     modifier = Modifier
-                        .weight(0.38f)
+                        .weight(0.34f)
                         .height(48.dp)
                         .testTag("library_sync_cancel_button"),
                 ) {
-                    Text("Cancel")
+                    Text("Cancel", maxLines = 1)
                 }
 
                 Button(
@@ -485,8 +491,9 @@ fun LibrarySyncReviewSheet(
                         containerColor = if (isPureRemoval) studio.rose else studio.emerald,
                         contentColor = MaterialTheme.colorScheme.background,
                     ),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
                     modifier = Modifier
-                        .weight(0.62f)
+                        .weight(0.66f)
                         .height(48.dp)
                         .testTag("library_sync_confirm_button"),
                 ) {
@@ -636,9 +643,9 @@ private fun RemovedTrackDiffRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .padding(start = 4.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Checkbox(
                 checked = checked,
@@ -669,7 +676,7 @@ private fun RemovedTrackDiffRow(
                 )
                 val matchWord = if (track.matchCount == 1) "match" else "matches"
                 val metaText = buildString {
-                    if (showTier) append("Tier ${track.currentTier} · ")
+                    if (showTier) append("T${track.currentTier} · ")
                     append("Elo ${formatElo(track.elo)} · ${track.matchCount} $matchWord")
                 }
                 Text(
