@@ -769,8 +769,12 @@ private fun PastSessionRowCard(item: SessionCardItem) {
 private fun formatSessionTimeWindow(startMs: Long, endMs: Long): String {
     val dayFmt = SimpleDateFormat("MMM d", Locale.getDefault())
     val timeFmt = SimpleDateFormat("h:mm a", Locale.getDefault())
-    val day = dayFmt.format(Date(startMs))
+    val startDay = dayFmt.format(Date(startMs))
+    val endDay = dayFmt.format(Date(endMs))
+    if (startDay != endDay) {
+        return "$startDay – $endDay"
+    }
     val startStr = timeFmt.format(Date(startMs))
     val endStr = timeFmt.format(Date(endMs))
-    return if (startStr == endStr) "$day · $startStr" else "$day · $startStr – $endStr"
+    return if (startStr == endStr) "$startDay · $startStr" else "$startDay · $startStr – $endStr"
 }

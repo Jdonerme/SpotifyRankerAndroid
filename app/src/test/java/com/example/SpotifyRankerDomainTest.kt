@@ -325,26 +325,104 @@ class SpotifyRankerDomainTest {
     }
 
     @Test
-    fun `listeningHistorySyncer groups plays by 45-minute threshold and parses Spotify ISO-8601 timestamps`() {
+    fun `listeningHistorySyncer groups plays by 45-minute threshold, coalesces short sessions into 30-50 batches, and parses ISO-8601 timestamps`() {
         val minute = 60_000L
         val t0 = 1_700_000_000_000L
-        val plays = listOf(
+
+        // Two short clusters (3 + 2 tracks) separated by 60 minutes stay separate when coalescing is disabled,
+        // and coalesce into 1 batch of 5 tracks under default 30-50 batching.
+        val shortPlays = listOf(
             "trk1" to t0,
             "trk2" to t0 + 10 * minute,
             "trk3" to t0 + 35 * minute,
-            // 60 minute gap -> must start a second session
             "trk4" to t0 + 95 * minute,
             "trk5" to t0 + 105 * minute,
         )
-        val grouped = com.example.domain.ListeningHistorySyncer.groupPlaysIntoSessions(
-            newPlays = plays,
+        val unbatched = com.example.domain.ListeningHistorySyncer.groupPlaysIntoSessions(
+            newPlays = shortPlays,
+            existingPendingSessions = emptyList(),
+            existingEvents = emptyList(),
+            minBatchTracks = 1,
+        )
+        assertEquals(2, unbatched.sessionsToUpsert.size)
+        assertEquals(3, unbatched.sessionsToUpsert[0].trackCount)
+        assertEquals(2, unbatched.sessionsToUpsert[1].trackCount)
+
+        val batchedShort = com.example.domain.ListeningHistorySyncer.groupPlaysIntoSessions(
+            newPlays = shortPlays,
             existingPendingSessions = emptyList(),
             existingEvents = emptyList(),
         )
-        assertEquals(2, grouped.sessionsToUpsert.size)
-        assertEquals(5, grouped.eventsToInsert.size)
-        assertEquals(3, grouped.sessionsToUpsert[0].trackCount)
-        assertEquals(2, grouped.sessionsToUpsert[1].trackCount)
+        assertEquals(1, batchedShort.sessionsToUpsert.size)
+        assertEquals(5, batchedShort.sessionsToUpsert[0].trackCount)
+        assertEquals(5, batchedShort.eventsToInsert.size)
+        assertEquals(
+            setOf(batchedShort.sessionsToUpsert[0].sessionId),
+            batchedShort.eventsToInsert.map { it.sessionId }.toSet(),
+        )
+
+        // Multiple short sessions (12, 15, 10, 20, 25) separated by >45 min coalesce into [37, 45] (both in 30..50!)
+        val multiPlays = mutableListOf<Pair<String, Long>>()
+        var cursor = t0
+        var trackSeq = 1
+        for (clusterSize in listOf(12, 15, 10, 20, 25)) {
+            repeat(clusterSize) { i ->
+                multiPlays.add("t_${trackSeq++}" to (cursor + i * 3 * minute))
+            }
+            cursor += 6 * 60 * minute // 6 hours gap between listening sessions
+        }
+        val coalesced = com.example.domain.ListeningHistorySyncer.groupPlaysIntoSessions(
+            newPlays = multiPlays,
+            existingPendingSessions = emptyList(),
+            existingEvents = emptyList(),
+        )
+        assertEquals(2, coalesced.sessionsToUpsert.size)
+        assertEquals(37, coalesced.sessionsToUpsert[0].trackCount)
+        assertEquals(45, coalesced.sessionsToUpsert[1].trackCount)
+        assertEquals(82, coalesced.eventsToInsert.size)
+
+        // Open-bucket coalescing when two consecutive <30 sessions exceed 50 (26, 28, 15, 12 -> [41, 40])
+        val trickyPlays = mutableListOf<Pair<String, Long>>()
+        cursor = t0
+        trackSeq = 1000
+        for (clusterSize in listOf(26, 28, 15, 12)) {
+            repeat(clusterSize) { i ->
+                trickyPlays.add("k_${trackSeq++}" to (cursor + i * 3 * minute))
+            }
+            cursor += 8 * 60 * minute
+        }
+        val trickyBatches = com.example.domain.ListeningHistorySyncer.groupPlaysIntoSessions(
+            newPlays = trickyPlays,
+            existingPendingSessions = emptyList(),
+            existingEvents = emptyList(),
+        )
+        assertEquals(2, trickyBatches.sessionsToUpsert.size)
+        assertEquals(41, trickyBatches.sessionsToUpsert[0].trackCount)
+        assertEquals(40, trickyBatches.sessionsToUpsert[1].trackCount)
+
+        // Existing DB pending sessions: coalesces unstarted <30 sessions, reassigns events, deletes absorbed rows,
+        // and leaves already >=30 sessions and partially-ranked (comparisonsDone > 0) sessions untouched!
+        val s1 = com.example.data.db.RankingSessionEntity("db_s1", t0, t0 + 30 * minute, "PENDING", 18, 0)
+        val sInProgress = com.example.data.db.RankingSessionEntity("db_prog", t0 + 200 * minute, t0 + 220 * minute, "PENDING", 10, 3)
+        val sLarge = com.example.data.db.RankingSessionEntity("db_big", t0 + 400 * minute, t0 + 500 * minute, "PENDING", 35, 0)
+        val s2 = com.example.data.db.RankingSessionEntity("db_s2", t0 + 700 * minute, t0 + 730 * minute, "PENDING", 16, 0)
+        val existingEvs = buildList {
+            repeat(18) { i -> add(com.example.data.db.PlayEventEntity(trackId = "a_$i", playedAt = t0 + i * minute, sessionId = "db_s1")) }
+            repeat(10) { i -> add(com.example.data.db.PlayEventEntity(trackId = "p_$i", playedAt = t0 + 200 * minute + i * minute, sessionId = "db_prog")) }
+            repeat(35) { i -> add(com.example.data.db.PlayEventEntity(trackId = "b_$i", playedAt = t0 + 400 * minute + i * minute, sessionId = "db_big")) }
+            repeat(16) { i -> add(com.example.data.db.PlayEventEntity(trackId = "c_$i", playedAt = t0 + 700 * minute + i * minute, sessionId = "db_s2")) }
+        }
+        val dbCoalesced = com.example.domain.ListeningHistorySyncer.groupPlaysIntoSessions(
+            newPlays = emptyList(),
+            existingPendingSessions = listOf(s1, sInProgress, sLarge, s2),
+            existingEvents = existingEvs,
+        )
+        assertEquals(listOf("db_s2"), dbCoalesced.sessionIdsToDelete)
+        assertEquals(mapOf("db_s2" to "db_s1"), dbCoalesced.sessionReassignments)
+        assertEquals(1, dbCoalesced.sessionsToUpsert.size)
+        assertEquals("db_s1", dbCoalesced.sessionsToUpsert[0].sessionId)
+        assertEquals(34, dbCoalesced.sessionsToUpsert[0].trackCount)
+        assertEquals(s2.endedAt, dbCoalesced.sessionsToUpsert[0].endedAt)
 
         // ISO-8601 timestamp parsing with & without milliseconds
         val parsedMillis = SpotifyApiClient.parseIso8601TimestampMs("2026-12-22T18:30:15.123Z")

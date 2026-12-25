@@ -280,6 +280,40 @@ interface RankerDao {
     @Query("DELETE FROM ranking_session WHERE sessionId IN (:sessionIds)")
     suspend fun deleteSessionsByIds(sessionIds: List<String>)
 
+    @Query("UPDATE play_event SET sessionId = :targetSessionId WHERE sessionId IN (:sourceSessionIds)")
+    suspend fun reassignPlayEventsSession(sourceSessionIds: List<String>, targetSessionId: String)
+
+    @Transaction
+    suspend fun applySessionSyncAndCoalesce(
+        sessionsToUpsert: List<RankingSessionEntity>,
+        eventsToInsert: List<PlayEventEntity>,
+        sessionReassignments: Map<String, String> = emptyMap(),
+        sessionIdsToDelete: List<String> = emptyList(),
+    ) {
+        if (sessionsToUpsert.isNotEmpty()) {
+            insertSessions(sessionsToUpsert)
+        }
+        if (eventsToInsert.isNotEmpty()) {
+            insertPlayEvents(eventsToInsert)
+        }
+        if (sessionReassignments.isNotEmpty()) {
+            val sourcesByTarget = sessionReassignments.entries.groupBy(
+                keySelector = { it.value },
+                valueTransform = { it.key },
+            )
+            for ((targetId, sourceIds) in sourcesByTarget) {
+                for (chunk in sourceIds.chunked(500)) {
+                    reassignPlayEventsSession(sourceSessionIds = chunk, targetSessionId = targetId)
+                }
+            }
+        }
+        if (sessionIdsToDelete.isNotEmpty()) {
+            for (chunk in sessionIdsToDelete.chunked(500)) {
+                deleteSessionsByIds(chunk)
+            }
+        }
+    }
+
     @Query("UPDATE play_event SET trackId = :newTrackId WHERE trackId = :oldTrackId")
     suspend fun migratePlayEventTrackId(oldTrackId: String, newTrackId: String)
 

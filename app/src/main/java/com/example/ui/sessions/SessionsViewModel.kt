@@ -279,6 +279,9 @@ class SessionsViewModel(
             val mins = runCatching { container.settingsStore.current().backgroundSyncMinutes }
                 .getOrDefault(AppSettings.DEFAULT_BACKGROUND_SYNC_MINUTES)
             HistorySyncWorker.schedulePeriodic(appContext, mins)
+            withContext(Dispatchers.IO) {
+                runCatching { container.listeningHistorySyncer.coalescePendingSessions() }
+            }
         }
     }
 
@@ -314,10 +317,19 @@ class SessionsViewModel(
                     mockDevModeEnabled = settings.mockDevModeEnabled,
                 )
                 val mockTag = if (summary.usedMockData) " (mock · 0 API calls)" else ""
-                statusFeedback.value = if (summary.newPlayEventsSaved == 0) {
-                    "History up to date — ${summary.matchedSeededPlays} matched plays already logged$mockTag." to false
+                val coalesceNote = if (summary.sessionsCoalesced > 0) {
+                    " · batched ${summary.sessionsCoalesced} short session(s)"
                 } else {
-                    "Logged ${summary.newPlayEventsSaved} new plays across ${summary.sessionsCreatedOrUpdated} session(s)$mockTag." to false
+                    ""
+                }
+                statusFeedback.value = if (summary.newPlayEventsSaved == 0) {
+                    if (summary.sessionsCoalesced > 0) {
+                        "Grouped ${summary.sessionsCoalesced} short session(s) into larger batches$mockTag." to false
+                    } else {
+                        "History up to date — ${summary.matchedSeededPlays} matched plays already logged$mockTag." to false
+                    }
+                } else {
+                    "Logged ${summary.newPlayEventsSaved} new plays across ${summary.sessionsCreatedOrUpdated} session(s)$coalesceNote$mockTag." to false
                 }
             } catch (err: Exception) {
                 statusFeedback.value = (err.message ?: "Failed to sync recently played history.") to true

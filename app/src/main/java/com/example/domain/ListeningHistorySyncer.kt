@@ -16,6 +16,7 @@ data class HistorySyncSummary(
     val newPlayEventsSaved: Int,
     val sessionsCreatedOrUpdated: Int,
     val usedMockData: Boolean,
+    val sessionsCoalesced: Int = 0,
 )
 
 /**
@@ -23,7 +24,8 @@ data class HistorySyncSummary(
  * - Polls GET /v1/me/player/recently-played?limit=50 with `after` cursor (or uses deterministic
  *   Offline Mock Dev Mode sessions with 0 API calls)
  * - Deduplicates play events within a +-45s window per track (Phase 4 NotificationListener-ready)
- * - Groups contiguous plays separated by <= 45 minutes into RankingSessionEntity records
+ * - Groups contiguous plays separated by <= 45 minutes, then coalesces pending sessions below
+ *   [MIN_BATCH_TRACKS] (30) distinct tracks into batches of 30–50 tracks
  * - Updates TrackElo.playCount and TrackElo.lastPlayedAt WITHOUT touching Elo or RD
  *   (strictly decoupling listening momentum from taste)
  */
@@ -33,6 +35,34 @@ class ListeningHistorySyncer(
     private val rankerDao: RankerDao,
     private val settingsStore: AppSettingsStore,
 ) {
+    /**
+     * Coalesces any existing unstarted PENDING listening sessions below [MIN_BATCH_TRACKS] (30)
+     * distinct tracks into batches of 30–50 tracks inside a single atomic Room transaction.
+     * Returns the number of small sessions absorbed into larger batches.
+     */
+    suspend fun coalescePendingSessions(): Int {
+        val existingSessions = rankerDao.getAllSessionsOnce()
+        val pending = existingSessions.filter { it.status == RankingSessionEntity.STATUS_PENDING }
+        if (pending.size < 2) return 0
+        val existingEvents = rankerDao.getAllPlayEventsOnce()
+
+        val grouped = groupPlaysIntoSessions(
+            newPlays = emptyList(),
+            existingPendingSessions = pending,
+            existingEvents = existingEvents,
+        )
+        if (grouped.sessionIdsToDelete.isEmpty() && grouped.sessionsToUpsert.isEmpty()) {
+            return 0
+        }
+        rankerDao.applySessionSyncAndCoalesce(
+            sessionsToUpsert = grouped.sessionsToUpsert,
+            eventsToInsert = emptyList(),
+            sessionReassignments = grouped.sessionReassignments,
+            sessionIdsToDelete = grouped.sessionIdsToDelete,
+        )
+        return grouped.sessionIdsToDelete.size
+    }
+
     suspend fun syncRecentlyPlayed(
         accessToken: String?,
         mockDevModeEnabled: Boolean,
@@ -65,6 +95,7 @@ class ListeningHistorySyncer(
         val tracksById = seededTracks.associateBy { it.trackId }.toMutableMap()
         val existingEvents = rankerDao.getAllPlayEventsOnce()
         val existingSessions = rankerDao.getAllSessionsOnce()
+        val existingPending = existingSessions.filter { it.status == RankingSessionEntity.STATUS_PENDING }
 
         // Match only plays that belong to seeded tracks, and deduplicate within +-45 seconds
         val matchedNewPlays = mutableListOf<Pair<String, Long>>()
@@ -90,6 +121,25 @@ class ListeningHistorySyncer(
             }
         }
 
+        val grouped = groupPlaysIntoSessions(
+            newPlays = matchedNewPlays,
+            existingPendingSessions = existingPending,
+            existingEvents = existingEvents,
+        )
+
+        val hasSessionMutations = grouped.sessionsToUpsert.isNotEmpty() ||
+            grouped.eventsToInsert.isNotEmpty() ||
+            grouped.sessionIdsToDelete.isNotEmpty()
+
+        if (hasSessionMutations) {
+            rankerDao.applySessionSyncAndCoalesce(
+                sessionsToUpsert = grouped.sessionsToUpsert,
+                eventsToInsert = grouped.eventsToInsert,
+                sessionReassignments = grouped.sessionReassignments,
+                sessionIdsToDelete = grouped.sessionIdsToDelete,
+            )
+        }
+
         if (matchedNewPlays.isEmpty()) {
             if (!mockDevModeEnabled) {
                 settingsStore.updateHistorySyncCursor(newCursorMs, nowMs)
@@ -98,23 +148,10 @@ class ListeningHistorySyncer(
                 fetchedItems = fetchedItems.size,
                 matchedSeededPlays = matchedTotal,
                 newPlayEventsSaved = 0,
-                sessionsCreatedOrUpdated = 0,
+                sessionsCreatedOrUpdated = grouped.sessionsToUpsert.size,
                 usedMockData = mockDevModeEnabled,
+                sessionsCoalesced = grouped.sessionIdsToDelete.size,
             )
-        }
-
-        val grouped = groupPlaysIntoSessions(
-            newPlays = matchedNewPlays,
-            existingPendingSessions = existingSessions.filter { it.status == RankingSessionEntity.STATUS_PENDING },
-            existingEvents = existingEvents,
-        )
-
-        // Persist sessions & play events
-        if (grouped.sessionsToUpsert.isNotEmpty()) {
-            rankerDao.insertSessions(grouped.sessionsToUpsert)
-        }
-        if (grouped.eventsToInsert.isNotEmpty()) {
-            rankerDao.insertPlayEvents(grouped.eventsToInsert)
         }
 
         // Update listening telemetry ONLY (playCount + lastPlayedAt) — never touch elo or RD!
@@ -141,107 +178,254 @@ class ListeningHistorySyncer(
             newPlayEventsSaved = grouped.eventsToInsert.size,
             sessionsCreatedOrUpdated = grouped.sessionsToUpsert.size,
             usedMockData = mockDevModeEnabled,
+            sessionsCoalesced = grouped.sessionIdsToDelete.size,
         )
     }
 
     companion object {
         const val SESSION_GAP_MS = 45L * 60L * 1000L // 45 minutes
         const val DEDUP_WINDOW_MS = 45L * 1000L // +-45 seconds
+        const val MIN_BATCH_TRACKS = 30
+        const val MAX_BATCH_TRACKS = 50
 
         data class GroupedSessionResult(
             val sessionsToUpsert: List<RankingSessionEntity>,
             val eventsToInsert: List<PlayEventEntity>,
+            val sessionReassignments: Map<String, String> = emptyMap(),
+            val sessionIdsToDelete: List<String> = emptyList(),
+        )
+
+        private data class WorkingSession(
+            var entity: RankingSessionEntity,
+            val trackIds: MutableSet<String>,
+            val existedInDb: Boolean,
+            var dirty: Boolean,
         )
 
         /**
-         * Pure 45-minute session grouper:
-         * - Contiguous plays separated by <= 45 minutes merge into the same session
-         * - If a cluster starts within 45 minutes of an existing PENDING session's `endedAt`,
-         *   it extends that pending session instead of creating a fragmented duplicate.
+         * Two-stage session grouper:
+         * 1. **45-minute natural clustering**: contiguous plays separated by <= 45 minutes form a
+         *    cluster and extend any unstarted PENDING session within 45 minutes (or overlapping).
+         * 2. **Small-session batch coalescing**: any unstarted PENDING sessions (`comparisonsDone == 0`)
+         *    below [minBatchTracks] (default 30) distinct tracks are coalesced chronologically into
+         *    batches targeting `[minBatchTracks..maxBatchTracks]` (30–50 distinct tracks).
+         *    Sessions already `>= minBatchTracks` or already partially ranked (`comparisonsDone > 0`)
+         *    are left untouched.
          */
         fun groupPlaysIntoSessions(
             newPlays: List<Pair<String, Long>>,
             existingPendingSessions: List<RankingSessionEntity>,
             existingEvents: List<PlayEventEntity>,
+            minBatchTracks: Int = MIN_BATCH_TRACKS,
+            maxBatchTracks: Int = MAX_BATCH_TRACKS,
         ): GroupedSessionResult {
-            if (newPlays.isEmpty()) return GroupedSessionResult(emptyList(), emptyList())
+            val effectiveMin = minBatchTracks.coerceAtLeast(1)
+            val effectiveMax = maxBatchTracks.coerceAtLeast(effectiveMin)
 
-            val sorted = newPlays.sortedBy { it.second }
-            val clusters = mutableListOf<MutableList<Pair<String, Long>>>()
-
-            for (play in sorted) {
-                val current = clusters.lastOrNull()
-                if (current == null || play.second - current.last().second > SESSION_GAP_MS) {
-                    clusters.add(mutableListOf(play))
-                } else {
-                    current.add(play)
-                }
-            }
-
-            val pendingById = existingPendingSessions.associateBy { it.sessionId }.toMutableMap()
             val trackIdsBySession = existingEvents
                 .filter { !it.sessionId.isNullOrBlank() }
                 .groupBy { it.sessionId!! }
                 .mapValues { (_, list) -> list.map { it.trackId }.toMutableSet() }
                 .toMutableMap()
 
-            val sessionsToUpsert = linkedMapOf<String, RankingSessionEntity>()
+            val workingById = LinkedHashMap<String, WorkingSession>()
+            for (pending in existingPendingSessions) {
+                val existingTracks = trackIdsBySession.getOrPut(pending.sessionId) { mutableSetOf() }
+                workingById[pending.sessionId] = WorkingSession(
+                    entity = pending,
+                    trackIds = existingTracks,
+                    existedInDb = true,
+                    dirty = false,
+                )
+            }
+
             val eventsToInsert = mutableListOf<PlayEventEntity>()
 
-            for (cluster in clusters) {
-                val clusterStart = cluster.first().second
-                val clusterEnd = cluster.last().second
+            // Stage 1: 45-minute contiguous play clustering
+            if (newPlays.isNotEmpty()) {
+                val sorted = newPlays.sortedBy { it.second }
+                val clusters = mutableListOf<MutableList<Pair<String, Long>>>()
 
-                val mergeTarget = pendingById.values.firstOrNull { pending ->
-                    val closeAfterEnd = clusterStart >= pending.startedAt &&
-                        (clusterStart - pending.endedAt) <= SESSION_GAP_MS
-                    val closeBeforeStart = clusterEnd <= pending.endedAt &&
-                        (pending.startedAt - clusterEnd) <= SESSION_GAP_MS
-                    val overlaps = clusterStart <= pending.endedAt && clusterEnd >= pending.startedAt
-                    closeAfterEnd || closeBeforeStart || overlaps
+                for (play in sorted) {
+                    val current = clusters.lastOrNull()
+                    if (current == null || play.second - current.last().second > SESSION_GAP_MS) {
+                        clusters.add(mutableListOf(play))
+                    } else {
+                        current.add(play)
+                    }
                 }
 
-                val sessionId = mergeTarget?.sessionId ?: "sess_${clusterStart}_${UUID.randomUUID().toString().take(6)}"
-                val trackSet = trackIdsBySession.getOrPut(sessionId) { mutableSetOf() }
-                cluster.forEach { trackSet.add(it.first) }
+                for (cluster in clusters) {
+                    val clusterStart = cluster.first().second
+                    val clusterEnd = cluster.last().second
 
-                val updatedSession = if (mergeTarget != null) {
-                    mergeTarget.copy(
-                        startedAt = minOf(mergeTarget.startedAt, clusterStart),
-                        endedAt = maxOf(mergeTarget.endedAt, clusterEnd),
-                        trackCount = trackSet.size,
-                    )
-                } else {
-                    RankingSessionEntity(
-                        sessionId = sessionId,
-                        startedAt = clusterStart,
-                        endedAt = clusterEnd,
-                        status = RankingSessionEntity.STATUS_PENDING,
-                        trackCount = trackSet.size,
-                        comparisonsDone = 0,
-                    )
-                }
+                    val mergeTarget = workingById.values.firstOrNull { w ->
+                        if (w.entity.comparisonsDone > 0) return@firstOrNull false
+                        val pending = w.entity
+                        val closeAfterEnd = clusterStart >= pending.startedAt &&
+                            (clusterStart - pending.endedAt) <= SESSION_GAP_MS
+                        val closeBeforeStart = clusterEnd <= pending.endedAt &&
+                            (pending.startedAt - clusterEnd) <= SESSION_GAP_MS
+                        val overlaps = clusterStart <= pending.endedAt && clusterEnd >= pending.startedAt
+                        closeAfterEnd || closeBeforeStart || overlaps
+                    }
 
-                pendingById[sessionId] = updatedSession
-                sessionsToUpsert[sessionId] = updatedSession
+                    val sessionId = mergeTarget?.entity?.sessionId
+                        ?: "sess_${clusterStart}_${UUID.randomUUID().toString().take(6)}"
 
-                for ((trackId, playedAt) in cluster) {
-                    eventsToInsert.add(
-                        PlayEventEntity(
-                            trackId = trackId,
-                            playedAt = playedAt,
-                            sessionId = sessionId,
-                            source = PlayEventEntity.SOURCE_SPOTIFY_API,
-                            isRanked = false,
-                        ),
-                    )
+                    val working = if (mergeTarget != null) {
+                        cluster.forEach { mergeTarget.trackIds.add(it.first) }
+                        mergeTarget.entity = mergeTarget.entity.copy(
+                            startedAt = minOf(mergeTarget.entity.startedAt, clusterStart),
+                            endedAt = maxOf(mergeTarget.entity.endedAt, clusterEnd),
+                            trackCount = mergeTarget.trackIds.size,
+                        )
+                        mergeTarget.dirty = true
+                        mergeTarget
+                    } else {
+                        val set = cluster.map { it.first }.toMutableSet()
+                        val created = WorkingSession(
+                            entity = RankingSessionEntity(
+                                sessionId = sessionId,
+                                startedAt = clusterStart,
+                                endedAt = clusterEnd,
+                                status = RankingSessionEntity.STATUS_PENDING,
+                                trackCount = set.size,
+                                comparisonsDone = 0,
+                            ),
+                            trackIds = set,
+                            existedInDb = false,
+                            dirty = true,
+                        )
+                        workingById[sessionId] = created
+                        created
+                    }
+
+                    for ((trackId, playedAt) in cluster) {
+                        eventsToInsert.add(
+                            PlayEventEntity(
+                                trackId = trackId,
+                                playedAt = playedAt,
+                                sessionId = working.entity.sessionId,
+                                source = PlayEventEntity.SOURCE_SPOTIFY_API,
+                                isRanked = false,
+                            ),
+                        )
+                    }
                 }
             }
 
+            // Stage 2: Coalesce unstarted sessions below `effectiveMin` (30) into 30–50 track batches
+            val absorbedInto = LinkedHashMap<String, String>()
+            val dbSessionIdsToDelete = linkedSetOf<String>()
+
+            if (effectiveMin > 1) {
+                val chronological = workingById.values.sortedWith(
+                    compareBy<WorkingSession> { it.entity.startedAt }.thenBy { it.entity.sessionId },
+                )
+                val openSmallBuckets = mutableListOf<WorkingSession>()
+
+                for (session in chronological) {
+                    if (session.entity.comparisonsDone > 0) continue
+                    val distinctCount = effectiveTrackCount(session)
+                    if (distinctCount >= effectiveMin) continue
+
+                    // Find the oldest open <30 bucket that can absorb this session within <= maxBatchTracks
+                    val targetIdx = openSmallBuckets.indexOfFirst { bucket ->
+                        combinedDistinctCount(bucket, session) <= effectiveMax
+                    }
+
+                    if (targetIdx >= 0) {
+                        val target = openSmallBuckets[targetIdx]
+                        target.trackIds.addAll(session.trackIds)
+                        val newCount = if (target.trackIds.isNotEmpty()) {
+                            target.trackIds.size
+                        } else {
+                            target.entity.trackCount + session.entity.trackCount
+                        }
+                        target.entity = target.entity.copy(
+                            startedAt = minOf(target.entity.startedAt, session.entity.startedAt),
+                            endedAt = maxOf(target.entity.endedAt, session.entity.endedAt),
+                            trackCount = newCount,
+                        )
+                        target.dirty = true
+
+                        val absorbedId = session.entity.sessionId
+                        val targetId = target.entity.sessionId
+                        absorbedInto[absorbedId] = targetId
+                        if (session.existedInDb) {
+                            dbSessionIdsToDelete.add(absorbedId)
+                        }
+                        workingById.remove(absorbedId)
+
+                        // Once a bucket reaches >= 30 tracks, close it so future plays start a new batch
+                        if (newCount >= effectiveMin) {
+                            openSmallBuckets.removeAt(targetIdx)
+                        }
+                    } else {
+                        openSmallBuckets.add(session)
+                    }
+                }
+            }
+
+            fun resolveFinalId(id: String): String {
+                var current = id
+                var guard = 0
+                while (current in absorbedInto && guard < 100) {
+                    current = absorbedInto.getValue(current)
+                    guard++
+                }
+                return current
+            }
+
+            val remappedEvents = if (absorbedInto.isEmpty()) {
+                eventsToInsert
+            } else {
+                eventsToInsert.map { ev ->
+                    val sid = ev.sessionId
+                    if (sid != null && sid in absorbedInto) {
+                        ev.copy(sessionId = resolveFinalId(sid))
+                    } else {
+                        ev
+                    }
+                }
+            }
+
+            val dbReassignments = LinkedHashMap<String, String>()
+            for (deletedId in dbSessionIdsToDelete) {
+                val finalTarget = resolveFinalId(deletedId)
+                if (finalTarget != deletedId) {
+                    dbReassignments[deletedId] = finalTarget
+                }
+            }
+
+            val sessionsToUpsert = workingById.values
+                .filter { it.dirty }
+                .sortedBy { it.entity.startedAt }
+                .map { it.entity }
+
             return GroupedSessionResult(
-                sessionsToUpsert = sessionsToUpsert.values.toList(),
-                eventsToInsert = eventsToInsert,
+                sessionsToUpsert = sessionsToUpsert,
+                eventsToInsert = remappedEvents,
+                sessionReassignments = dbReassignments,
+                sessionIdsToDelete = dbSessionIdsToDelete.toList(),
             )
+        }
+
+        private fun effectiveTrackCount(session: WorkingSession): Int =
+            if (session.trackIds.isNotEmpty()) session.trackIds.size else session.entity.trackCount
+
+        private fun combinedDistinctCount(a: WorkingSession, b: WorkingSession): Int {
+            if (a.trackIds.isEmpty() && b.trackIds.isEmpty()) {
+                return a.entity.trackCount + b.entity.trackCount
+            }
+            var overlap = 0
+            for (id in b.trackIds) {
+                if (id in a.trackIds) overlap++
+            }
+            val countA = effectiveTrackCount(a)
+            val countB = effectiveTrackCount(b)
+            return countA + countB - overlap
         }
     }
 }
