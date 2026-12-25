@@ -128,6 +128,7 @@ class AppSettingsStore(
         val P3_OVERPLAY_THRESHOLD = intPreferencesKey("phase3_overplay_threshold")
         val P3_EAR_FATIGUE_WINDOW_DAYS = intPreferencesKey("phase3_ear_fatigue_window_days")
         val P3_RECENT_BOOST_WINDOW_DAYS = intPreferencesKey("phase3_recent_boost_window_days")
+        val P3_TIME_DECAY_RATIO = doublePreferencesKey("phase3_time_decay_ratio")
         val P3_BOOST_CURVE_TYPE = stringPreferencesKey("phase3_boost_curve_type")
         val P3_T1_BOUNDARY = doublePreferencesKey("phase3_t1_boundary")
         val P3_T2_BOUNDARY = doublePreferencesKey("phase3_t2_boundary")
@@ -228,6 +229,7 @@ class AppSettingsStore(
                     ?: Phase3TuningConfig.DEFAULT_EAR_FATIGUE_WINDOW_DAYS,
                 recentBoostWindowDays = prefs[Keys.P3_RECENT_BOOST_WINDOW_DAYS]
                     ?: Phase3TuningConfig.DEFAULT_RECENT_BOOST_WINDOW_DAYS,
+                timeDecayRatio = Phase3TuningConfig.normalizeTimeDecayRatio(prefs[Keys.P3_TIME_DECAY_RATIO]),
                 boostCurveType = Phase3TuningConfig.normalizeBoostCurve(prefs[Keys.P3_BOOST_CURVE_TYPE]),
                 tier1Boundary = prefs[Keys.P3_T1_BOUNDARY] ?: 1600.0,
                 tier2Boundary = prefs[Keys.P3_T2_BOUNDARY] ?: 1400.0,
@@ -380,6 +382,7 @@ class AppSettingsStore(
             it[Keys.P3_OVERPLAY_THRESHOLD] = config.overplayThresholdPlays
             it[Keys.P3_EAR_FATIGUE_WINDOW_DAYS] = config.earFatigueWindowDays.coerceIn(1, 3650)
             it[Keys.P3_RECENT_BOOST_WINDOW_DAYS] = config.recentBoostWindowDays.coerceIn(1, 3650)
+            it[Keys.P3_TIME_DECAY_RATIO] = Phase3TuningConfig.normalizeTimeDecayRatio(config.timeDecayRatio)
             it[Keys.P3_BOOST_CURVE_TYPE] = Phase3TuningConfig.normalizeBoostCurve(config.boostCurveType)
             it[Keys.P3_T1_BOUNDARY] = config.tier1Boundary
             it[Keys.P3_T2_BOUNDARY] = config.tier2Boundary

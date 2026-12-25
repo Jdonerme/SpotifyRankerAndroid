@@ -131,10 +131,22 @@ class EffectiveRotationSyncEngine(
         }
 
         val allTracks = rankerDao.getAllTracksOnce()
-        val boostSinceMs = EffectiveScoreEngine.windowStartMs(tuning.recentBoostWindowDays)
-        val recentPlaysByTrack = rankerDao.getRecentPlayCountsSinceOnce(boostSinceMs)
-            .associate { it.trackId to it.recentPlays }
-        val fatigueSinceMs = EffectiveScoreEngine.windowStartMs(tuning.earFatigueWindowDays)
+        val nowMs = System.currentTimeMillis()
+        val boostSinceMs = EffectiveScoreEngine.windowStartMs(tuning.recentBoostWindowDays, nowMs)
+        val boostRows = rankerDao.getRecentPlayTimestampsSinceOnce(boostSinceMs)
+        val recentPlaysByTrack = HashMap<String, Int>()
+        val weightedPlaysByTrack = HashMap<String, Double>()
+        for (row in boostRows) {
+            val weight = EffectiveScoreEngine.computePlayTimeDecayWeight(
+                playedAtMs = row.playedAt,
+                windowDays = tuning.recentBoostWindowDays,
+                decayRatio = tuning.timeDecayRatio,
+                nowMs = nowMs,
+            )
+            recentPlaysByTrack[row.trackId] = (recentPlaysByTrack[row.trackId] ?: 0) + 1
+            weightedPlaysByTrack[row.trackId] = (weightedPlaysByTrack[row.trackId] ?: 0.0) + weight
+        }
+        val fatigueSinceMs = EffectiveScoreEngine.windowStartMs(tuning.earFatigueWindowDays, nowMs)
         val fatiguePlaysByTrack = if (tuning.earFatigueWindowDays == tuning.recentBoostWindowDays) {
             recentPlaysByTrack
         } else {
@@ -152,6 +164,7 @@ class EffectiveRotationSyncEngine(
             initialSnapshotId = initialSnapshotId,
             usedMockData = mockDevModeEnabled,
             fatiguePlaysByTrack = fatiguePlaysByTrack,
+            weightedPlaysByTrack = weightedPlaysByTrack,
         )
     }
 
@@ -368,6 +381,7 @@ class EffectiveRotationSyncEngine(
             initialSnapshotId: String? = null,
             usedMockData: Boolean = false,
             fatiguePlaysByTrack: Map<String, Int> = recentPlaysByTrack,
+            weightedPlaysByTrack: Map<String, Double>? = null,
         ): EffectiveRotationPlan {
             val cleanConfig = config.sanitized()
             val topN = cleanConfig.topN
@@ -379,12 +393,15 @@ class EffectiveRotationSyncEngine(
                 }
                 .map { track ->
                     val recentPlays = recentPlaysByTrack[track.trackId] ?: 0
+                    val weightedPlays = weightedPlaysByTrack?.get(track.trackId)
+                        ?: if (weightedPlaysByTrack != null) 0.0 else recentPlays.toDouble()
                     val fatiguePlays = fatiguePlaysByTrack[track.trackId] ?: 0
                     val breakdown = EffectiveScoreEngine.compute(
                         track = track,
                         recentPlays = recentPlays,
                         tuning = tuning,
                         fatiguePlays = fatiguePlays,
+                        weightedRecentPlays = weightedPlays,
                     )
                     track to breakdown
                 }

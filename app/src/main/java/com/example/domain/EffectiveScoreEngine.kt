@@ -12,6 +12,7 @@ data class EffectiveScoreBreakdown(
     val recentPlays: Int,
     val fatiguePlays: Int = recentPlays,
     val isOverplayed: Boolean = false,
+    val weightedRecentPlays: Double = recentPlays.toDouble(),
 ) {
     val netDynamicDelta: Double
         get() = momentumBoost
@@ -22,29 +23,34 @@ data class EffectiveScoreBreakdown(
  *
  * - **Effective Sort Score** (`pureElo + RecentPlayBoost`): strictly reflects pure Elo plus
  *   an uncapped, configurable lift from recent plays computed dynamically over
- *   `recentBoostWindowDays` (default 180d):
- *   - `LOG` (default): `weight * ln(1 + plays)` (gentle uncapped diminishing returns)
- *   - `SQRT`: `weight * sqrt(plays)`
- *   - `LINEAR`: `weight * plays`
+ *   `recentBoostWindowDays` (default 180d) with normalized logarithmic recency decay:
+ *   - Each play weight decays from `1.0` today down to `1 / timeDecayRatio` at the end of the
+ *     window via `decayProgress = ln(1 + 9u) / ln(10)` (where `u` is normalized age in `0..1`).
+ *   - `LOG` (default): `weight * ln(1 + weightedPlays)` (gentle uncapped diminishing returns)
+ *   - `SQRT`: `weight * sqrt(weightedPlays)`
+ *   - `LINEAR`: `weight * weightedPlays`
  *   Never penalizes overplay and never mixes in rediscovery boosts.
- * - **Ear Fatigue Flag** (`isOverplayed`): computed independently from plays within
+ * - **Ear Fatigue Flag** (`isOverplayed`): computed independently from raw unweighted plays within
  *   `earFatigueWindowDays` (default 60d) against `overplayThresholdPlays`.
  * - **Discovery Gap** (`computeDiscoveryGap`): standalone metric used strictly on the
  *   Suggestions tab for music rediscovery.
  */
 object EffectiveScoreEngine {
     private const val MS_PER_DAY = 86_400_000L
+    private val LN_10 = ln(10.0)
 
     fun compute(
         track: TrackEloEntity,
         recentPlays: Int,
         tuning: Phase3TuningConfig,
         fatiguePlays: Int = recentPlays,
+        weightedRecentPlays: Double = recentPlays.toDouble(),
     ): EffectiveScoreBreakdown = compute(
         pureElo = track.elo,
         recentPlays = recentPlays,
         tuning = tuning,
         fatiguePlays = fatiguePlays,
+        weightedRecentPlays = weightedRecentPlays,
     )
 
     fun compute(
@@ -52,13 +58,19 @@ object EffectiveScoreEngine {
         recentPlays: Int,
         tuning: Phase3TuningConfig,
         fatiguePlays: Int = recentPlays,
+        weightedRecentPlays: Double = recentPlays.toDouble(),
     ): EffectiveScoreBreakdown {
         val safeBoostPlays = recentPlays.coerceAtLeast(0)
+        val safeWeightedPlays = if (weightedRecentPlays.isNaN() || weightedRecentPlays.isInfinite()) {
+            0.0
+        } else {
+            weightedRecentPlays.coerceAtLeast(0.0)
+        }
         val safeFatiguePlays = fatiguePlays.coerceAtLeast(0)
         val w1 = tuning.momentumWeightW1.coerceAtLeast(0.0)
 
         val momentumBoost = computeBoostPoints(
-            plays = safeBoostPlays,
+            weightedPlays = safeWeightedPlays,
             weight = w1,
             curveType = tuning.boostCurveType,
         )
@@ -71,21 +83,85 @@ object EffectiveScoreEngine {
             recentPlays = safeBoostPlays,
             fatiguePlays = safeFatiguePlays,
             isOverplayed = safeFatiguePlays > tuning.overplayThresholdPlays,
+            weightedRecentPlays = safeWeightedPlays,
         )
+    }
+
+    /**
+     * Normalized logarithmic recency weight for a single play timestamp inside `windowDays`.
+     *
+     * - Today (`age <= 0`): `1.0`
+     * - End of window (`age == windowDays`): `1.0 / safeRatio` (so a play today counts `safeRatio×` as much)
+     * - Outside window (`age > windowDays`): `0.0`
+     * - `decayRatio <= 1.0`: flat `1.0` inside the window (decay disabled)
+     */
+    fun computePlayTimeDecayWeight(
+        playedAtMs: Long,
+        windowDays: Int,
+        decayRatio: Double,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Double {
+        val safeWindowDays = windowDays.coerceIn(1, 3650)
+        val windowMs = safeWindowDays.toDouble() * MS_PER_DAY.toDouble()
+        val ageMs = (nowMs - playedAtMs).toDouble()
+        if (ageMs > windowMs) return 0.0
+
+        val safeRatio = Phase3TuningConfig.normalizeTimeDecayRatio(decayRatio)
+        if (safeRatio <= 1.0) return 1.0
+
+        val u = (ageMs / windowMs).coerceIn(0.0, 1.0)
+        val decayProgress = ln(1.0 + 9.0 * u) / LN_10
+        return (1.0 - (1.0 - 1.0 / safeRatio) * decayProgress).coerceIn(1.0 / safeRatio, 1.0)
+    }
+
+    /**
+     * Sums recency-decayed weights across all play timestamps within `windowDays`.
+     */
+    fun computeWeightedPlays(
+        playTimestampsMs: List<Long>,
+        windowDays: Int,
+        decayRatio: Double,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Double {
+        if (playTimestampsMs.isEmpty()) return 0.0
+        var total = 0.0
+        for (ts in playTimestampsMs) {
+            total += computePlayTimeDecayWeight(
+                playedAtMs = ts,
+                windowDays = windowDays,
+                decayRatio = decayRatio,
+                nowMs = nowMs,
+            )
+        }
+        return total
     }
 
     fun computeBoostPoints(
         plays: Int,
         weight: Double,
         curveType: String = Phase3TuningConfig.BOOST_CURVE_LOGARITHMIC,
+    ): Double = computeBoostPoints(
+        weightedPlays = plays.coerceAtLeast(0).toDouble(),
+        weight = weight,
+        curveType = curveType,
+    )
+
+    fun computeBoostPoints(
+        weightedPlays: Double,
+        weight: Double,
+        curveType: String = Phase3TuningConfig.BOOST_CURVE_LOGARITHMIC,
     ): Double {
-        val safePlays = plays.coerceAtLeast(0)
+        val safePlays = if (weightedPlays.isNaN() || weightedPlays.isInfinite()) {
+            0.0
+        } else {
+            weightedPlays.coerceAtLeast(0.0)
+        }
         val safeWeight = weight.coerceAtLeast(0.0)
-        if (safePlays == 0 || safeWeight == 0.0) return 0.0
+        if (safePlays == 0.0 || safeWeight == 0.0) return 0.0
         return when (Phase3TuningConfig.normalizeBoostCurve(curveType)) {
-            Phase3TuningConfig.BOOST_CURVE_SQRT -> safeWeight * sqrt(safePlays.toDouble())
-            Phase3TuningConfig.BOOST_CURVE_LINEAR -> safeWeight * safePlays.toDouble()
-            else -> safeWeight * ln(1.0 + safePlays.toDouble())
+            Phase3TuningConfig.BOOST_CURVE_SQRT -> safeWeight * sqrt(safePlays)
+            Phase3TuningConfig.BOOST_CURVE_LINEAR -> safeWeight * safePlays
+            else -> safeWeight * ln(1.0 + safePlays)
         }
     }
 

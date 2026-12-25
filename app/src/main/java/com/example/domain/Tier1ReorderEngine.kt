@@ -128,11 +128,29 @@ class Tier1ReorderEngine(
         }
 
         val allDbTracks = rankerDao.getAllTracksOnce().associateBy { it.trackId }
-        val recentPlaysByTrack = if (useEffectiveScore) {
-            val sinceMs = EffectiveScoreEngine.windowStartMs(tuning.recentBoostWindowDays)
-            rankerDao.getRecentPlayCountsSinceOnce(sinceMs).associate { it.trackId to it.recentPlays }
+        val recentPlaysByTrack: Map<String, Int>
+        val weightedPlaysByTrack: Map<String, Double>?
+        if (useEffectiveScore) {
+            val nowMs = System.currentTimeMillis()
+            val sinceMs = EffectiveScoreEngine.windowStartMs(tuning.recentBoostWindowDays, nowMs)
+            val rows = rankerDao.getRecentPlayTimestampsSinceOnce(sinceMs)
+            val counts = HashMap<String, Int>()
+            val weighted = HashMap<String, Double>()
+            for (row in rows) {
+                val weight = EffectiveScoreEngine.computePlayTimeDecayWeight(
+                    playedAtMs = row.playedAt,
+                    windowDays = tuning.recentBoostWindowDays,
+                    decayRatio = tuning.timeDecayRatio,
+                    nowMs = nowMs,
+                )
+                counts[row.trackId] = (counts[row.trackId] ?: 0) + 1
+                weighted[row.trackId] = (weighted[row.trackId] ?: 0.0) + weight
+            }
+            recentPlaysByTrack = counts
+            weightedPlaysByTrack = weighted
         } else {
-            emptyMap()
+            recentPlaysByTrack = emptyMap()
+            weightedPlaysByTrack = null
         }
 
         val targetOrder = computeTargetOrder(
@@ -141,6 +159,7 @@ class Tier1ReorderEngine(
             recentPlaysByTrack = recentPlaysByTrack,
             tuning = tuning,
             useEffectiveScore = useEffectiveScore,
+            weightedPlaysByTrack = weightedPlaysByTrack,
         )
 
         val (lisKept, moves) = planMinimalMoves(currentItems, targetOrder)
@@ -282,6 +301,7 @@ class Tier1ReorderEngine(
             recentPlaysByTrack: Map<String, Int>,
             tuning: Phase3TuningConfig,
             useEffectiveScore: Boolean,
+            weightedPlaysByTrack: Map<String, Double>? = null,
         ): List<IndexedPlaylistItem> {
             return currentItems.sortedWith(
                 compareByDescending<IndexedPlaylistItem> { item ->
@@ -289,10 +309,14 @@ class Tier1ReorderEngine(
                     if (entity == null) {
                         Double.NEGATIVE_INFINITY
                     } else if (useEffectiveScore) {
+                        val recentPlays = recentPlaysByTrack[item.trackId] ?: 0
+                        val weightedPlays = weightedPlaysByTrack?.get(item.trackId)
+                            ?: if (weightedPlaysByTrack != null) 0.0 else recentPlays.toDouble()
                         EffectiveScoreEngine.compute(
                             track = entity,
-                            recentPlays = recentPlaysByTrack[item.trackId] ?: 0,
+                            recentPlays = recentPlays,
                             tuning = tuning,
+                            weightedRecentPlays = weightedPlays,
                         ).effectiveScore
                     } else {
                         entity.elo

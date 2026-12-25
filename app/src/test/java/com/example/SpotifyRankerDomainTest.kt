@@ -521,6 +521,96 @@ class SpotifyRankerDomainTest {
     }
 
     @Test
+    fun `effectiveScoreEngine applies logarithmic time decay to boost while keeping fatigue unweighted`() {
+        val now = 1_750_000_000_000L
+        val dayMs = 86_400_000L
+        val windowDays = 180
+        val ratio = 5.0
+
+        val wDay0 = com.example.domain.EffectiveScoreEngine.computePlayTimeDecayWeight(now, windowDays, ratio, now)
+        val wDay30 = com.example.domain.EffectiveScoreEngine.computePlayTimeDecayWeight(now - 30 * dayMs, windowDays, ratio, now)
+        val wDay90 = com.example.domain.EffectiveScoreEngine.computePlayTimeDecayWeight(now - 90 * dayMs, windowDays, ratio, now)
+        val wDay180 = com.example.domain.EffectiveScoreEngine.computePlayTimeDecayWeight(now - 180 * dayMs, windowDays, ratio, now)
+        val wDay181 = com.example.domain.EffectiveScoreEngine.computePlayTimeDecayWeight(now - 181 * dayMs, windowDays, ratio, now)
+        val wNoDecay = com.example.domain.EffectiveScoreEngine.computePlayTimeDecayWeight(now - 180 * dayMs, windowDays, 1.0, now)
+
+        assertEquals(1.0, wDay0, 0.001)
+        assertEquals(0.20, wDay180, 0.001)
+        assertEquals(5.0, wDay0 / wDay180, 0.001)
+        assertTrue(wDay0 > wDay30 && wDay30 > wDay90 && wDay90 > wDay180)
+        assertEquals(0.68, wDay30, 0.02)
+        assertEquals(0.41, wDay90, 0.02)
+        assertEquals(0.0, wDay181, 0.0001)
+        assertEquals(1.0, wNoDecay, 0.0001)
+
+        val tuning = com.example.data.store.Phase3TuningConfig(
+            momentumWeightW1 = 15.0,
+            overplayThresholdPlays = 5,
+            earFatigueWindowDays = 60,
+            recentBoostWindowDays = windowDays,
+            timeDecayRatio = ratio,
+        )
+
+        val freshTimestamps = List(5) { now }
+        val oldTimestamps = List(5) { now - 180 * dayMs }
+        val freshWeighted = com.example.domain.EffectiveScoreEngine.computeWeightedPlays(freshTimestamps, windowDays, ratio, now)
+        val oldWeighted = com.example.domain.EffectiveScoreEngine.computeWeightedPlays(oldTimestamps, windowDays, ratio, now)
+
+        assertEquals(5.0, freshWeighted, 0.001)
+        assertEquals(1.0, oldWeighted, 0.001)
+
+        val freshBreakdown = com.example.domain.EffectiveScoreEngine.compute(
+            pureElo = 1500.0,
+            recentPlays = 5,
+            tuning = tuning,
+            fatiguePlays = 6,
+            weightedRecentPlays = freshWeighted,
+        )
+        val oldBreakdown = com.example.domain.EffectiveScoreEngine.compute(
+            pureElo = 1500.0,
+            recentPlays = 5,
+            tuning = tuning,
+            fatiguePlays = 0,
+            weightedRecentPlays = oldWeighted,
+        )
+
+        // 5 plays today: 15 * ln(1 + 5) = ~26.88; 5 plays at day 180: 15 * ln(1 + 1) = ~10.40
+        assertEquals(26.88, freshBreakdown.momentumBoost, 0.1)
+        assertEquals(10.40, oldBreakdown.momentumBoost, 0.1)
+        assertTrue(freshBreakdown.effectiveScore > oldBreakdown.effectiveScore)
+        // Ear fatigue remains driven by raw unweighted fatiguePlays
+        assertTrue(freshBreakdown.isOverplayed)
+        assertFalse(oldBreakdown.isOverplayed)
+
+        // EffectiveRotationSyncEngine ranks fresh plays ahead of equal-raw-count old plays
+        val trackOld = sampleTrackElo("t_old", "Old Plays", tier = 1, elo = 1500.0, rd = 100.0, matches = 5)
+        val trackFresh = sampleTrackElo("t_fresh", "Fresh Plays", tier = 1, elo = 1500.0, rd = 100.0, matches = 5)
+        val plan = com.example.domain.EffectiveRotationSyncEngine.computePlan(
+            allTracks = listOf(trackOld, trackFresh),
+            recentPlaysByTrack = mapOf("t_old" to 5, "t_fresh" to 5),
+            currentPlaylistTracks = emptyList(),
+            config = com.example.data.store.EffectiveRotationConfig(topN = 2),
+            tuning = tuning,
+            weightedPlaysByTrack = mapOf("t_old" to oldWeighted, "t_fresh" to freshWeighted),
+        )
+        assertEquals(listOf("t_fresh", "t_old"), plan.targetTopTracks.map { it.entity.trackId })
+
+        // Tier1ReorderEngine also respects weightedPlaysByTrack when sorting by Effective Score
+        val orderedItems = com.example.domain.Tier1ReorderEngine.computeTargetOrder(
+            currentItems = listOf(
+                com.example.domain.IndexedPlaylistItem(0, "t_old", trackOld.uri, "Old Plays", "Artist", false),
+                com.example.domain.IndexedPlaylistItem(1, "t_fresh", trackFresh.uri, "Fresh Plays", "Artist", false),
+            ),
+            tracksById = mapOf("t_old" to trackOld, "t_fresh" to trackFresh),
+            recentPlaysByTrack = mapOf("t_old" to 5, "t_fresh" to 5),
+            tuning = tuning,
+            useEffectiveScore = true,
+            weightedPlaysByTrack = mapOf("t_old" to oldWeighted, "t_fresh" to freshWeighted),
+        )
+        assertEquals(listOf("t_fresh", "t_old"), orderedItems.map { it.trackId })
+    }
+
+    @Test
     fun `eloMath applies asymmetric overplay loss shield to losses while preserving 100pct win Elo`() {
         val now = 1_700_000_000_000L
         val overplayed = sampleTrackElo("hot", "Overplayed Favorite", tier = 1, elo = 1600.0, rd = 100.0, matches = 5)

@@ -133,7 +133,13 @@ fun SettingsScreen(
     var p3OverplayThresholdInput by remember { mutableStateOf(state.settings.phase3Config.overplayThresholdPlays.toString()) }
     var p3EarFatigueWindowInput by remember { mutableStateOf(state.settings.phase3Config.earFatigueWindowDays.toString()) }
     var p3RecentBoostWindowInput by remember { mutableStateOf(state.settings.phase3Config.recentBoostWindowDays.toString()) }
-    var p3BoostCurveInput by remember { mutableStateOf(Phase3TuningConfig.normalizeBoostCurve(state.settings.phase3Config.boostCurveType)) }
+    var p3TimeDecayRatioInput by remember {
+        val ratio = state.settings.phase3Config.timeDecayRatio
+        mutableStateOf(
+            if (ratio == ratio.roundToInt().toDouble()) ratio.roundToInt().toString()
+            else String.format(java.util.Locale.US, "%.1f", ratio),
+        )
+    }
     var p3T1Input by remember { mutableStateOf(state.settings.phase3Config.tier1Boundary.roundToInt().toString()) }
     var p3T2Input by remember { mutableStateOf(state.settings.phase3Config.tier2Boundary.roundToInt().toString()) }
     var p3T3Input by remember { mutableStateOf(state.settings.phase3Config.tier3Boundary.roundToInt().toString()) }
@@ -199,7 +205,11 @@ fun SettingsScreen(
         p3OverplayThresholdInput = p3.overplayThresholdPlays.toString()
         p3EarFatigueWindowInput = p3.earFatigueWindowDays.toString()
         p3RecentBoostWindowInput = p3.recentBoostWindowDays.toString()
-        p3BoostCurveInput = Phase3TuningConfig.normalizeBoostCurve(p3.boostCurveType)
+        p3TimeDecayRatioInput = if (p3.timeDecayRatio == p3.timeDecayRatio.roundToInt().toDouble()) {
+            p3.timeDecayRatio.roundToInt().toString()
+        } else {
+            String.format(java.util.Locale.US, "%.1f", p3.timeDecayRatio)
+        }
         p3T1Input = p3.tier1Boundary.roundToInt().toString()
         p3T2Input = p3.tier2Boundary.roundToInt().toString()
         p3T3Input = p3.tier3Boundary.roundToInt().toString()
@@ -1180,69 +1190,67 @@ fun SettingsScreen(
                         testTag = "input_p3_w1",
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = "Boost Curve (Uncapped)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        val curves = listOf(
-                            Phase3TuningConfig.BOOST_CURVE_LOGARITHMIC to "Logarithmic",
-                            Phase3TuningConfig.BOOST_CURVE_SQRT to "Square Root",
-                            Phase3TuningConfig.BOOST_CURVE_LINEAR to "Linear",
-                        )
-                        curves.forEach { (curveId, label) ->
-                            val selected = p3BoostCurveInput == curveId
-                            FilterChip(
-                                selected = selected,
-                                onClick = { p3BoostCurveInput = curveId },
-                                label = {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1,
-                                    )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = studio.skyContainer,
-                                    selectedLabelColor = studio.sky,
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("p3_boost_curve_${curveId.lowercase()}"),
-                            )
-                        }
-                    }
-                    val previewWeight = p3RecentBoostInput.toDoubleOrNull()?.coerceIn(0.0, 200.0)
-                        ?: state.settings.phase3Config.momentumWeightW1
-                    val p5 = EffectiveScoreEngine.computeBoostPoints(5, previewWeight, p3BoostCurveInput).roundToInt()
-                    val p20 = EffectiveScoreEngine.computeBoostPoints(20, previewWeight, p3BoostCurveInput).roundToInt()
-                    val p50 = EffectiveScoreEngine.computeBoostPoints(50, previewWeight, p3BoostCurveInput).roundToInt()
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = when (p3BoostCurveInput) {
-                            Phase3TuningConfig.BOOST_CURVE_SQRT ->
-                                "Formula: weight × √plays · Preview: 5 plays = +$p5, 20 = +$p20, 50 = +$p50 pts"
-                            Phase3TuningConfig.BOOST_CURVE_LINEAR ->
-                                "Formula: weight × plays · Preview: 5 plays = +$p5, 20 = +$p20, 50 = +$p50 pts"
-                            else ->
-                                "Formula: weight × ln(1 + plays) · Preview: 5 plays = +$p5, 20 = +$p20, 50 = +$p50 pts"
-                        },
-                        style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
-                        color = studio.sky,
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
                     LabeledNumberSetting(
                         label = "Recent Listening Boost Window (days)",
                         value = p3RecentBoostWindowInput,
                         onValueChange = { p3RecentBoostWindowInput = it },
                         helper = "Past days of Spotify listens counted toward the uncapped Recent Play Boost (default 180d).",
                         testTag = "input_p3_boost_window",
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LabeledNumberSetting(
+                        label = "Recency Decay Ratio",
+                        value = p3TimeDecayRatioInput,
+                        onValueChange = { p3TimeDecayRatioInput = it },
+                        helper = "How many times more a play today counts than one at the end of the window, decaying logarithmically (default 5; set to 1 for no decay).",
+                        testTag = "input_p3_time_decay_ratio",
+                    )
+                    val previewWeight = p3RecentBoostInput.toDoubleOrNull()?.coerceIn(0.0, 200.0)
+                        ?: state.settings.phase3Config.momentumWeightW1
+                    val previewWindowDays = (p3RecentBoostWindowInput.toIntOrNull()
+                        ?: state.settings.phase3Config.recentBoostWindowDays).coerceIn(1, 3650)
+                    val previewRatio = Phase3TuningConfig.normalizeTimeDecayRatio(
+                        p3TimeDecayRatioInput.toDoubleOrNull() ?: state.settings.phase3Config.timeDecayRatio,
+                    )
+                    val midDay = (previewWindowDays / 2).coerceAtLeast(1)
+                    val msPerDay = 86_400_000L
+                    val previewNowMs = previewWindowDays.toLong() * msPerDay
+                    val wMid = EffectiveScoreEngine.computePlayTimeDecayWeight(
+                        playedAtMs = previewNowMs - midDay.toLong() * msPerDay,
+                        windowDays = previewWindowDays,
+                        decayRatio = previewRatio,
+                        nowMs = previewNowMs,
+                    )
+                    val wEnd = EffectiveScoreEngine.computePlayTimeDecayWeight(
+                        playedAtMs = previewNowMs - previewWindowDays.toLong() * msPerDay,
+                        windowDays = previewWindowDays,
+                        decayRatio = previewRatio,
+                        nowMs = previewNowMs,
+                    )
+                    val p5Today = EffectiveScoreEngine.computeBoostPoints(5.0, previewWeight).roundToInt()
+                    val p20Today = EffectiveScoreEngine.computeBoostPoints(20.0, previewWeight).roundToInt()
+                    val p50Today = EffectiveScoreEngine.computeBoostPoints(50.0, previewWeight).roundToInt()
+                    val p5End = EffectiveScoreEngine.computeBoostPoints(5.0 * wEnd, previewWeight).roundToInt()
+                    val p20End = EffectiveScoreEngine.computeBoostPoints(20.0 * wEnd, previewWeight).roundToInt()
+                    val p50End = EffectiveScoreEngine.computeBoostPoints(50.0 * wEnd, previewWeight).roundToInt()
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = String.format(
+                            java.util.Locale.US,
+                            "Decay weight: Day 0 = 1.00 · Day %d = %.2f · Day %d = %.2f",
+                            midDay,
+                            wMid,
+                            previewWindowDays,
+                            wEnd,
+                        ),
+                        style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                        color = studio.sky,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Boost (weight × ln(1 + weighted)): Today 5=+$p5Today, 20=+$p20Today, 50=+$p50Today · Day $previewWindowDays: 5=+$p5End, 20=+$p20End, 50=+$p50End pts",
+                        style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -1355,7 +1363,10 @@ fun SettingsScreen(
                                         overplayThresholdPlays = p3OverplayThresholdInput.toIntOrNull() ?: fallback.overplayThresholdPlays,
                                         earFatigueWindowDays = p3EarFatigueWindowInput.toIntOrNull() ?: fallback.earFatigueWindowDays,
                                         recentBoostWindowDays = p3RecentBoostWindowInput.toIntOrNull() ?: fallback.recentBoostWindowDays,
-                                        boostCurveType = p3BoostCurveInput,
+                                        timeDecayRatio = Phase3TuningConfig.normalizeTimeDecayRatio(
+                                            p3TimeDecayRatioInput.toDoubleOrNull() ?: fallback.timeDecayRatio,
+                                        ),
+                                        boostCurveType = Phase3TuningConfig.BOOST_CURVE_LOGARITHMIC,
                                         tier1Boundary = p3T1Input.toDoubleOrNull() ?: fallback.tier1Boundary,
                                         tier2Boundary = p3T2Input.toDoubleOrNull() ?: fallback.tier2Boundary,
                                         tier3Boundary = p3T3Input.toDoubleOrNull() ?: fallback.tier3Boundary,

@@ -458,6 +458,7 @@ class SettingsViewModel(
                 overplayThresholdPlays = config.overplayThresholdPlays.coerceIn(1, 50),
                 earFatigueWindowDays = config.earFatigueWindowDays.coerceIn(1, 3650),
                 recentBoostWindowDays = config.recentBoostWindowDays.coerceIn(1, 3650),
+                timeDecayRatio = Phase3TuningConfig.normalizeTimeDecayRatio(config.timeDecayRatio),
                 boostCurveType = Phase3TuningConfig.normalizeBoostCurve(config.boostCurveType),
                 hysteresisBufferElo = config.hysteresisBufferElo.coerceIn(0.0, 200.0),
                 minMatchesForTierMove = config.minMatchesForTierMove.coerceIn(1, 50),

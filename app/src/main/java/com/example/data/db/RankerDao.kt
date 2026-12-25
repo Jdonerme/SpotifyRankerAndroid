@@ -25,6 +25,11 @@ data class TrackRecentPlayRow(
     val recentPlays: Int,
 )
 
+data class TrackPlayTimestampRow(
+    val trackId: String,
+    val playedAt: Long,
+)
+
 @Dao
 interface RankerDao {
     @Query(
@@ -86,6 +91,12 @@ interface RankerDao {
 
     @Query("SELECT trackId, COUNT(*) AS recentPlays FROM play_event WHERE playedAt >= :sinceMs GROUP BY trackId")
     suspend fun getRecentPlayCountsSinceOnce(sinceMs: Long): List<TrackRecentPlayRow>
+
+    @Query("SELECT trackId, playedAt FROM play_event WHERE playedAt >= :sinceMs")
+    fun observeRecentPlayTimestampsSince(sinceMs: Long): Flow<List<TrackPlayTimestampRow>>
+
+    @Query("SELECT trackId, playedAt FROM play_event WHERE playedAt >= :sinceMs")
+    suspend fun getRecentPlayTimestampsSinceOnce(sinceMs: Long): List<TrackPlayTimestampRow>
 
     @Query("UPDATE track_elo SET currentTier = :newTier, tier1Position = :tier1Position, updatedAt = :updatedAt WHERE trackId = :trackId")
     suspend fun updateTrackTier(trackId: String, newTier: Int, tier1Position: Int?, updatedAt: Long)

@@ -313,6 +313,7 @@ class RankingsViewModel(
         val cache: CacheSummary,
         val tracks: List<TrackEloEntity>,
         val boostPlaysByTrack: Map<String, Int>,
+        val weightedBoostPlaysByTrack: Map<String, Double>,
         val fatiguePlaysByTrack: Map<String, Int>,
     )
 
@@ -328,12 +329,26 @@ class RankingsViewModel(
     )
 
     private val boostPlaysFlow = container.settingsStore.settingsFlow
-        .map { it.phase3Config.recentBoostWindowDays }
+        .map { it.phase3Config.recentBoostWindowDays to it.phase3Config.timeDecayRatio }
         .distinctUntilChanged()
-        .flatMapLatest { windowDays ->
-            val sinceMs = EffectiveScoreEngine.windowStartMs(windowDays)
-            container.rankerDao.observeRecentPlayCountsSince(sinceMs).map { rows ->
-                rows.associate { it.trackId to it.recentPlays }
+        .flatMapLatest { (windowDays, decayRatio) ->
+            val nowMs = System.currentTimeMillis()
+            val sinceMs = EffectiveScoreEngine.windowStartMs(windowDays, nowMs)
+            container.rankerDao.observeRecentPlayTimestampsSince(sinceMs).map { rows ->
+                val calcNowMs = System.currentTimeMillis()
+                val rawCounts = HashMap<String, Int>()
+                val weightedTotals = HashMap<String, Double>()
+                for (row in rows) {
+                    val weight = EffectiveScoreEngine.computePlayTimeDecayWeight(
+                        playedAtMs = row.playedAt,
+                        windowDays = windowDays,
+                        decayRatio = decayRatio,
+                        nowMs = calcNowMs,
+                    )
+                    rawCounts[row.trackId] = (rawCounts[row.trackId] ?: 0) + 1
+                    weightedTotals[row.trackId] = (weightedTotals[row.trackId] ?: 0.0) + weight
+                }
+                rawCounts to weightedTotals
             }
         }
 
@@ -347,8 +362,8 @@ class RankingsViewModel(
             }
         }
 
-    private val telemetryPlaysFlow = combine(boostPlaysFlow, fatiguePlaysFlow) { boost, fatigue ->
-        boost to fatigue
+    private val telemetryPlaysFlow = combine(boostPlaysFlow, fatiguePlaysFlow) { boostPair, fatigue ->
+        Triple(boostPair.first, boostPair.second, fatigue)
     }
 
     private val baseFlow = combine(
@@ -357,8 +372,8 @@ class RankingsViewModel(
         container.cacheStore.summary,
         container.rankerDao.observeAllTracks(),
         telemetryPlaysFlow,
-    ) { auth, settings, cache, tracks, (boostPlays, fatiguePlays) ->
-        BaseData(auth, settings, cache, tracks, boostPlays, fatiguePlays)
+    ) { auth, settings, cache, tracks, (boostPlays, weightedBoostPlays, fatiguePlays) ->
+        BaseData(auth, settings, cache, tracks, boostPlays, weightedBoostPlays, fatiguePlays)
     }
 
     // Instant emission when clearing search (e.g., Locate in Full List), smooth 150ms debounce while typing
@@ -440,12 +455,14 @@ class RankingsViewModel(
                 4 -> t4++
             }
             val boostPlays = base.boostPlaysByTrack[entity.trackId] ?: 0
+            val weightedBoostPlays = base.weightedBoostPlaysByTrack[entity.trackId] ?: 0.0
             val fatiguePlays = base.fatiguePlaysByTrack[entity.trackId] ?: 0
             val breakdown = EffectiveScoreEngine.compute(
                 track = entity,
                 recentPlays = boostPlays,
                 tuning = tuning,
                 fatiguePlays = fatiguePlays,
+                weightedRecentPlays = weightedBoostPlays,
             )
             scored.add(entity to breakdown)
         }

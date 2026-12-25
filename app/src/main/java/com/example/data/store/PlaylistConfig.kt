@@ -137,6 +137,7 @@ data class Phase3TuningConfig(
     val overplayThresholdPlays: Int = 5,
     val earFatigueWindowDays: Int = DEFAULT_EAR_FATIGUE_WINDOW_DAYS,
     val recentBoostWindowDays: Int = DEFAULT_RECENT_BOOST_WINDOW_DAYS,
+    val timeDecayRatio: Double = DEFAULT_TIME_DECAY_RATIO,
     val boostCurveType: String = BOOST_CURVE_LOGARITHMIC,
     val tier1Boundary: Double = 1600.0,
     val tier2Boundary: Double = 1400.0,
@@ -147,6 +148,9 @@ data class Phase3TuningConfig(
     companion object {
         const val DEFAULT_EAR_FATIGUE_WINDOW_DAYS = 60
         const val DEFAULT_RECENT_BOOST_WINDOW_DAYS = 180
+        const val DEFAULT_TIME_DECAY_RATIO = 5.0
+        const val MIN_TIME_DECAY_RATIO = 1.0
+        const val MAX_TIME_DECAY_RATIO = 50.0
 
         const val BOOST_CURVE_LOGARITHMIC = "LOG"
         const val BOOST_CURVE_SQRT = "SQRT"
@@ -156,6 +160,11 @@ data class Phase3TuningConfig(
             BOOST_CURVE_SQRT -> BOOST_CURVE_SQRT
             BOOST_CURVE_LINEAR -> BOOST_CURVE_LINEAR
             else -> BOOST_CURVE_LOGARITHMIC
+        }
+
+        fun normalizeTimeDecayRatio(raw: Double?): Double {
+            if (raw == null || raw.isNaN() || raw.isInfinite()) return DEFAULT_TIME_DECAY_RATIO
+            return raw.coerceIn(MIN_TIME_DECAY_RATIO, MAX_TIME_DECAY_RATIO)
         }
     }
 }
