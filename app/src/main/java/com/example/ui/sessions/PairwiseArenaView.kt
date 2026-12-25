@@ -80,6 +80,7 @@ fun PairwiseArenaView(
     onUndo: () -> Unit,
     onExit: () -> Unit,
     onViewRankings: () -> Unit,
+    onOrderSessionList: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val studio = LocalStudioColors.current
@@ -249,6 +250,7 @@ fun PairwiseArenaView(
                     summary = summary,
                     canUndo = arena.canUndo,
                     onUndo = onUndo,
+                    onOrderSessionList = onOrderSessionList,
                     onDone = onExit,
                     onViewRankings = onViewRankings,
                 )
@@ -544,6 +546,7 @@ private fun ArenaCompletionCard(
     summary: ArenaCompletionSummary,
     canUndo: Boolean,
     onUndo: () -> Unit,
+    onOrderSessionList: () -> Unit,
     onDone: () -> Unit,
     onViewRankings: () -> Unit,
 ) {
@@ -597,6 +600,27 @@ private fun ArenaCompletionCard(
                     .testTag("arena_done_view_rankings_button"),
             ) {
                 Text("View Leaderboard", style = MaterialTheme.typography.labelLarge)
+            }
+            if (summary.canOrderSessionList) {
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onOrderSessionList,
+                    border = BorderStroke(1.dp, studio.sky.copy(alpha = 0.55f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.sky),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("arena_order_session_list_button"),
+                ) {
+                    Text(
+                        text = if (summary.sessionTrackCount > 0) {
+                            "Order Session List (${summary.sessionTrackCount})"
+                        } else {
+                            "Order Session List"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(8.dp))
             Row(

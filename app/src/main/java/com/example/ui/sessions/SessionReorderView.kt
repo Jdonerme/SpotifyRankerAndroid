@@ -1,7 +1,15 @@
 package com.example.ui.sessions
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,56 +19,156 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Done
+import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import com.example.data.db.TrackEloEntity
 import com.example.ui.components.AlbumArtworkThumbnail
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatElo
 import com.example.ui.components.formatSignedDelta
+import com.example.ui.rankings.rememberLeaderboardDragController
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Optional Phase 2 Drag-and-Drop / Ordered List Ranker for compact 3-7 track listening sessions.
- * Uses accessible 48dp Up/Down reorder buttons and submits balanced 1/(n-1) pairwise Elo updates.
+ * Shared drag-to-reorder screen for listening sessions:
+ * - Post-card optional finalization (any session >= 2 tracks): draft reorder starting sorted by
+ *   Pure Elo; commits crossed-pair updates with cycle-resolving 0.5x flips and zero double-counting.
+ * - Standalone compact 3-7 track session ordering: converts full list into balanced 1/(n-1) Elo.
+ *
+ * Reuses [rememberLeaderboardDragController] and mirrors the Leaderboard edit-mode card geometry,
+ * drag handle affordance, spring lift, haptics, and velocity-scaled edge auto-scrolling.
  */
 @Composable
 fun SessionReorderView(
     arena: ArenaState,
-    onMoveTrack: (fromIndex: Int, toIndex: Int) -> Unit,
+    onCommitDragMove: (snapshot: List<TrackEloEntity>, fromIndex: Int, toIndex: Int) -> Unit,
+    onResetToElo: () -> Unit,
     onSubmit: () -> Unit,
+    onUndoReorder: () -> Unit,
     onExit: () -> Unit,
     onViewRankings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val studio = LocalStudioColors.current
-    BackHandler(onBack = onExit)
+    val density = LocalDensity.current
+    val listState = rememberLazyListState()
+    var showDiscardDialog by remember { mutableStateOf(false) }
+
+    val stats = arena.reorderDraftStats
+    val isPostCard = arena.isPostCardFinalize
+    val hasUnsavedDraftChanges = isPostCard && arena.completionSummary == null && stats.hasChanges
+
+    val handleBack: () -> Unit = {
+        if (hasUnsavedDraftChanges) {
+            showDiscardDialog = true
+        } else {
+            onExit()
+        }
+    }
+
+    BackHandler(onBack = handleBack)
+
+    val dragController = rememberLeaderboardDragController<TrackEloEntity>(
+        lazyListState = listState,
+        keyOf = { it.trackId },
+        onCommit = onCommitDragMove,
+    )
+
+    val edgeZonePx = with(density) { 88.dp.toPx() }
+    LaunchedEffect(dragController.draggingKey) {
+        if (dragController.draggingKey == null) return@LaunchedEffect
+        while (dragController.isDragging) {
+            dragController.performAutoScrollStep(edgeZonePx)
+            withFrameNanos { }
+        }
+    }
+
+    val displayTracks = dragController.activeRows(arena.reorderTracks)
+
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            containerColor = studio.surfaceElevated,
+            title = {
+                Text(
+                    text = "Discard draft order?",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            },
+            text = {
+                Text(
+                    text = "You have ${stats.crossedPairsCount} unsaved ${if (stats.crossedPairsCount == 1) "swap" else "swaps"}. Leaving now keeps the ratings from your card votes unchanged.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDiscardDialog = false
+                        onExit()
+                    },
+                    modifier = Modifier.testTag("reorder_discard_confirm_button"),
+                ) {
+                    Text("Discard", color = studio.amber)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardDialog = false }) {
+                    Text("Keep Editing")
+                }
+            },
+        )
+    }
 
     Box(
         modifier = modifier
@@ -68,47 +176,54 @@ fun SessionReorderView(
             .testTag("session_reorder_screen"),
         contentAlignment = Alignment.TopCenter,
     ) {
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 720.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item(key = "header") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+            // Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isPostCard) "Order Session List" else "Order Session Tracks",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Text(
+                        text = if (isPostCard) {
+                            "Drag handles to refine · starts sorted by Pure Elo"
+                        } else {
+                            "Rank #1 (best) to #${arena.reorderTracks.size} · converts to balanced pairwise Elo"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(
+                    onClick = handleBack,
+                    modifier = Modifier.testTag("reorder_close_button"),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Order Session Tracks",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onBackground,
-                        )
-                        Text(
-                            text = "Rank #1 (best) to #${arena.reorderTracks.size} · converts to balanced pairwise Elo",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    IconButton(
-                        onClick = onExit,
-                        modifier = Modifier.testTag("reorder_close_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Exit session ordering",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Exit session ordering",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
 
             val summary = arena.completionSummary
             if (summary != null) {
-                item(key = "summary") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                ) {
                     StudioCard(
                         borderColor = studio.emerald.copy(alpha = 0.45f),
                         contentPadding = 20.dp,
@@ -128,13 +243,27 @@ fun SessionReorderView(
                                 text = summary.modeLabel,
                                 style = MaterialTheme.typography.titleLarge,
                                 color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center,
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "${summary.comparisonsDone} balanced pairwise updates applied",
+                                text = if (summary.comparisonsDone == 0) {
+                                    "0 rating updates applied"
+                                } else {
+                                    "${summary.comparisonsDone} pairwise ${if (summary.comparisonsDone == 1) "update" else "updates"} applied"
+                                },
                                 style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            if (!summary.detailNote.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = summary.detailNote,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = studio.sky,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
                             if (!summary.topMoverTitle.isNullOrBlank() && summary.topMoverDelta != null) {
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
@@ -159,116 +288,416 @@ fun SessionReorderView(
                                 Text("View Leaderboard", style = MaterialTheme.typography.labelLarge)
                             }
                             Spacer(modifier = Modifier.height(8.dp))
-                            OutlinedButton(
-                                onClick = onExit,
-                                border = BorderStroke(1.dp, studio.borderStrong),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("reorder_done_back_button"),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text("Back to Rank", style = MaterialTheme.typography.labelLarge)
+                                OutlinedButton(
+                                    onClick = onExit,
+                                    border = BorderStroke(1.dp, studio.borderStrong),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("reorder_done_back_button"),
+                                ) {
+                                    Text("Back to Rank", style = MaterialTheme.typography.labelLarge)
+                                }
+                                if (arena.canUndoReorder) {
+                                    OutlinedButton(
+                                        onClick = onUndoReorder,
+                                        border = BorderStroke(1.dp, studio.amber.copy(alpha = 0.55f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.amber),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("reorder_undo_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.Undo,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Undo Order", style = MaterialTheme.typography.labelLarge)
+                                    }
+                                }
                             }
                         }
                     }
                 }
             } else {
-                itemsIndexed(
-                    items = arena.reorderTracks,
-                    key = { _, item -> item.trackId },
-                ) { index, track ->
-                    StudioCard(contentPadding = 10.dp) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "#${index + 1}",
-                                style = MonoTabularStyle.copy(
-                                    fontSize = MaterialTheme.typography.titleSmall.fontSize,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                                color = if (index == 0) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.width(30.dp),
-                            )
-                            AlbumArtworkThumbnail(
-                                imageUrl = track.albumArtUrl,
-                                contentDescription = "${track.title} artwork",
-                                size = 40.dp,
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = track.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "${track.artist} · T${track.currentTier} · ${formatElo(track.elo)} · RD ${track.ratingDeviation.roundToInt()}",
-                                    style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            IconButton(
-                                onClick = { onMoveTrack(index, index - 1) },
-                                enabled = index > 0,
-                                modifier = Modifier.testTag("reorder_up_${track.trackId}"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ArrowUpward,
-                                    contentDescription = "Move ${track.title} up",
-                                    tint = if (index > 0) studio.emerald else studio.muted,
-                                )
-                            }
-                            IconButton(
-                                onClick = { onMoveTrack(index, index + 1) },
-                                enabled = index < arena.reorderTracks.lastIndex,
-                                modifier = Modifier.testTag("reorder_down_${track.trackId}"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ArrowDownward,
-                                    contentDescription = "Move ${track.title} down",
-                                    tint = if (index < arena.reorderTracks.lastIndex) {
-                                        MaterialTheme.colorScheme.onSurface
+                // Live Draft Stats Strip
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, studio.border),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            val summaryText = buildString {
+                                append("${displayTracks.size} songs")
+                                if (isPostCard) {
+                                    if (!stats.hasChanges) {
+                                        append(" · 0 swaps")
                                     } else {
-                                        studio.muted
-                                    },
+                                        append(" · ${stats.crossedPairsCount} ${if (stats.crossedPairsCount == 1) "swap" else "swaps"}")
+                                        if (stats.reversedCardFlipsCount > 0) {
+                                            append(" · ${stats.reversedCardFlipsCount} card ${if (stats.reversedCardFlipsCount == 1) "flip" else "flips"}")
+                                        }
+                                    }
+                                }
+                            }
+                            Text(
+                                text = summaryText,
+                                style = MonoTabularStyle.copy(
+                                    fontSize = MaterialTheme.typography.labelMedium.fontSize,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = when {
+                                    stats.reversedCardFlipsCount > 0 -> studio.amber
+                                    stats.hasChanges -> studio.emerald
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (isPostCard && stats.hasChanges) {
+                                val subParts = buildList {
+                                    if (stats.freshSwapsCount > 0) add("${stats.freshSwapsCount} new")
+                                    if (stats.reversedCardFlipsCount > 0) add("${stats.reversedCardFlipsCount} flipped (0.5×)")
+                                    if (stats.tieBrokenCount > 0) add("${stats.tieBrokenCount} tie-break (0.5×)")
+                                    if (stats.agreedSkippedCount > 0) add("${stats.agreedSkippedCount} agreed skipped")
+                                }
+                                if (subParts.isNotEmpty()) {
+                                    Text(
+                                        text = subParts.joinToString(" · "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = studio.muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                        AnimatedVisibility(
+                            visible = stats.hasChanges,
+                            enter = fadeIn(),
+                            exit = fadeOut(),
+                        ) {
+                            TextButton(
+                                onClick = onResetToElo,
+                                modifier = Modifier.testTag("reorder_reset_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    tint = studio.sky,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Reset",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = studio.sky,
                                 )
                             }
                         }
                     }
                 }
 
-                item(key = "submit_bar") {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Button(
-                        onClick = onSubmit,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = studio.emerald,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
+                Spacer(modifier = Modifier.height(4.dp))
+
+                // Draggable Track List (reusing Leaderboard drag controller & card layout)
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag("session_reorder_list"),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    itemsIndexed(
+                        items = displayTracks,
+                        key = { _, item -> item.trackId },
+                    ) { index, track ->
+                        val isDragging = dragController.draggingKey == track.trackId
+                        val posDelta = stats.positionDeltaByTrackId[track.trackId] ?: 0
+                        val isFlipped = isPostCard && track.trackId in stats.flippedTrackIds
+
+                        DraggableSessionTrackCard(
+                            rank = index + 1,
+                            track = track,
+                            positionDelta = posDelta,
+                            isFlipped = isFlipped,
+                            isDragging = isDragging,
+                            dragOffsetY = if (isDragging) dragController.dragOffsetY else 0f,
+                            onDragStart = {
+                                dragController.startDrag(track.trackId, arena.reorderTracks)
+                            },
+                            onDragDelta = { deltaY ->
+                                dragController.onDragDelta(deltaY, edgeZonePx)
+                            },
+                            onDragEnd = { dragController.finishDrag() },
+                            onDragCancel = { dragController.cancelDrag() },
+                        )
+                    }
+                }
+
+                // Sticky Inset-Aware Bottom Action Bar
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    tonalElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("reorder_submit_button"),
+                            .navigationBarsPadding(),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Done,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
+                        HorizontalDivider(color = studio.border)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedButton(
+                                onClick = handleBack,
+                                border = BorderStroke(1.dp, studio.borderStrong),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("reorder_skip_button"),
+                            ) {
+                                Text(
+                                    text = if (isPostCard) "Skip" else "Cancel",
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
+                            Button(
+                                onClick = onSubmit,
+                                enabled = !isPostCard || stats.hasChanges,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = studio.emerald,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("reorder_submit_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Done,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isPostCard) {
+                                        if (stats.hasChanges) "Apply Order" else "No Changes Yet"
+                                    } else {
+                                        "Apply Session Ranking"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DraggableSessionTrackCard(
+    rank: Int,
+    track: TrackEloEntity,
+    positionDelta: Int,
+    isFlipped: Boolean,
+    isDragging: Boolean,
+    dragOffsetY: Float,
+    onDragStart: () -> Unit,
+    onDragDelta: (Float) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val studio = LocalStudioColors.current
+    val haptic = LocalHapticFeedback.current
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
+    val latestOnDragDelta by rememberUpdatedState(onDragDelta)
+    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
+    val latestOnDragCancel by rememberUpdatedState(onDragCancel)
+
+    val scale by animateFloatAsState(
+        targetValue = if (isDragging) 1.02f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "session_drag_scale",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isDragging -> studio.emerald
+            isFlipped -> studio.amber.copy(alpha = 0.65f)
+            positionDelta != 0 -> studio.emerald.copy(alpha = 0.45f)
+            else -> studio.borderStrong
+        },
+        label = "session_drag_border",
+    )
+    val containerColor by animateColorAsState(
+        targetValue = if (isDragging) studio.surfaceElevated else MaterialTheme.colorScheme.surface,
+        label = "session_drag_bg",
+    )
+
+    StudioCard(
+        containerColor = containerColor,
+        borderColor = borderColor,
+        contentPadding = 0.dp,
+        modifier = modifier
+            .zIndex(if (isDragging) 12f else 0f)
+            .graphicsLayer {
+                translationY = if (isDragging) dragOffsetY else 0f
+                scaleX = scale
+                scaleY = scale
+                shadowElevation = if (isDragging) 18f else 0f
+            }
+            .testTag("session_reorder_row_${track.trackId}"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 2.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // 48dp Drag Handle (identical gesture & feel to Leaderboard edit mode)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(48.dp)
+                    .pointerInput(track.trackId) {
+                        detectDragGestures(
+                            onDragStart = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                latestOnDragStart()
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                latestOnDragDelta(dragAmount.y)
+                            },
+                            onDragEnd = { latestOnDragEnd() },
+                            onDragCancel = { latestOnDragCancel() },
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Apply Session Ranking", style = MaterialTheme.typography.labelLarge)
+                    }
+                    .testTag("session_drag_handle_${track.trackId}"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DragIndicator,
+                    contentDescription = "Drag to reorder ${track.title}",
+                    tint = if (isDragging) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            Text(
+                text = "#$rank",
+                style = MonoTabularStyle.copy(
+                    fontSize = MaterialTheme.typography.labelMedium.fontSize,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = if (rank == 1 || isDragging) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Start,
+                maxLines = 1,
+                modifier = Modifier.widthIn(min = 32.dp),
+            )
+
+            Spacer(modifier = Modifier.width(6.dp))
+
+            AlbumArtworkThumbnail(
+                imageUrl = track.albumArtUrl,
+                contentDescription = "${track.title} artwork",
+                size = 40.dp,
+            )
+
+            Spacer(modifier = Modifier.width(10.dp))
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = track.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = track.artist,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (isFlipped) {
+                        Surface(
+                            color = studio.amberContainer,
+                            border = BorderStroke(1.dp, studio.amber.copy(alpha = 0.4f)),
+                            shape = MaterialTheme.shapes.extraSmall,
+                        ) {
+                            Text(
+                                text = "Flipped",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = studio.amber,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
                     }
                 }
             }
 
-            item(key = "bottom_spacer") {
-                Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = formatElo(track.elo),
+                    style = MonoTabularStyle.copy(
+                        fontSize = MaterialTheme.typography.labelLarge.fontSize,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                if (positionDelta != 0) {
+                    val deltaColor = if (positionDelta > 0) studio.emerald else studio.sky
+                    val arrow = if (positionDelta > 0) "↑" else "↓"
+                    Text(
+                        text = "$arrow${abs(positionDelta)}",
+                        style = MonoTabularStyle.copy(
+                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = deltaColor,
+                    )
+                } else {
+                    Text(
+                        text = "T${track.currentTier} · ${track.ratingDeviation.roundToInt()}",
+                        style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                        color = studio.muted,
+                    )
+                }
             }
         }
     }

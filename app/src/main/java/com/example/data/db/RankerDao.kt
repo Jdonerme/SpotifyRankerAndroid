@@ -98,12 +98,6 @@ interface RankerDao {
     @Query("SELECT trackId, playedAt FROM play_event WHERE playedAt >= :sinceMs")
     suspend fun getRecentPlayTimestampsSinceOnce(sinceMs: Long): List<TrackPlayTimestampRow>
 
-    @Query("SELECT trackId, playedAt FROM play_event WHERE playedAt >= :sinceMs")
-    fun observeRecentPlayTimestampsSince(sinceMs: Long): Flow<List<TrackPlayTimestampRow>>
-
-    @Query("SELECT trackId, playedAt FROM play_event WHERE playedAt >= :sinceMs")
-    suspend fun getRecentPlayTimestampsSinceOnce(sinceMs: Long): List<TrackPlayTimestampRow>
-
     @Query("UPDATE track_elo SET currentTier = :newTier, tier1Position = :tier1Position, updatedAt = :updatedAt WHERE trackId = :trackId")
     suspend fun updateTrackTier(trackId: String, newTier: Int, tier1Position: Int?, updatedAt: Long)
 
@@ -252,6 +246,9 @@ interface RankerDao {
         }
     }
 
+    @Query("SELECT * FROM comparison_log WHERE sessionId = :sessionId ORDER BY createdAt ASC, id ASC")
+    suspend fun getComparisonLogsForSession(sessionId: String): List<ComparisonLogEntity>
+
     @Transaction
     suspend fun applyBatchRanking(
         updatedTracks: List<TrackEloEntity>,
@@ -263,6 +260,32 @@ interface RankerDao {
         if (logs.isNotEmpty()) insertComparisonLogs(logs)
         updateSessionProgress(sessionId, RankingSessionEntity.STATUS_COMPLETED, comparisonsDone)
         markSessionEventsRanked(sessionId)
+    }
+
+    @Transaction
+    suspend fun applySessionReorderCommit(
+        updatedTracks: List<TrackEloEntity>,
+        logs: List<ComparisonLogEntity>,
+        sessionId: String,
+        comparisonsDone: Int,
+    ): List<Long> {
+        if (updatedTracks.isNotEmpty()) upsertTracks(updatedTracks)
+        val insertedIds = if (logs.isNotEmpty()) insertComparisonLogsReturningIds(logs) else emptyList()
+        updateSessionProgress(sessionId, RankingSessionEntity.STATUS_COMPLETED, comparisonsDone)
+        markSessionEventsRanked(sessionId)
+        return insertedIds
+    }
+
+    @Transaction
+    suspend fun undoSessionReorderCommit(
+        previousTracks: List<TrackEloEntity>,
+        insertedLogIds: List<Long>,
+        sessionId: String,
+        previousComparisonsDone: Int,
+    ) {
+        if (previousTracks.isNotEmpty()) upsertTracks(previousTracks)
+        if (insertedLogIds.isNotEmpty()) deleteComparisonLogsByIds(insertedLogIds)
+        updateSessionProgress(sessionId, RankingSessionEntity.STATUS_COMPLETED, previousComparisonsDone)
     }
 
     @Transaction

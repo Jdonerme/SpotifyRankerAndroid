@@ -2004,6 +2004,104 @@ class SpotifyRankerDomainTest {
         assertEquals("id_live_1", diff.addedTracks.single().baseEntity.trackId)
     }
 
+    @Test
+    fun `postSessionReorderEngine is zero-op when unchanged, skips agreed card votes, and applies 0_5x flips and tie-breaks`() {
+        val a = sampleTrackElo("a", "Track A", tier = 2, elo = 1520.0, rd = 100.0, matches = 4)
+        val b = sampleTrackElo("b", "Track B", tier = 2, elo = 1500.0, rd = 100.0, matches = 4)
+        val c = sampleTrackElo("c", "Track C", tier = 2, elo = 1480.0, rd = 100.0, matches = 4)
+        val d = sampleTrackElo("d", "Track D", tier = 2, elo = 1460.0, rd = 100.0, matches = 4)
+        val initial = listOf(a, b, c, d)
+
+        // Prior card votes inside this session:
+        // - C beat A earlier (even though A ended higher in Elo -> list putting C above A AGREES with card vote -> skip!)
+        // - B beat D earlier (list putting D above B REVERSES card vote -> 0.5x cycle flip!)
+        // - B tied C earlier (list putting C above B BREAKS tie -> 0.5x tie-break!)
+        // - D vs A was never compared -> fresh swap (1.0x!)
+        val sessionLogs = listOf(
+            com.example.data.db.ComparisonLogEntity(
+                id = 1L,
+                sessionId = "s1",
+                winnerTrackId = "c",
+                loserTrackId = "a",
+                isTie = false,
+                winnerEloDelta = 12.0,
+                loserEloDelta = -12.0,
+                kFactor = 18.0,
+                createdAt = 100L,
+            ),
+            com.example.data.db.ComparisonLogEntity(
+                id = 2L,
+                sessionId = "s1",
+                winnerTrackId = "b",
+                loserTrackId = "d",
+                isTie = false,
+                winnerEloDelta = 10.0,
+                loserEloDelta = -10.0,
+                kFactor = 18.0,
+                createdAt = 200L,
+            ),
+            com.example.data.db.ComparisonLogEntity(
+                id = 3L,
+                sessionId = "s1",
+                winnerTrackId = "b",
+                loserTrackId = "c",
+                isTie = true,
+                winnerEloDelta = 0.0,
+                loserEloDelta = 0.0,
+                kFactor = 18.0,
+                createdAt = 300L,
+            ),
+        )
+
+        // 1. Unchanged Elo-sorted order -> strict no-op (zero updates, zero logs)
+        val noOp = com.example.domain.PostSessionReorderEngine.evaluatePostSessionOrder(
+            initialTracks = initial,
+            finalTracks = initial,
+            sessionId = "s1",
+            sessionLogs = sessionLogs,
+        )
+        assertTrue(noOp.updatedTracks.isEmpty())
+        assertTrue(noOp.logs.isEmpty())
+        assertFalse(noOp.stats.hasChanges)
+
+        // 2. Final order: C, D, B, A
+        val finalOrder = listOf(c, d, b, a)
+        val result = com.example.domain.PostSessionReorderEngine.evaluatePostSessionOrder(
+            initialTracks = initial,
+            finalTracks = finalOrder,
+            sessionId = "s1",
+            sessionLogs = sessionLogs,
+        )
+        // Crossed pairs: (C,A) agreed-skip, (C,B) tie-break, (D,B) reversed flip, (D,A) fresh, (B,A) fresh
+        assertEquals(5, result.stats.crossedPairsCount)
+        assertEquals(1, result.stats.agreedSkippedCount)
+        assertEquals(1, result.stats.reversedCardFlipsCount)
+        assertEquals(1, result.stats.tieBrokenCount)
+        assertEquals(2, result.stats.freshSwapsCount)
+        assertEquals(4, result.logs.size) // Agreed (C,A) skipped -> only 4 logs emitted
+        assertTrue("d" in result.stats.flippedTrackIds && "b" in result.stats.flippedTrackIds)
+        assertTrue("c" !in result.stats.flippedTrackIds)
+        assertTrue((result.deltasByTrackId["c"] ?: 0.0) > 0.0)
+        assertTrue((result.deltasByTrackId["a"] ?: 0.0) < 0.0)
+        assertEquals(result.updatedTracks.size, result.previousTracks.size)
+
+        // 3. Large 40-track coalesced batch moving 1 track by 2 spots generates only 2 logs (not 780)
+        val batch40 = (0 until 40).map { i ->
+            sampleTrackElo("t_$i", "Track $i", tier = 2, elo = 1700.0 - i * 5.0, rd = 100.0, matches = 3)
+        }
+        val moved40 = batch40.toMutableList().apply {
+            val item = removeAt(10)
+            add(8, item)
+        }
+        val batchResult = com.example.domain.PostSessionReorderEngine.evaluatePostSessionOrder(
+            initialTracks = batch40,
+            finalTracks = moved40,
+            sessionId = "s40",
+            sessionLogs = emptyList(),
+        )
+        assertEquals(2, batchResult.logs.size)
+        assertEquals(3, batchResult.updatedTracks.size)
+    }
 
     private fun sampleTrackElo(
         id: String,

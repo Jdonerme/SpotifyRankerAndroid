@@ -114,6 +114,7 @@ fun SessionsScreen(
                     viewModel.exitArena()
                     onNavigateToRankings()
                 },
+                onOrderSessionList = { viewModel.startPostSessionReorder() },
                 modifier = modifier,
             )
             return
@@ -121,8 +122,12 @@ fun SessionsScreen(
         ActiveRankingMode.SESSION_REORDER -> {
             SessionReorderView(
                 arena = state.arena,
-                onMoveTrack = { from, to -> viewModel.moveReorderTrack(from, to) },
+                onCommitDragMove = { snapshot, from, to ->
+                    viewModel.commitReorderDraftMove(snapshot, from, to)
+                },
+                onResetToElo = { viewModel.resetReorderToElo() },
                 onSubmit = { viewModel.submitSessionReorder() },
+                onUndoReorder = { viewModel.undoLastSessionReorder() },
                 onExit = { viewModel.exitArena() },
                 onViewRankings = {
                     viewModel.exitArena()
