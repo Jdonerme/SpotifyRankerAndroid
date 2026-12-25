@@ -72,6 +72,29 @@ data class ModifierRuleApplySummary(
     val sourceNote: String?,
 )
 
+data class ModifierRuleProgress(
+    val ruleId: String,
+    val ruleName: String,
+    val message: String,
+    val currentPage: Int = 0,
+    val totalPages: Int = 0,
+    val loadedTracks: Int = 0,
+    val totalTracks: Int = 0,
+    val isMultiCall: Boolean = false,
+    val isRateLimited: Boolean = false,
+) {
+    val fraction: Float?
+        get() = when {
+            isRateLimited -> null
+            totalTracks > 0 -> (loadedTracks.toFloat() / totalTracks.toFloat()).coerceIn(0f, 1f)
+            totalPages > 1 -> (currentPage.toFloat() / totalPages.toFloat()).coerceIn(0f, 1f)
+            else -> null
+        }
+
+    val percent: Int?
+        get() = fraction?.let { (it * 100f).toInt().coerceIn(0, 100) }
+}
+
 data class SingleModifierComputeResult(
     val updatedTracks: List<TrackEloEntity>,
     val totalUniquePlaylistTracks: Int,
@@ -596,6 +619,7 @@ class EloSeedingEngine(
         priorLiveCount: Int,
         onPage: suspend (page: Int, loaded: Int) -> Unit,
         onRateLimit: suspend (waitSec: Long, attempt: Int, max: Int) -> Unit,
+        onPageTotal: (suspend (page: Int, loaded: Int, totalTracks: Int?, totalPages: Int?) -> Unit)? = null,
     ): FetchResult {
         // 1. Phase 1A Offline / Mock Dev Mode (zero Spotify API calls)
         if (mockDevModeEnabled) {
@@ -654,6 +678,7 @@ class EloSeedingEngine(
             accessToken = accessToken,
             playlistId = playlistId,
             onPageProgress = onPage,
+            onPageTotal = onPageTotal,
             onRateLimitWait = rateListener,
         )
 
@@ -698,6 +723,7 @@ class EloSeedingEngine(
         cacheModeEnabled: Boolean,
         mockDevModeEnabled: Boolean = false,
         freezeLocalDb: Boolean = false,
+        onProgress: (suspend (ModifierRuleProgress) -> Unit)? = null,
     ): ModifierRuleApplySummary {
         if (freezeLocalDb) {
             throw IllegalStateException(
@@ -715,6 +741,21 @@ class EloSeedingEngine(
             throw IllegalStateException("Your Elo database is empty. Seed your database before triggering a modifier rule.")
         }
 
+        onProgress?.invoke(
+            ModifierRuleProgress(
+                ruleId = cleanRule.id,
+                ruleName = cleanRule.name,
+                message = "Checking playlist…",
+                isMultiCall = false,
+            ),
+        )
+
+        var sawMultiCall = false
+        var lastPage = 0
+        var lastTotalPages = 0
+        var lastLoaded = 0
+        var lastTotalTracks = 0
+
         val fetched = fetchPlaylistTracks(
             accessToken = accessToken,
             playlistId = cleanRule.playlistId,
@@ -724,7 +765,56 @@ class EloSeedingEngine(
             mockDevModeEnabled = mockDevModeEnabled,
             priorLiveCount = 0,
             onPage = { _, _ -> },
-            onRateLimit = { _, _, _ -> },
+            onPageTotal = { page, loaded, totalTracks, totalPages ->
+                val resolvedTotalPages = (totalPages ?: page).coerceAtLeast(page)
+                val resolvedTotalTracks = (totalTracks ?: 0).coerceAtLeast(0)
+                val isMulti = resolvedTotalPages > 1 || page > 1
+                if (isMulti) sawMultiCall = true
+                lastPage = page
+                lastTotalPages = resolvedTotalPages
+                lastLoaded = loaded
+                lastTotalTracks = resolvedTotalTracks
+
+                val label = when {
+                    resolvedTotalPages > 1 && resolvedTotalTracks > 0 ->
+                        "Page $page/$resolvedTotalPages · $loaded/$resolvedTotalTracks tracks"
+                    resolvedTotalPages > 1 ->
+                        "Page $page/$resolvedTotalPages · $loaded tracks"
+                    page > 1 ->
+                        "Page $page · $loaded tracks"
+                    else ->
+                        "Loaded $loaded tracks"
+                }
+                onProgress?.invoke(
+                    ModifierRuleProgress(
+                        ruleId = cleanRule.id,
+                        ruleName = cleanRule.name,
+                        message = label,
+                        currentPage = page,
+                        totalPages = resolvedTotalPages,
+                        loadedTracks = loaded,
+                        totalTracks = resolvedTotalTracks,
+                        isMultiCall = sawMultiCall,
+                        isRateLimited = false,
+                    ),
+                )
+            },
+            onRateLimit = { waitSec, attempt, max ->
+                sawMultiCall = true
+                onProgress?.invoke(
+                    ModifierRuleProgress(
+                        ruleId = cleanRule.id,
+                        ruleName = cleanRule.name,
+                        message = "Rate limited · waiting ${waitSec}s (retry $attempt/$max)…",
+                        currentPage = lastPage,
+                        totalPages = lastTotalPages,
+                        loadedTracks = lastLoaded,
+                        totalTracks = lastTotalTracks,
+                        isMultiCall = true,
+                        isRateLimited = true,
+                    ),
+                )
+            },
         )
 
         val now = System.currentTimeMillis()
@@ -736,6 +826,22 @@ class EloSeedingEngine(
         )
 
         if (computed.updatedTracks.isNotEmpty()) {
+            if (sawMultiCall) {
+                val songWord = if (computed.updatedTracks.size == 1) "song" else "songs"
+                onProgress?.invoke(
+                    ModifierRuleProgress(
+                        ruleId = cleanRule.id,
+                        ruleName = cleanRule.name,
+                        message = "Saving ${computed.updatedTracks.size} $songWord…",
+                        currentPage = lastTotalPages.coerceAtLeast(1),
+                        totalPages = lastTotalPages.coerceAtLeast(1),
+                        loadedTracks = lastTotalTracks.coerceAtLeast(lastLoaded),
+                        totalTracks = lastTotalTracks.coerceAtLeast(lastLoaded),
+                        isMultiCall = true,
+                        isRateLimited = false,
+                    ),
+                )
+            }
             for (chunk in computed.updatedTracks.chunked(500)) {
                 rankerDao.upsertTracks(chunk)
             }

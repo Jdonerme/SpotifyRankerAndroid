@@ -31,6 +31,7 @@ object SyncForegroundHelper {
     const val SYNC_CHANNEL_ID = "spotify_ranker_sync_channel"
     const val AUDIT_NOTIFICATION_ID = 4101
     const val LIBRARY_SYNC_NOTIFICATION_ID = 4102
+    const val MODIFIER_RULE_NOTIFICATION_ID = 4103
 
     fun ensureNotificationChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

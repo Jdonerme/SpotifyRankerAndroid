@@ -1,5 +1,11 @@
 package com.example.ui.settings
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,6 +18,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -29,6 +36,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -42,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -50,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.store.EloModifierRule
 import com.example.data.store.sanitizePlaylistId
+import com.example.domain.ModifierRuleProgress
 import com.example.ui.components.StudioCard
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
@@ -63,6 +73,7 @@ fun ModifierRulesCard(
     onDeleteRule: (String) -> Unit,
     onResetDefaults: () -> Unit,
     triggeringRuleId: String? = null,
+    triggeringRuleProgress: ModifierRuleProgress? = null,
     isAnyBusy: Boolean = false,
     hasSeededTracks: Boolean = true,
     isDbFrozen: Boolean = false,
@@ -111,7 +122,7 @@ fun ModifierRulesCard(
                         if (pendingTrigger.excludeTier1) {
                             append("\n\nTier 1 songs will be skipped (Exclude Tier 1 is enabled).")
                         }
-                        append("\n\nNote: Running a rule more than once applies $deltaLabel again on top of current Elo.")
+                        append("\n\nLarge playlists continue safely in the background with a progress notification. Running a rule more than once applies $deltaLabel again on top of current Elo.")
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -282,6 +293,80 @@ fun ModifierRulesCard(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Trigger Rule Now", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+
+                        val activeProgress = triggeringRuleProgress?.takeIf {
+                            isThisTriggering && it.ruleId == rule.id && it.isMultiCall
+                        }
+                        AnimatedVisibility(
+                            visible = activeProgress != null,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically(),
+                        ) {
+                            activeProgress?.let { progress ->
+                                val barColor = if (progress.isRateLimited) studio.amber else accent
+                                val targetFraction = progress.fraction
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 2.dp)
+                                        .testTag("modifier_rule_progress_${rule.id}"),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (targetFraction != null) {
+                                        val animatedFraction by animateFloatAsState(
+                                            targetValue = targetFraction,
+                                            label = "modifier_rule_progress_fraction",
+                                        )
+                                        LinearProgressIndicator(
+                                            progress = { animatedFraction },
+                                            color = barColor,
+                                            trackColor = studio.surfaceElevated,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(6.dp)
+                                                .clip(RoundedCornerShape(3.dp)),
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(
+                                            color = barColor,
+                                            trackColor = studio.surfaceElevated,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(6.dp)
+                                                .clip(RoundedCornerShape(3.dp)),
+                                        )
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = progress.message,
+                                            style = MonoTabularStyle.copy(
+                                                fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                            ),
+                                            color = if (progress.isRateLimited) studio.amber else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        val rightLabel = progress.percent?.let { "$it%" }
+                                            ?: if (progress.isRateLimited) "Waiting" else "Syncing"
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = rightLabel,
+                                            style = MonoTabularStyle.copy(
+                                                fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            color = barColor,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

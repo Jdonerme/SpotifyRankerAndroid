@@ -169,12 +169,14 @@ class SpotifyApiClient(
         accessToken: String,
         playlistId: String,
         onPageProgress: (suspend (page: Int, loadedTracks: Int) -> Unit)? = null,
+        onPageTotal: (suspend (page: Int, loadedTracks: Int, totalTracks: Int?, totalPages: Int?) -> Unit)? = null,
         onRateLimitWait: RateLimitWaitListener? = null,
     ): PaginatedFetchResult {
         val encodedId = encodePathSegment(playlistId)
         var nextUrl: String? = "$SPOTIFY_API_BASE/playlists/$encodedId/items?limit=$SPOTIFY_PAGE_LIMIT"
         val tracks = mutableListOf<NormalizedTrack>()
         var pagesFetched = 0
+        var knownTotalTracks: Int? = null
 
         try {
             while (nextUrl != null) {
@@ -206,12 +208,19 @@ class SpotifyApiClient(
                 }
 
                 pagesFetched += 1
+                pageData.total?.takeIf { it > 0 }?.let { knownTotalTracks = it }
                 pageData.items.orEmpty().forEach { entry ->
                     normalizeTrackDto(entry.item ?: entry.track, entry.isLocal)?.let { tracks.add(it) }
                 }
 
-                onPageProgress?.invoke(pagesFetched, tracks.size)
                 nextUrl = pageData.next?.takeIf { it.isNotBlank() }
+                val totalTracks = knownTotalTracks
+                val totalPages = totalTracks?.let { total ->
+                    val computed = (total + SPOTIFY_PAGE_LIMIT - 1) / SPOTIFY_PAGE_LIMIT
+                    computed.coerceAtLeast(if (nextUrl != null) pagesFetched + 1 else pagesFetched)
+                } ?: if (nextUrl != null) pagesFetched + 1 else pagesFetched
+                onPageProgress?.invoke(pagesFetched, tracks.size)
+                onPageTotal?.invoke(pagesFetched, tracks.size, totalTracks, totalPages)
             }
 
             return PaginatedFetchResult(tracks = tracks, pagesFetched = pagesFetched)

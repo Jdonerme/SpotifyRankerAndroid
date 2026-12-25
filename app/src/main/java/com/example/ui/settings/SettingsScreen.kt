@@ -74,6 +74,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.auth.SpotifyAuthManager
 import com.example.data.store.AppSettings
 import com.example.data.store.EffectiveRotationConfig
+import com.example.data.store.EloModifierRule
 import com.example.data.store.FavoriteEntitiesConfig
 import com.example.data.store.ListenMoreConfig
 import com.example.data.store.Phase3TuningConfig
@@ -85,6 +86,7 @@ import com.example.domain.EffectiveScoreEngine
 import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatTimestamp
+import com.example.ui.components.rememberSyncActionWithNotificationPermission
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
 import java.text.SimpleDateFormat
@@ -107,6 +109,14 @@ fun SettingsScreen(
 
     val tierCount = state.settings.tierCount.coerceIn(1, 4)
     val isSinglePlaylist = state.settings.isSinglePlaylistMode
+    var pendingModifierRuleForPermission by remember { mutableStateOf<EloModifierRule?>(null) }
+    val launchPendingModifierRule = rememberSyncActionWithNotificationPermission {
+        val target = pendingModifierRuleForPermission
+        pendingModifierRuleForPermission = null
+        if (target != null) {
+            viewModel.triggerModifierRuleNow(target)
+        }
+    }
 
     // Local editable form state synced when DataStore emits
     var clientIdInput by remember { mutableStateOf(state.settings.clientId) }
@@ -1127,10 +1137,14 @@ fun SettingsScreen(
                         onDeleteRule = { viewModel.deleteModifierRule(it) },
                         onResetDefaults = { viewModel.resetModifierRulesToDefaults() },
                         triggeringRuleId = state.triggeringModifierRuleId,
+                        triggeringRuleProgress = state.modifierRuleProgress,
                         isAnyBusy = state.isBusy,
                         hasSeededTracks = state.trackCount > 0,
                         isDbFrozen = state.settings.freezeLocalDb,
-                        onTriggerRule = { viewModel.triggerModifierRuleNow(it) },
+                        onTriggerRule = { rule ->
+                            pendingModifierRuleForPermission = rule
+                            launchPendingModifierRule()
+                        },
                     )
                 }
             }

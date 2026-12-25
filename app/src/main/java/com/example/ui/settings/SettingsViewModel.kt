@@ -9,6 +9,8 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import com.example.AppContainer
 import com.example.data.auth.SpotifyAuthState
 import com.example.data.drive.DriveAuthOutcome
@@ -24,6 +26,10 @@ import com.example.data.store.PlaylistConfig
 import com.example.domain.BackupPreview
 import com.example.domain.DriveBackupEngine
 import com.example.domain.HistorySyncWorker
+import com.example.domain.ModifierRuleApplySummary
+import com.example.domain.ModifierRuleProgress
+import com.example.domain.ModifierRuleWorker
+import com.example.domain.ModifierRuleWorkerOutcome
 import com.example.domain.StagedDriveBackup
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
@@ -67,6 +73,7 @@ data class SettingsUiState(
     val trackCount: Int = 0,
     val isBusy: Boolean = false,
     val triggeringModifierRuleId: String? = null,
+    val modifierRuleProgress: ModifierRuleProgress? = null,
     val pendingImportPreview: BackupPreview? = null,
     val statusFeedback: SettingsStatusFeedback? = null,
     val driveState: DriveBackupUiState = DriveBackupUiState(),
@@ -85,12 +92,94 @@ class SettingsViewModel(
     private val feedbackIdGen = AtomicLong(0L)
     private val isBusy = MutableStateFlow(false)
     private val triggeringModifierRuleId = MutableStateFlow<String?>(null)
+    private val modifierRuleProgress = MutableStateFlow<ModifierRuleProgress?>(null)
     private val pendingImportPreview = MutableStateFlow<BackupPreview?>(null)
     private val statusFeedback = MutableStateFlow<SettingsStatusFeedback?>(null)
     private val driveUiState = MutableStateFlow(DriveBackupUiState())
 
     private var stagedAwaitingConsent: StagedDriveBackup? = null
     private var lastAutoCheckDayKey: String? = null
+    private var lastEnqueuedModifierRule: EloModifierRule? = null
+
+    init {
+        val workManager = runCatching { WorkManager.getInstance(container.applicationContext) }.getOrNull()
+        if (workManager != null) {
+            viewModelScope.launch {
+                var sawActiveWork = false
+                workManager
+                    .getWorkInfosForUniqueWorkFlow(ModifierRuleWorker.UNIQUE_WORK_NAME)
+                    .collect { infos ->
+                        val active = infos.firstOrNull {
+                            it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED
+                        }
+                        if (active != null) {
+                            sawActiveWork = true
+                            val data = active.progress
+                            val ruleId = data.getString(ModifierRuleWorker.KEY_RULE_ID)
+                                ?.takeIf { it.isNotBlank() }
+                                ?: triggeringModifierRuleId.value
+                                ?: lastEnqueuedModifierRule?.id
+                            val ruleName = data.getString(ModifierRuleWorker.KEY_RULE_NAME)
+                                ?.takeIf { it.isNotBlank() }
+                                ?: lastEnqueuedModifierRule?.name
+                                ?: "Modifier Rule"
+                            val message = data.getString(ModifierRuleWorker.KEY_PROGRESS_MESSAGE)
+                                ?.takeIf { it.isNotBlank() }
+                                ?: "Fetching playlist…"
+                            val currentPage = data.getInt(ModifierRuleWorker.KEY_CURRENT_PAGE, 0)
+                            val totalPages = data.getInt(ModifierRuleWorker.KEY_TOTAL_PAGES, 0)
+                            val loadedTracks = data.getInt(ModifierRuleWorker.KEY_LOADED_TRACKS, 0)
+                            val totalTracks = data.getInt(ModifierRuleWorker.KEY_TOTAL_TRACKS, 0)
+                            val isMultiCall = data.getBoolean(ModifierRuleWorker.KEY_IS_MULTI_CALL, false)
+                            val isRateLimited = data.getBoolean(ModifierRuleWorker.KEY_IS_RATE_LIMITED, false)
+
+                            if (!ruleId.isNullOrBlank()) {
+                                triggeringModifierRuleId.value = ruleId
+                                modifierRuleProgress.value = ModifierRuleProgress(
+                                    ruleId = ruleId,
+                                    ruleName = ruleName,
+                                    message = message,
+                                    currentPage = currentPage,
+                                    totalPages = totalPages,
+                                    loadedTracks = loadedTracks,
+                                    totalTracks = totalTracks,
+                                    isMultiCall = isMultiCall,
+                                    isRateLimited = isRateLimited,
+                                )
+                            }
+                        } else if (sawActiveWork) {
+                            sawActiveWork = false
+                            triggeringModifierRuleId.value = null
+                            modifierRuleProgress.value = null
+                        }
+                    }
+            }
+        }
+
+        viewModelScope.launch {
+            container.modifierRuleEventHolder.outcome.collect { outcome ->
+                when (outcome) {
+                    is ModifierRuleWorkerOutcome.Applied -> {
+                        triggeringModifierRuleId.value = null
+                        modifierRuleProgress.value = null
+                        emitModifierRuleSummary(outcome.summary)
+                        container.modifierRuleEventHolder.consume(outcome.eventId)
+                    }
+                    is ModifierRuleWorkerOutcome.Failed -> {
+                        triggeringModifierRuleId.value = null
+                        modifierRuleProgress.value = null
+                        emitStatus(
+                            outcome.message,
+                            isError = true,
+                            sectionKey = "modifiers",
+                        )
+                        container.modifierRuleEventHolder.consume(outcome.eventId)
+                    }
+                    null -> Unit
+                }
+            }
+        }
+    }
 
     private data class CoreSettings(
         val auth: SpotifyAuthState,
@@ -102,6 +191,7 @@ class SettingsViewModel(
     private data class ActivityState(
         val isBusy: Boolean,
         val triggeringRuleId: String?,
+        val ruleProgress: ModifierRuleProgress?,
     )
 
     private val coreFlow = combine(
@@ -116,8 +206,9 @@ class SettingsViewModel(
     private val activityFlow = combine(
         isBusy,
         triggeringModifierRuleId,
-    ) { busy, triggeringId ->
-        ActivityState(isBusy = busy, triggeringRuleId = triggeringId)
+        modifierRuleProgress,
+    ) { busy, triggeringId, progress ->
+        ActivityState(isBusy = busy, triggeringRuleId = triggeringId, ruleProgress = progress)
     }
 
     val uiState: StateFlow<SettingsUiState> = combine(
@@ -134,6 +225,7 @@ class SettingsViewModel(
             trackCount = core.tracks,
             isBusy = activity.isBusy,
             triggeringModifierRuleId = activity.triggeringRuleId,
+            modifierRuleProgress = activity.ruleProgress,
             pendingImportPreview = preview,
             statusFeedback = feedback,
             driveState = drive,
@@ -248,57 +340,111 @@ class SettingsViewModel(
 
     fun triggerModifierRuleNow(rule: EloModifierRule) {
         if (triggeringModifierRuleId.value != null || isBusy.value) return
+        val cleanRule = rule.sanitized()
         viewModelScope.launch {
-            triggeringModifierRuleId.value = rule.id
+            val settings = container.settingsStore.current()
+            if (settings.freezeLocalDb) {
+                emitStatus(
+                    "Local Room DB is frozen in Settings. Turn off \"Freeze Local Room DB\" to apply modifier rules.",
+                    isError = true,
+                    sectionKey = "modifiers",
+                )
+                return@launch
+            }
+            if (cleanRule.playlistId.isBlank()) {
+                emitStatus(
+                    "This modifier rule has no Spotify playlist ID configured.",
+                    isError = true,
+                    sectionKey = "modifiers",
+                )
+                return@launch
+            }
+            val trackCount = withContext(Dispatchers.IO) { container.rankerDao.getTrackCountOnce() }
+            if (trackCount <= 0) {
+                emitStatus(
+                    "Your Elo database is empty. Seed your database before triggering a modifier rule.",
+                    isError = true,
+                    sectionKey = "modifiers",
+                )
+                return@launch
+            }
+
+            lastEnqueuedModifierRule = cleanRule
+            triggeringModifierRuleId.value = cleanRule.id
+            modifierRuleProgress.value = ModifierRuleProgress(
+                ruleId = cleanRule.id,
+                ruleName = cleanRule.name,
+                message = "Checking playlist…",
+                isMultiCall = false,
+            )
+
+            val allowOffline = settings.mockDevModeEnabled || settings.cacheModeEnabled
+            val enqueued = runCatching {
+                ModifierRuleWorker.enqueue(
+                    context = container.applicationContext,
+                    rule = cleanRule,
+                    allowOffline = allowOffline,
+                )
+                true
+            }.getOrDefault(false)
+
+            if (enqueued) return@launch
+
+            // Fallback when WorkManager is unavailable (e.g., local unit test environment)
             try {
-                val settings = container.settingsStore.current()
                 val auth = container.authManager.authState.value
                 val accessToken = if (!settings.mockDevModeEnabled && auth.isConnected) {
                     container.authManager.getValidAccessToken(settings.clientId)
                 } else {
                     null
                 }
-
                 val summary = withContext(Dispatchers.IO) {
                     container.eloSeedingEngine.applySingleModifierRule(
                         accessToken = accessToken,
-                        rule = rule,
+                        rule = cleanRule,
                         playlistConfig = settings.playlistConfig,
                         modifierConfig = settings.modifierConfig,
                         cacheModeEnabled = settings.cacheModeEnabled,
                         mockDevModeEnabled = settings.mockDevModeEnabled,
                         freezeLocalDb = settings.freezeLocalDb,
+                        onProgress = { progress ->
+                            modifierRuleProgress.value = progress
+                        },
                     )
                 }
-
-                val rounded = summary.eloDelta.roundToInt()
-                val deltaText = if (rounded >= 0) "+$rounded Elo" else "$rounded Elo"
-                val songWord = if (summary.updatedCount == 1) "song" else "songs"
-                val details = buildList {
-                    if (summary.skippedTier1Count > 0) add("${summary.skippedTier1Count} Tier 1 skipped")
-                    if (summary.notInDatabaseCount > 0) add("${summary.notInDatabaseCount} not in DB")
-                }
-                val suffix = if (details.isNotEmpty()) " (${details.joinToString(", ")})" else ""
-                if (summary.updatedCount == 0) {
-                    emitStatus(
-                        "No seeded songs updated for \"${summary.ruleName}\"$suffix.",
-                        sectionKey = "modifiers",
-                    )
-                } else {
-                    emitStatus(
-                        "Applied \"${summary.ruleName}\" ($deltaText) to ${summary.updatedCount} $songWord$suffix.",
-                        sectionKey = "modifiers",
-                    )
-                }
+                emitModifierRuleSummary(summary)
             } catch (err: Exception) {
                 emitStatus(
-                    err.message ?: "Failed to trigger modifier rule \"${rule.name}\".",
+                    err.message ?: "Failed to trigger modifier rule \"${cleanRule.name}\".",
                     isError = true,
                     sectionKey = "modifiers",
                 )
             } finally {
                 triggeringModifierRuleId.value = null
+                modifierRuleProgress.value = null
             }
+        }
+    }
+
+    private fun emitModifierRuleSummary(summary: ModifierRuleApplySummary) {
+        val rounded = summary.eloDelta.roundToInt()
+        val deltaText = if (rounded >= 0) "+$rounded Elo" else "$rounded Elo"
+        val songWord = if (summary.updatedCount == 1) "song" else "songs"
+        val details = buildList {
+            if (summary.skippedTier1Count > 0) add("${summary.skippedTier1Count} Tier 1 skipped")
+            if (summary.notInDatabaseCount > 0) add("${summary.notInDatabaseCount} not in DB")
+        }
+        val suffix = if (details.isNotEmpty()) " (${details.joinToString(", ")})" else ""
+        if (summary.updatedCount == 0) {
+            emitStatus(
+                "No seeded songs updated for \"${summary.ruleName}\"$suffix.",
+                sectionKey = "modifiers",
+            )
+        } else {
+            emitStatus(
+                "Applied \"${summary.ruleName}\" ($deltaText) to ${summary.updatedCount} $songWord$suffix.",
+                sectionKey = "modifiers",
+            )
         }
     }
 

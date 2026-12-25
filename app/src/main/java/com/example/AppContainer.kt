@@ -20,6 +20,7 @@ import com.example.domain.FavoriteEntitySyncEngine
 import com.example.domain.LibrarySyncEventHolder
 import com.example.domain.ListenMoreSyncEngine
 import com.example.domain.ListeningHistorySyncer
+import com.example.domain.ModifierRuleEventHolder
 import com.example.domain.PlaylistAuditor
 import com.example.domain.RankerBackupManager
 import com.example.domain.StagedAuditCommitEngine
@@ -91,6 +92,8 @@ class AppContainer(context: Context) {
     )
 
     val librarySyncEventHolder: LibrarySyncEventHolder = LibrarySyncEventHolder()
+
+    val modifierRuleEventHolder: ModifierRuleEventHolder = ModifierRuleEventHolder()
 
     val stagedAuditCommitEngine: StagedAuditCommitEngine = StagedAuditCommitEngine(
         apiClient = apiClient,
