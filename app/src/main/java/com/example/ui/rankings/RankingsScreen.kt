@@ -77,6 +77,7 @@ import com.example.ui.components.LeaderboardFastScrollOverlay
 import com.example.ui.components.LibrarySyncReviewSheet
 import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
+import com.example.ui.components.rememberSyncActionWithNotificationPermission
 import com.example.ui.favorites.FavoriteEntitiesViewModel
 import com.example.ui.favorites.FavoriteEntityLeaderboardContent
 import com.example.ui.favorites.FavoriteEntityReorderView
@@ -109,6 +110,7 @@ fun RankingsScreen(
     var preserveHistoryChecked by remember { mutableStateOf(true) }
     var alsoSeedFavoritesChecked by remember { mutableStateOf(true) }
     var detailTrackRow by remember { mutableStateOf<RankedTrackRow?>(null) }
+    val triggerLibrarySync = rememberSyncActionWithNotificationPermission { viewModel.checkLibrarySync() }
 
     val isMockMode = state.settings.mockDevModeEnabled
     val isDbFrozen = state.settings.freezeLocalDb
@@ -532,7 +534,7 @@ fun RankingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Button(
-                                onClick = { viewModel.checkLibrarySync() },
+                                onClick = triggerLibrarySync,
                                 enabled = !state.isSeeding && !librarySyncState.isChecking && !isDbFrozen,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = studio.emerald,

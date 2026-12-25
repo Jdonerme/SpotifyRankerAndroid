@@ -17,11 +17,13 @@ import com.example.domain.EffectiveRotationSyncEngine
 import com.example.domain.EloSeedingEngine
 import com.example.domain.FavoriteEntitySeedingEngine
 import com.example.domain.FavoriteEntitySyncEngine
+import com.example.domain.LibrarySyncEventHolder
 import com.example.domain.ListenMoreSyncEngine
 import com.example.domain.ListeningHistorySyncer
 import com.example.domain.PlaylistAuditor
 import com.example.domain.RankerBackupManager
 import com.example.domain.StagedAuditCommitEngine
+import com.example.domain.SyncForegroundHelper
 import com.example.domain.Tier1ReorderEngine
 import com.example.domain.TierSyncEngine
 import com.squareup.moshi.Moshi
@@ -34,7 +36,8 @@ import okhttp3.OkHttpClient
  * Activities, ViewModels, and WorkManager CoroutineWorkers.
  */
 class AppContainer(context: Context) {
-    private val appContext = context.applicationContext
+    val applicationContext: Context = context.applicationContext
+    private val appContext = applicationContext
 
     val moshi: Moshi = Moshi.Builder().build()
 
@@ -82,7 +85,12 @@ class AppContainer(context: Context) {
         okHttpClient = okHttpClient,
         moshi = moshi,
         onWritePermissionDenied = { authManager.flagPermissionUpgradeRequired() },
+        waitForNetwork = { timeoutMs ->
+            SyncForegroundHelper.waitForInternetCapability(appContext, timeoutMs)
+        },
     )
+
+    val librarySyncEventHolder: LibrarySyncEventHolder = LibrarySyncEventHolder()
 
     val stagedAuditCommitEngine: StagedAuditCommitEngine = StagedAuditCommitEngine(
         apiClient = apiClient,

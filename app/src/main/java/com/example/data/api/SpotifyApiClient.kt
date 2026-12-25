@@ -1,13 +1,17 @@
 package com.example.data.api
 
 import com.squareup.moshi.Moshi
+import java.io.IOException
+import java.net.ConnectException
 import java.net.URLEncoder
+import java.net.UnknownHostException
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.ceil
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -23,7 +27,21 @@ open class SpotifyApiException(
     val status: Int? = null,
     val partialTracks: List<NormalizedTrack>? = null,
     val pagesFetched: Int? = null,
-) : Exception(message)
+    cause: Throwable? = null,
+) : Exception(message, cause)
+
+class SpotifyTransientNetworkException(
+    message: String,
+    cause: Throwable? = null,
+    partialTracks: List<NormalizedTrack>? = null,
+    pagesFetched: Int? = null,
+) : SpotifyApiException(
+    message = message,
+    status = null,
+    partialTracks = partialTracks,
+    pagesFetched = pagesFetched,
+    cause = cause,
+)
 
 class SpotifyRateLimitException(
     message: String,
@@ -59,6 +77,7 @@ class SpotifyApiClient(
     private val okHttpClient: OkHttpClient,
     private val moshi: Moshi,
     private val onWritePermissionDenied: (() -> Unit)? = null,
+    private val waitForNetwork: (suspend (timeoutMs: Long) -> Boolean)? = null,
 ) {
     private val paginatedAdapter = moshi.adapter(SpotifyPaginatedResponseDto::class.java)
     private val errorBodyAdapter = moshi.adapter(SpotifyErrorBodyDto::class.java)
@@ -119,7 +138,11 @@ class SpotifyApiClient(
                 name = meta.name?.trim()?.takeIf { it.isNotEmpty() },
                 snapshotId = meta.snapshotId?.trim()?.takeIf { it.isNotEmpty() },
             )
+        } catch (err: CancellationException) {
+            throw err
         } catch (err: SpotifyRateLimitException) {
+            throw err
+        } catch (err: SpotifyTransientNetworkException) {
             throw err
         } catch (err: SpotifyApiException) {
             if (err.status == 401 || err.status == 403) throw err
@@ -192,6 +215,8 @@ class SpotifyApiClient(
             }
 
             return PaginatedFetchResult(tracks = tracks, pagesFetched = pagesFetched)
+        } catch (err: CancellationException) {
+            throw err
         } catch (err: SpotifyRateLimitException) {
             throw SpotifyRateLimitException(
                 message = err.message ?: "Spotify rate limit reached.",
@@ -200,10 +225,24 @@ class SpotifyApiClient(
                 partialTracks = tracks.toList(),
                 pagesFetched = pagesFetched,
             )
+        } catch (err: SpotifyTransientNetworkException) {
+            throw SpotifyTransientNetworkException(
+                message = err.message ?: "Network error while fetching playlist.",
+                cause = err.cause ?: err,
+                partialTracks = tracks.toList(),
+                pagesFetched = pagesFetched,
+            )
         } catch (err: SpotifyApiException) {
             throw SpotifyApiException(
                 message = err.message ?: "Spotify API error.",
                 status = err.status,
+                partialTracks = tracks.toList(),
+                pagesFetched = pagesFetched,
+            )
+        } catch (err: IOException) {
+            throw SpotifyTransientNetworkException(
+                message = formatNetworkErrorMessage(err),
+                cause = err,
                 partialTracks = tracks.toList(),
                 pagesFetched = pagesFetched,
             )
@@ -252,6 +291,8 @@ class SpotifyApiClient(
             }
 
             return PaginatedFetchResult(tracks = tracks, pagesFetched = pagesFetched)
+        } catch (err: CancellationException) {
+            throw err
         } catch (err: SpotifyRateLimitException) {
             throw SpotifyRateLimitException(
                 message = err.message ?: "Spotify rate limit reached.",
@@ -260,10 +301,24 @@ class SpotifyApiClient(
                 partialTracks = tracks.toList(),
                 pagesFetched = pagesFetched,
             )
+        } catch (err: SpotifyTransientNetworkException) {
+            throw SpotifyTransientNetworkException(
+                message = err.message ?: "Network error while fetching Liked Songs.",
+                cause = err.cause ?: err,
+                partialTracks = tracks.toList(),
+                pagesFetched = pagesFetched,
+            )
         } catch (err: SpotifyApiException) {
             throw SpotifyApiException(
                 message = err.message ?: "Spotify API error.",
                 status = err.status,
+                partialTracks = tracks.toList(),
+                pagesFetched = pagesFetched,
+            )
+        } catch (err: IOException) {
+            throw SpotifyTransientNetworkException(
+                message = formatNetworkErrorMessage(err),
+                cause = err,
                 partialTracks = tracks.toList(),
                 pagesFetched = pagesFetched,
             )
@@ -564,7 +619,8 @@ class SpotifyApiClient(
         parse: (String) -> T?,
     ): T {
         validateSpotifyApiUrl(url)
-        var attempt = 0
+        var rateAttempt = 0
+        var networkAttempt = 0
         while (true) {
             val request = Request.Builder()
                 .url(url)
@@ -573,17 +629,33 @@ class SpotifyApiClient(
                 .header("Accept", "application/json")
                 .build()
 
-            val result = withContext(Dispatchers.IO) {
-                okHttpClient.newCall(request).execute().use { response ->
-                    val bodyStr = response.body?.string().orEmpty()
-                    ResponseCapture(
-                        code = response.code,
-                        message = response.message,
-                        body = bodyStr,
-                        retryAfterHeader = response.header("Retry-After")
-                            ?: response.header("X-Spotify-Retry-After"),
-                    )
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    okHttpClient.newCall(request).execute().use { response ->
+                        val bodyStr = response.body?.string().orEmpty()
+                        ResponseCapture(
+                            code = response.code,
+                            message = response.message,
+                            body = bodyStr,
+                            retryAfterHeader = response.header("Retry-After")
+                                ?: response.header("X-Spotify-Retry-After"),
+                        )
+                    }
                 }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (io: IOException) {
+                if (networkAttempt < MAX_NETWORK_RETRIES) {
+                    val backoffMs = NETWORK_RETRY_BACKOFF_MS[networkAttempt.coerceAtMost(NETWORK_RETRY_BACKOFF_MS.lastIndex)]
+                    networkAttempt += 1
+                    waitForNetwork?.invoke(NETWORK_RECOVERY_WAIT_MS)
+                    delay(backoffMs)
+                    continue
+                }
+                throw SpotifyTransientNetworkException(
+                    message = formatNetworkErrorMessage(io),
+                    cause = io,
+                )
             }
 
             if (result.code == 429) {
@@ -595,12 +667,12 @@ class SpotifyApiClient(
                         apiMessage = parsed429.apiMessage,
                     )
                 }
-                if (attempt < MAX_RATE_LIMIT_RETRIES) {
+                if (rateAttempt < MAX_RATE_LIMIT_RETRIES) {
                     val waitSec = parsed429.retryAfterSeconds?.takeIf { it > 0 }
                         ?: DEFAULT_RETRY_AFTER_SEC
-                    onRateLimitWait?.onRateLimitWait(waitSec, attempt + 1, MAX_RATE_LIMIT_RETRIES)
+                    onRateLimitWait?.onRateLimitWait(waitSec, rateAttempt + 1, MAX_RATE_LIMIT_RETRIES)
                     delay(waitSec * 1000L)
-                    attempt += 1
+                    rateAttempt += 1
                     continue
                 }
                 throw buildRateLimitException(
@@ -633,7 +705,8 @@ class SpotifyApiClient(
         jsonBody: String?,
     ): String {
         validateSpotifyApiUrl(url)
-        var attempt = 0
+        var rateAttempt = 0
+        var networkAttempt = 0
         while (true) {
             val requestBody = when {
                 jsonBody != null && jsonBody.isNotEmpty() -> jsonBody.toRequestBody(JSON_MEDIA_TYPE)
@@ -653,16 +726,34 @@ class SpotifyApiClient(
                 else -> throw IllegalArgumentException("Unsupported HTTP method: $method")
             }
 
-            val result = withContext(Dispatchers.IO) {
-                okHttpClient.newCall(builder.build()).execute().use { response ->
-                    ResponseCapture(
-                        code = response.code,
-                        message = response.message,
-                        body = response.body?.string().orEmpty(),
-                        retryAfterHeader = response.header("Retry-After")
-                            ?: response.header("X-Spotify-Retry-After"),
-                    )
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    okHttpClient.newCall(builder.build()).execute().use { response ->
+                        ResponseCapture(
+                            code = response.code,
+                            message = response.message,
+                            body = response.body?.string().orEmpty(),
+                            retryAfterHeader = response.header("Retry-After")
+                                ?: response.header("X-Spotify-Retry-After"),
+                        )
+                    }
                 }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (io: IOException) {
+                // Only auto-retry writes when DNS/TCP never connected (safe against duplicate mutations)
+                val safePreConnectFailure = io is UnknownHostException || io is ConnectException
+                if (safePreConnectFailure && networkAttempt < MAX_NETWORK_RETRIES) {
+                    val backoffMs = NETWORK_RETRY_BACKOFF_MS[networkAttempt.coerceAtMost(NETWORK_RETRY_BACKOFF_MS.lastIndex)]
+                    networkAttempt += 1
+                    waitForNetwork?.invoke(NETWORK_RECOVERY_WAIT_MS)
+                    delay(backoffMs)
+                    continue
+                }
+                throw SpotifyTransientNetworkException(
+                    message = formatNetworkErrorMessage(io),
+                    cause = io,
+                )
             }
 
             if (result.code == 429) {
@@ -674,11 +765,11 @@ class SpotifyApiClient(
                         apiMessage = parsed429.apiMessage,
                     )
                 }
-                if (attempt < MAX_RATE_LIMIT_RETRIES) {
+                if (rateAttempt < MAX_RATE_LIMIT_RETRIES) {
                     val waitSec = parsed429.retryAfterSeconds?.takeIf { it > 0 }
                         ?: DEFAULT_RETRY_AFTER_SEC
                     delay(waitSec * 1000L)
-                    attempt += 1
+                    rateAttempt += 1
                     continue
                 }
                 throw buildRateLimitException(
@@ -775,7 +866,28 @@ class SpotifyApiClient(
         const val PAGE_PACE_DELAY_MS = 150L
         private const val MAX_RATE_LIMIT_RETRIES = 3
         private const val DEFAULT_RETRY_AFTER_SEC = 2L
+        private const val MAX_NETWORK_RETRIES = 4
+        private const val NETWORK_RECOVERY_WAIT_MS = 15_000L
+        private val NETWORK_RETRY_BACKOFF_MS = longArrayOf(1_500L, 3_000L, 6_000L, 10_000L)
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        fun isTransientNetworkError(err: Throwable): Boolean {
+            var cur: Throwable? = err
+            while (cur != null) {
+                if (cur is SpotifyTransientNetworkException || cur is IOException) return true
+                cur = cur.cause
+            }
+            return false
+        }
+
+        internal fun formatNetworkErrorMessage(io: IOException): String {
+            val detail = io.message?.takeIf { it.isNotBlank() } ?: io.javaClass.simpleName
+            return if (io is UnknownHostException) {
+                "Connection to Spotify interrupted ($detail). Retries exhausted — check your network and try again."
+            } else {
+                "Network error contacting Spotify ($detail). Please try again."
+            }
+        }
 
         fun normalizeTrackDto(
             raw: SpotifyTrackDto?,

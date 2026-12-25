@@ -11,11 +11,13 @@ import com.example.data.store.PlaylistSnapshotCache
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 data class AuditRunOutcome(
     val result: AuditResult?,
     val errorMessage: String?,
+    val isTransientNetworkFailure: Boolean = false,
 )
 
 /**
@@ -89,6 +91,7 @@ class PlaylistAuditor(
         var livePlaylistCount = 0
         var cachedPlaylistCount = 0
         var failureMessage: String? = null
+        var transientNetworkFailure = false
 
         for (spec in specs) {
             // Phase 1A: Offline / Mock Dev Mode (zero Spotify API calls)
@@ -313,6 +316,8 @@ class PlaylistAuditor(
                         rateLimitNote = currentRateNote,
                     ),
                 )
+            } catch (err: CancellationException) {
+                throw err
             } catch (err: SpotifyApiException) {
                 val partials = err.partialTracks.orEmpty()
                 val partialPages = err.pagesFetched ?: 0
@@ -327,9 +332,15 @@ class PlaylistAuditor(
                         statusNote = "stopped at ${partials.size} tracks",
                     )
                 }
+                if (SpotifyApiClient.isTransientNetworkError(err)) {
+                    transientNetworkFailure = true
+                }
                 failureMessage = err.message ?: "Spotify error while fetching ${spec.role.displayRole}."
                 break
             } catch (err: Exception) {
+                if (SpotifyApiClient.isTransientNetworkError(err)) {
+                    transientNetworkFailure = true
+                }
                 failureMessage = err.message ?: "Unexpected error while fetching ${spec.role.displayRole}."
                 break
             }
@@ -339,7 +350,11 @@ class PlaylistAuditor(
             it.status == PlaylistFetchStatus.COMPLETED_LIVE || it.status == PlaylistFetchStatus.COMPLETED_CACHED
         }
         if (!hasAnyCompleted) {
-            return AuditRunOutcome(result = null, errorMessage = failureMessage ?: "No playlists could be fetched.")
+            return AuditRunOutcome(
+                result = null,
+                errorMessage = failureMessage ?: "No playlists could be fetched.",
+                isTransientNetworkFailure = transientNetworkFailure,
+            )
         }
 
         val result = evaluateAudit(
@@ -349,7 +364,11 @@ class PlaylistAuditor(
             cachedPlaylistCount = cachedPlaylistCount,
             livePlaylistCount = livePlaylistCount,
         )
-        return AuditRunOutcome(result = result, errorMessage = failureMessage)
+        return AuditRunOutcome(
+            result = result,
+            errorMessage = failureMessage,
+            isTransientNetworkFailure = transientNetworkFailure,
+        )
     }
 
     private fun evaluateAudit(

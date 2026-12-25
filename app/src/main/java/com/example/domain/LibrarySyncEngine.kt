@@ -5,6 +5,7 @@ import com.example.data.api.RateLimitWaitListener
 import com.example.data.api.SpotifyApiClient
 import com.example.data.api.SpotifyApiException
 import com.example.data.api.SpotifyRateLimitException
+import com.example.data.api.SpotifyTransientNetworkException
 import com.example.data.db.RankerDao
 import com.example.data.db.TrackEloEntity
 import com.example.data.mock.OfflineMockDataProvider
@@ -15,6 +16,7 @@ import com.example.data.store.PlaylistCacheStore
 import com.example.data.store.PlaylistConfig
 import com.example.data.store.PlaylistSnapshotCache
 import com.example.data.store.sanitizePlaylistId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 data class LibrarySyncAddedTrack(
@@ -46,6 +48,7 @@ data class LibrarySyncDiff(
     val isSinglePlaylistMode: Boolean = false,
     val usedCachedDataOnly: Boolean = false,
     val modifierRulesEvaluated: Int = 0,
+    val hadTransientNetworkFailure: Boolean = false,
 ) {
     val visibleChangeCount: Int
         get() = addedTracks.size + tierChangedTracks.size + removedTracks.size
@@ -188,6 +191,8 @@ class LibrarySyncEngine(
         val specs = buildTierSlotSpecs(settings)
         val tierTracksByNumber = linkedMapOf<Int, List<NormalizedTrack>>()
         val failedTiers = mutableListOf<String>()
+        var hadTransientNetworkError = false
+        var firstTransientError: Throwable? = null
         var liveCalls = 0
         var usedLiveAny = false
 
@@ -212,13 +217,25 @@ class LibrarySyncEngine(
                     usedLiveAny = true
                 }
                 tierTracksByNumber[spec.tierNumber] = fetch.tracks
+            } catch (err: CancellationException) {
+                throw err
             } catch (err: Exception) {
+                if (SpotifyApiClient.isTransientNetworkError(err)) {
+                    hadTransientNetworkError = true
+                    if (firstTransientError == null) firstTransientError = err
+                }
                 failedTiers.add("${spec.label} (${err.message ?: "fetch error"})")
             }
         }
 
         if (tierTracksByNumber.isEmpty()) {
             val detail = failedTiers.firstOrNull() ?: "No configured Tier playlists could be loaded."
+            if (hadTransientNetworkError) {
+                throw SpotifyTransientNetworkException(
+                    message = "Library Sync interrupted: $detail",
+                    cause = firstTransientError,
+                )
+            }
             throw IllegalStateException("Library Sync failed: $detail")
         }
 
@@ -242,7 +259,7 @@ class LibrarySyncEngine(
             removalsBlockedReason = removalsBlockedReason,
             usedCachedDataOnly = !usedLiveAny,
             nowMs = nowMs,
-        )
+        ).copy(hadTransientNetworkFailure = hadTransientNetworkError)
 
         val enabledRules = if (!settings.isSinglePlaylistMode && prelimDiff.addedTracks.isNotEmpty()) {
             settings.modifierRules.map { it.sanitized() }.filter { it.playlistId.isNotBlank() }
@@ -272,6 +289,8 @@ class LibrarySyncEngine(
                     usedLiveAny = true
                 }
                 modifierTracksByRule.add(rule to fetch.tracks)
+            } catch (err: CancellationException) {
+                throw err
             } catch (_: SpotifyApiException) {
                 // Non-fatal: skip unavailable modifier playlist without aborting sync
             } catch (_: SpotifyRateLimitException) {
@@ -289,7 +308,7 @@ class LibrarySyncEngine(
             removalsBlockedReason = removalsBlockedReason,
             usedCachedDataOnly = !usedLiveAny,
             nowMs = nowMs,
-        )
+        ).copy(hadTransientNetworkFailure = hadTransientNetworkError)
     }
 
     /**

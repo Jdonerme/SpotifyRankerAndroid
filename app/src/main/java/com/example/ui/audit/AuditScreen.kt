@@ -77,6 +77,7 @@ import com.example.ui.components.PostAuditLibrarySyncBanner
 import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatTimestamp
+import com.example.ui.components.rememberSyncActionWithNotificationPermission
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
 import java.util.Locale
@@ -97,6 +98,7 @@ fun AuditScreen(
     var stagedPreviewExpanded by rememberSaveable { mutableStateOf(false) }
     var showDiscardStagedDialog by remember { mutableStateOf(false) }
     var copiedNotice by remember { mutableStateOf(false) }
+    val triggerAudit = rememberSyncActionWithNotificationPermission { viewModel.runAudit() }
 
     val effectiveBusyActionKey = state.busyActionKey ?: if (state.isCommittingStaged) "__committing__" else null
 
@@ -275,7 +277,7 @@ fun AuditScreen(
                 item(key = "control_card") {
                     AuditControlCard(
                         state = state,
-                        onRunAudit = { viewModel.runAudit() },
+                        onRunAudit = triggerAudit,
                         onNavigateToSettings = onNavigateToSettings,
                     )
                 }

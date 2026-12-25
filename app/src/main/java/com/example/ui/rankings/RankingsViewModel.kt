@@ -3,6 +3,8 @@ package com.example.ui.rankings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import com.example.AppContainer
 import com.example.data.auth.SpotifyAuthState
 import com.example.data.db.TrackEloEntity
@@ -18,6 +20,8 @@ import com.example.domain.EffectiveRotationPlan
 import com.example.domain.EffectiveRotationProgress
 import com.example.domain.EffectiveScoreBreakdown
 import com.example.domain.EffectiveScoreEngine
+import com.example.domain.LibrarySyncWorker
+import com.example.domain.LibrarySyncWorkerOutcome
 import com.example.domain.ListenMoreCandidate
 import com.example.domain.ListenMoreGraduation
 import com.example.domain.ListenMorePlan
@@ -240,6 +244,68 @@ class RankingsViewModel(
     private val binarySearchRankState = MutableStateFlow(BinarySearchRankUiState())
     private val _librarySyncState = MutableStateFlow(LibrarySyncUiState())
     val librarySyncState: StateFlow<LibrarySyncUiState> = _librarySyncState.asStateFlow()
+
+    init {
+        val workManager = runCatching { WorkManager.getInstance(container.applicationContext) }.getOrNull()
+        if (workManager != null) {
+            viewModelScope.launch {
+                var sawActiveWork = false
+                workManager
+                    .getWorkInfosForUniqueWorkFlow(LibrarySyncWorker.UNIQUE_WORK_NAME)
+                    .collect { infos ->
+                        val active = infos.firstOrNull {
+                            it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED
+                        }
+                        if (active != null) {
+                            sawActiveWork = true
+                            val label = active.progress
+                                .getString(LibrarySyncWorker.KEY_PROGRESS)
+                                ?.takeIf { it.isNotBlank() }
+                                ?: "Checking Tier playlists…"
+                            _librarySyncState.value = _librarySyncState.value.copy(
+                                isChecking = true,
+                                progressLabel = label,
+                            )
+                        } else if (sawActiveWork) {
+                            sawActiveWork = false
+                            if (_librarySyncState.value.isChecking) {
+                                _librarySyncState.value = _librarySyncState.value.copy(
+                                    isChecking = false,
+                                    progressLabel = null,
+                                )
+                            }
+                        }
+                    }
+            }
+        }
+
+        viewModelScope.launch {
+            container.librarySyncEventHolder.outcome.collect { outcome ->
+                when (outcome) {
+                    is LibrarySyncWorkerOutcome.DiffReady -> {
+                        _librarySyncState.value = LibrarySyncUiState(
+                            isChecking = false,
+                            pendingDiff = outcome.diff,
+                            selectedRemovalIds = outcome.diff.removedTracks.map { it.trackId }.toSet(),
+                            applyModifiersToNew = true,
+                        )
+                        container.librarySyncEventHolder.consume(outcome.eventId)
+                    }
+                    is LibrarySyncWorkerOutcome.UpToDate -> {
+                        _librarySyncState.value = LibrarySyncUiState()
+                        emitTransientNotice(outcome.message)
+                        container.librarySyncEventHolder.consume(outcome.eventId)
+                    }
+                    is LibrarySyncWorkerOutcome.Failed -> {
+                        _librarySyncState.value = LibrarySyncUiState()
+                        emitTransientNotice(outcome.message)
+                        container.librarySyncEventHolder.consume(outcome.eventId)
+                    }
+                    null -> Unit
+                }
+            }
+        }
+    }
 
     private data class BaseData(
         val auth: SpotifyAuthState,
@@ -1355,44 +1421,15 @@ class RankingsViewModel(
         val current = _librarySyncState.value
         if (current.isChecking || current.isApplying || isSeeding.value) return
         viewModelScope.launch {
+            val settings = container.settingsStore.current()
             _librarySyncState.value = LibrarySyncUiState(
                 isChecking = true,
                 progressLabel = "Checking Tier playlists…",
             )
-            try {
-                val settings = container.settingsStore.current()
-                val token = if (!settings.mockDevModeEnabled && container.authManager.authState.value.isConnected) {
-                    container.authManager.getValidAccessToken(settings.clientId)
-                } else {
-                    null
-                }
-                val diff = container.librarySyncEngine.computeDiffLiveOrCached(
-                    accessToken = token,
-                    settings = settings,
-                    onProgress = { label ->
-                        _librarySyncState.value = _librarySyncState.value.copy(progressLabel = label)
-                    },
-                )
-                if (!diff.hasAnyChanges) {
-                    _librarySyncState.value = LibrarySyncUiState()
-                    val msg = if (diff.removalsBlockedReason != null) {
-                        diff.removalsBlockedReason
-                    } else {
-                        "Rankings DB is already up to date with your Tier playlists."
-                    }
-                    emitTransientNotice(msg)
-                } else {
-                    _librarySyncState.value = LibrarySyncUiState(
-                        isChecking = false,
-                        pendingDiff = diff,
-                        selectedRemovalIds = diff.removedTracks.map { it.trackId }.toSet(),
-                        applyModifiersToNew = true,
-                    )
-                }
-            } catch (err: Exception) {
-                _librarySyncState.value = LibrarySyncUiState()
-                emitTransientNotice(err.message ?: "Library Sync check failed.")
-            }
+            LibrarySyncWorker.enqueue(
+                context = container.applicationContext,
+                allowOffline = settings.cacheModeEnabled || settings.mockDevModeEnabled,
+            )
         }
     }
 
