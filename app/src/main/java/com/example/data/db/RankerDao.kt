@@ -471,6 +471,8 @@ interface RankerDao {
         UPDATE track_elo
         SET albumName = :albumName,
             albumArtist = :albumArtist,
+            albumId = :albumId,
+            albumTotalTracks = :albumTotalTracks,
             artistNamesSerialized = :artistNamesSerialized
         WHERE trackId = :trackId
         """
@@ -479,6 +481,8 @@ interface RankerDao {
         trackId: String,
         albumName: String?,
         albumArtist: String?,
+        albumId: String?,
+        albumTotalTracks: Int?,
         artistNamesSerialized: String?,
     )
 

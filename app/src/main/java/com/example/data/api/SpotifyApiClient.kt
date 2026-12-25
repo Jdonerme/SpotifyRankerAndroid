@@ -88,6 +88,7 @@ class SpotifyApiClient(
     private val recentlyPlayedAdapter = moshi.adapter(SpotifyRecentlyPlayedResponseDto::class.java)
     private val reorderItemsAdapter = moshi.adapter(SpotifyReorderItemsBodyDto::class.java)
     private val snapshotResponseAdapter = moshi.adapter(SpotifySnapshotResponseDto::class.java)
+    private val tracksBatchAdapter = moshi.adapter(SpotifyTracksBatchResponseDto::class.java)
 
     internal fun buildDeletePlaylistItemsUrl(playlistId: String): String =
         "$SPOTIFY_API_BASE/playlists/${encodePathSegment(playlistId)}/items"
@@ -160,6 +161,52 @@ class SpotifyApiClient(
         playlistId: String,
         onRateLimitWait: RateLimitWaitListener? = null,
     ): String? = fetchPlaylistMeta(accessToken, playlistId, onRateLimitWait).name
+
+    /**
+     * Batch-fetches full track metadata (including `album.id` and `album.total_tracks`) via
+     * `GET /v1/tracks?ids=...` in paced batches of 50. Used for one-time metadata backfill on
+     * pre-existing library tracks that were seeded before album track counts were stored.
+     */
+    suspend fun fetchTracksMetadataBatch(
+        accessToken: String,
+        trackIds: List<String>,
+        onBatchProgress: (suspend (batchIndex: Int, totalBatches: Int, fetchedCount: Int) -> Unit)? = null,
+        onRateLimitWait: RateLimitWaitListener? = null,
+    ): Map<String, NormalizedTrack> {
+        val validIds = trackIds
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("spotify:local:") && it.all(Char::isLetterOrDigit) }
+            .distinct()
+            .toList()
+        if (validIds.isEmpty()) return emptyMap()
+
+        val batches = validIds.chunked(MAX_BATCH_TRACK_LOOKUP)
+        val result = LinkedHashMap<String, NormalizedTrack>(validIds.size)
+        for ((idx, chunk) in batches.withIndex()) {
+            if (idx > 0) {
+                delay(PAGE_PACE_DELAY_MS)
+            }
+            val idsParam = chunk.joinToString(",") { URLEncoder.encode(it, Charsets.UTF_8.name()) }
+            val dto = fetchJson(
+                url = "$SPOTIFY_API_BASE/tracks?ids=$idsParam",
+                accessToken = accessToken,
+                onRateLimitWait = onRateLimitWait,
+                parse = { tracksBatchAdapter.fromJson(it) },
+            )
+            val rawTracks = dto.tracks.orEmpty()
+            rawTracks.forEachIndexed { itemIdx, rawTrack ->
+                val normalized = normalizeTrackDto(rawTrack) ?: return@forEachIndexed
+                result[normalized.id] = normalized
+                normalized.linkedFromId?.let { result.putIfAbsent(it, normalized) }
+                chunk.getOrNull(itemIdx)?.let { requestedId ->
+                    result.putIfAbsent(requestedId, normalized)
+                }
+            }
+            onBatchProgress?.invoke(idx + 1, batches.size, result.size)
+        }
+        return result
+    }
 
     /**
      * Fetches every track in a Spotify playlist using the 2026 `/items` endpoint
@@ -939,6 +986,8 @@ class SpotifyApiClient(
                 artistNames = parsedArtistList,
                 albumName = raw.album?.name?.trim().orEmpty(),
                 albumArtist = albumArtist,
+                albumId = raw.album?.id?.trim()?.takeIf { it.isNotEmpty() },
+                albumTotalTracks = raw.album?.totalTracks?.takeIf { it > 0 },
                 albumType = raw.album?.albumType?.trim().orEmpty(),
                 albumImageUrl = albumImgUrl,
                 spotifyUrl = raw.externalUrls?.spotify?.takeIf { it.isNotBlank() },
@@ -1063,5 +1112,6 @@ class SpotifyApiClient(
 
         const val MAX_BATCH_TRACK_URIS = 100
         const val MAX_BATCH_LIKED_URIS = 40
+        const val MAX_BATCH_TRACK_LOOKUP = 50
     }
 }

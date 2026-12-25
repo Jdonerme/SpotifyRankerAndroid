@@ -9,6 +9,7 @@ import com.example.domain.BinarySearchVote
 import com.example.domain.ComparisonOutcome
 import com.example.domain.EntityBinarySearchRankEngine
 import com.example.domain.EntityCompareScope
+import com.example.domain.EntityScoreCalculator
 import com.example.domain.FavoriteEntityMatchmaker
 import com.example.domain.FavoriteEntityNormalizer
 import com.example.domain.FavoriteEntitySeedingEngine
@@ -34,6 +35,7 @@ class FavoriteEntitiesTest {
         elo: Double = 1500.0,
         artUrl: String? = "https://img.test/$id.jpg",
         isLocal: Boolean = false,
+        albumTotalTracks: Int? = null,
     ): TrackEloEntity = TrackEloEntity(
         trackId = id,
         uri = if (isLocal) "spotify:local:artist:album:$id:180" else "spotify:track:$id",
@@ -42,6 +44,7 @@ class FavoriteEntitiesTest {
         albumArtUrl = artUrl,
         albumName = albumName,
         albumArtist = albumArtist,
+        albumTotalTracks = albumTotalTracks,
         artistNamesSerialized = FavoriteEntityNormalizer.serializeArtistNames(artists),
         currentTier = 1,
         elo = elo,
@@ -389,5 +392,138 @@ class FavoriteEntitiesTest {
         assertEquals(1, tieResult.comparisonsCount)
         assertEquals(challengerIdx + 2, tieResult.newRank)
         assertEquals((challengerElo + belowChallengerElo) / 2.0, tieResult.targetAfter.elo, 0.01)
+    }
+
+    @Test
+    fun albumScoreNormalizesPresenceAboveBaselineAppliesEpFloorAndHandlesDeluxeMerge() {
+        val fullClassic = EntityScoreCalculator.computeAlbumMetrics(
+            rankedSongCount = 10,
+            avgSongElo = 1720.0,
+            totalAlbumTracks = 10,
+        )
+        assertEquals(1720.0, fullClassic.score, 0.01)
+        assertEquals(100.0, fullClassic.presencePercent!!, 0.01)
+
+        val strongPartial = EntityScoreCalculator.computeAlbumMetrics(
+            rankedSongCount = 8,
+            avgSongElo = 1680.0,
+            totalAlbumTracks = 10,
+        )
+        assertEquals(1544.0, strongPartial.score, 0.01)
+        assertEquals(80.0, strongPartial.presencePercent!!, 0.01)
+
+        // 2/10 album with very high avg Elo only earns 20% of its lift above the 1000 baseline
+        val twoHitWonder = EntityScoreCalculator.computeAlbumMetrics(
+            rankedSongCount = 2,
+            avgSongElo = 1850.0,
+            totalAlbumTracks = 10,
+        )
+        assertEquals(1170.0, twoHitWonder.score, 0.01)
+        assertEquals(20.0, twoHitWonder.presencePercent!!, 0.01)
+
+        // 4/4 EP displays 100% raw presence, while 6-track EP floor keeps score at 1500
+        val shortEp = EntityScoreCalculator.computeAlbumMetrics(
+            rankedSongCount = 4,
+            avgSongElo = 1750.0,
+            totalAlbumTracks = 4,
+        )
+        assertEquals(1500.0, shortEp.score, 0.01)
+        assertEquals(100.0, shortEp.presencePercent!!, 0.01)
+        assertTrue(fullClassic.score > shortEp.score)
+
+        // Deluxe edition merge: 8 standard tracks (10-track LP) + 1 Super Deluxe track (32 tracks) -> resolves to 10
+        val mergedTracks = (1..8).map { i ->
+            makeTrack("std_$i", "Track $i", listOf("Band"), "Classic LP", elo = 1700.0, albumTotalTracks = 10)
+        } + makeTrack("dlx_9", "Track 9", listOf("Band"), "Classic LP (Super Deluxe Edition)", elo = 1700.0, albumTotalTracks = 32)
+        val mergedMetrics = EntityScoreCalculator.computeAlbumMetrics(mergedTracks)
+        assertEquals(10, mergedMetrics.totalAlbumTracks)
+        assertEquals(90.0, mergedMetrics.presencePercent!!, 0.01)
+        assertEquals(1630.0, mergedMetrics.score, 0.01)
+
+        // Missing totalAlbumTracks offline fallback stays bounded and reports null presence
+        val offlineMetrics = EntityScoreCalculator.computeAlbumMetrics(
+            rankedSongCount = 4,
+            avgSongElo = 1700.0,
+            totalAlbumTracks = null,
+        )
+        assertNull(offlineMetrics.totalAlbumTracks)
+        assertNull(offlineMetrics.presencePercent)
+        assertEquals(1280.0, offlineMetrics.score, 0.01)
+    }
+
+    @Test
+    fun artistScoreRewardsQualityAndCatalogDepthWithoutLettingMediocreVolumeWin() {
+        val staple = EntityScoreCalculator.computeArtistMetrics(rankedSongCount = 18, avgSongElo = 1700.0)
+        val focusedFav = EntityScoreCalculator.computeArtistMetrics(rankedSongCount = 8, avgSongElo = 1750.0)
+        val emerging = EntityScoreCalculator.computeArtistMetrics(rankedSongCount = 3, avgSongElo = 1800.0)
+        val prolificMid = EntityScoreCalculator.computeArtistMetrics(rankedSongCount = 30, avgSongElo = 1220.0)
+
+        assertTrue("Staple artist (${staple.score}) should outrank focused favorite (${focusedFav.score})", staple.score > focusedFav.score)
+        assertTrue("Focused favorite (${focusedFav.score}) should outrank 3-song emerging (${emerging.score})", focusedFav.score > emerging.score)
+        assertTrue("3-song elite (${emerging.score}) should outrank 30-song mediocre (${prolificMid.score})", emerging.score > prolificMid.score)
+        assertEquals(1785, staple.roundedScore)
+        assertEquals(1731, focusedFav.roundedScore)
+        assertEquals(1607, emerging.roundedScore)
+        assertEquals(1284, prolificMid.roundedScore)
+    }
+
+    @Test
+    fun seedingKeepsPlaylistDominantWhileSurfacingStrongCandidatesInContenderBand() {
+        val config = FavoriteEntitiesConfig(minSongsForAlbum = 2, minSongsForArtist = 3)
+
+        val playlistTracks = (0 until 6).map { idx ->
+            makePlaylistTrack("pl_$idx", "Fav Track $idx", listOf("Fav Band $idx"), "Fav Album $idx")
+        }
+        val libraryTracks = mutableListOf<TrackEloEntity>()
+        // Give playlist albums moderate library representation
+        for (idx in 0 until 6) {
+            for (s in 0 until 6) {
+                libraryTracks.add(
+                    makeTrack(
+                        id = "pl_${idx}_$s",
+                        title = "Song $s",
+                        artists = listOf("Fav Band $idx"),
+                        albumName = "Fav Album $idx",
+                        elo = 1650.0,
+                        albumTotalTracks = 10,
+                    ),
+                )
+            }
+        }
+        // Candidate 1: Front-to-back classic LP (10/10 @ 1750 -> Album Score 1750)
+        for (s in 0 until 10) {
+            libraryTracks.add(
+                makeTrack("cand_full_$s", "Classic $s", listOf("New Legend"), "Full Classic LP", elo = 1750.0, albumTotalTracks = 10),
+            )
+        }
+        // Candidate 2: Two-hit-wonder LP (2/10 @ 1850 -> Album Score 1170)
+        for (s in 0 until 2) {
+            libraryTracks.add(
+                makeTrack("cand_two_$s", "Hit $s", listOf("Two Hit"), "Two Hit LP", elo = 1850.0, albumTotalTracks = 10),
+            )
+        }
+
+        val (albums, _) = FavoriteEntitySeedingEngine.computeSeededEntities(
+            libraryTracks = libraryTracks,
+            favoriteAlbumPlaylistTracks = playlistTracks,
+            favoriteArtistPlaylistTracks = emptyList(),
+            config = config,
+            nowMs = 9000L,
+        )
+
+        val topPlaylistAlbum = albums.first { it.displayName == "Fav Album 0" }
+        val bottomPlaylistAlbum = albums.first { it.displayName == "Fav Album 5" }
+        val fullCandidate = albums.first { it.displayName == "Full Classic LP" }
+        val twoHitCandidate = albums.first { it.displayName == "Two Hit LP" }
+
+        // Playlist #1 stays solidly at the top, far above even an elite candidate
+        assertTrue(topPlaylistAlbum.elo > fullCandidate.elo)
+        assertTrue(fullCandidate.elo <= FavoriteEntitySeedingEngine.CANDIDATE_MAX_ELO)
+        // Full 10/10 classic pops up above bottom of playlist as an exciting contender
+        assertTrue(fullCandidate.elo > bottomPlaylistAlbum.elo)
+        // Two-hit-wonder (2/10) stays well below both the full classic candidate and the playlist
+        assertTrue(twoHitCandidate.elo < bottomPlaylistAlbum.elo - 250.0)
+        assertEquals(10, fullCandidate.totalAlbumTracks)
+        assertEquals(10, twoHitCandidate.totalAlbumTracks)
     }
 }

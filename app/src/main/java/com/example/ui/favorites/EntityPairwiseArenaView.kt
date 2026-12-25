@@ -52,6 +52,7 @@ import com.example.data.db.FavoriteEntityElo
 import com.example.data.db.FavoriteEntityType
 import com.example.domain.ComparisonOutcome
 import com.example.domain.EntityCompareScope
+import com.example.domain.EntityScoreMetrics
 import com.example.domain.MatchupBucket
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
@@ -268,6 +269,7 @@ fun EntityPairwiseArenaView(
                 ) {
                     EntityDuelCard(
                         entity = matchup.entityA,
+                        metrics = arena.metricsA,
                         topSongs = arena.topSongsA,
                         slotBadge = "A",
                         onClick = { onVote(ComparisonOutcome.WINNER_A) },
@@ -293,6 +295,7 @@ fun EntityPairwiseArenaView(
 
                     EntityDuelCard(
                         entity = matchup.entityB,
+                        metrics = arena.metricsB,
                         topSongs = arena.topSongsB,
                         slotBadge = "B",
                         onClick = { onVote(ComparisonOutcome.WINNER_B) },
@@ -376,6 +379,7 @@ fun EntityPairwiseArenaView(
 @Composable
 private fun EntityDuelCard(
     entity: FavoriteEntityElo,
+    metrics: EntityScoreMetrics?,
     topSongs: List<String>,
     slotBadge: String,
     onClick: () -> Unit,
@@ -488,18 +492,38 @@ private fun EntityDuelCard(
                         )
                     }
 
-                    val statsLine = if (entity.rankedSongCount > 0) {
-                        "${entity.rankedSongCount} ranked songs · avg ${entity.avgSongElo.roundToInt()} Elo"
+                    if (metrics != null && metrics.hasLibrarySongs) {
+                        Surface(
+                            shape = MaterialTheme.shapes.extraSmall,
+                            color = studio.skyContainer,
+                            modifier = Modifier.testTag("entity_arena_score_${slotBadge.lowercase()}"),
+                        ) {
+                            Text(
+                                text = metrics.formatCompareSummary(entity.type),
+                                style = MonoTabularStyle.copy(
+                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = studio.sky,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            )
+                        }
                     } else {
-                        "From playlist · ${entity.matchCount} votes"
+                        val fallbackLine = if (entity.rankedSongCount > 0) {
+                            "${entity.rankedSongCount} ranked songs · avg ${entity.avgSongElo.roundToInt()} Elo"
+                        } else {
+                            "From playlist · ${entity.matchCount} votes"
+                        }
+                        Text(
+                            text = fallbackLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    Text(
-                        text = statsLine,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
             }
 

@@ -548,18 +548,24 @@ class OfflineMockDataProvider {
         albumName: String,
         durationMs: Long,
         isrc: String?,
-    ): NormalizedTrack = NormalizedTrack(
-        id = id,
-        isrc = isrc,
-        durationMs = durationMs,
-        isLocal = false,
-        name = name,
-        artists = artists,
-        albumName = albumName,
-        albumImageUrl = null,
-        spotifyUrl = "https://open.spotify.com/track/$id",
-        uri = "spotify:track:$id",
-    )
+    ): NormalizedTrack {
+        val albumHash = (albumName.lowercase(Locale.US).hashCode() and 0x7fffffff)
+        val totalTracks = 8 + (albumHash % 7) // Realistic 8..14 track LPs
+        return NormalizedTrack(
+            id = id,
+            isrc = isrc,
+            durationMs = durationMs,
+            isLocal = false,
+            name = name,
+            artists = artists,
+            albumName = albumName,
+            albumId = "mock_alb_${albumHash % 10000}",
+            albumTotalTracks = totalTracks,
+            albumImageUrl = null,
+            spotifyUrl = "https://open.spotify.com/track/$id",
+            uri = "spotify:track:$id",
+        )
+    }
 
     companion object {
         const val TARGET_UNIQUE_TIERED_TRACKS = 1000

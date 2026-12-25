@@ -159,6 +159,7 @@ fun RankingsScreen(
                     } else {
                         favoriteState.artistTopSongsByKey
                     },
+                    scoreMetricsByKey = favoriteState.metricsFor(activeEntityType),
                     onVote = { favoriteEntitiesViewModel.voteBinarySearch(it) },
                     onUndoStep = { favoriteEntitiesViewModel.undoBinarySearchStep() },
                     onUndoCompleted = { favoriteEntitiesViewModel.undoCompletedBinarySearch() },

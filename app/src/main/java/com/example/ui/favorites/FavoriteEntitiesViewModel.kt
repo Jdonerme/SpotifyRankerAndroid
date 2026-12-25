@@ -17,6 +17,8 @@ import com.example.domain.EntityBinarySearchRankResult
 import com.example.domain.EntityBinarySearchSessionState
 import com.example.domain.EntityCompareScope
 import com.example.domain.EntityMatchup
+import com.example.domain.EntityScoreCalculator
+import com.example.domain.EntityScoreMetrics
 import com.example.domain.FavoriteEntityMatchmaker
 import com.example.domain.FavoriteEntityNormalizer
 import com.example.domain.FavoriteEntitySuggestion
@@ -59,6 +61,7 @@ data class RankedEntityRow(
     val globalRank: Int,
     val entity: FavoriteEntityElo,
     val topSongTitles: List<String>,
+    val scoreMetrics: EntityScoreMetrics,
 )
 
 data class EntityVoteFeedback(
@@ -90,6 +93,8 @@ data class EntityArenaState(
     val currentMatchup: EntityMatchup? = null,
     val topSongsA: List<String> = emptyList(),
     val topSongsB: List<String> = emptyList(),
+    val metricsA: EntityScoreMetrics? = null,
+    val metricsB: EntityScoreMetrics? = null,
     val comparisonsInRun: Int = 0,
     val rollIndex: Int = 0,
     val canUndo: Boolean = false,
@@ -135,6 +140,8 @@ data class FavoriteEntitiesUiState(
     val artistComparisonsCount: Int = 0,
     val albumTopSongsByKey: Map<String, List<String>> = emptyMap(),
     val artistTopSongsByKey: Map<String, List<String>> = emptyMap(),
+    val albumMetricsByKey: Map<String, EntityScoreMetrics> = emptyMap(),
+    val artistMetricsByKey: Map<String, EntityScoreMetrics> = emptyMap(),
     val albumSuggestions: List<FavoriteEntitySuggestion> = emptyList(),
     val artistSuggestions: List<FavoriteEntitySuggestion> = emptyList(),
     val dismissedSuggestionKeys: Set<String> = emptySet(),
@@ -171,6 +178,9 @@ data class FavoriteEntitiesUiState(
         return raw.filter { it.entity.entityKey !in dismissedSuggestionKeys }
     }
 
+    fun metricsFor(type: FavoriteEntityType): Map<String, EntityScoreMetrics> =
+        if (type == FavoriteEntityType.ALBUM) albumMetricsByKey else artistMetricsByKey
+
     fun filteredLeaderboardRows(
         type: FavoriteEntityType,
         queryOverride: String = leaderboardSearch,
@@ -178,6 +188,7 @@ data class FavoriteEntitiesUiState(
         // Ensure strict raw-Elo ordering (matching Room ORDER BY elo DESC)
         val list = entitiesFor(type).sortedByDescending { it.elo }
         val topMap = if (type == FavoriteEntityType.ALBUM) albumTopSongsByKey else artistTopSongsByKey
+        val metricsMap = metricsFor(type)
         val q = queryOverride.trim().lowercase(Locale.US)
         return list.mapIndexedNotNull { idx, item ->
             val passesFilter = when (leaderboardFilter) {
@@ -192,10 +203,23 @@ data class FavoriteEntitiesUiState(
                     (item.representativeTrackTitle?.lowercase(Locale.US)?.contains(q) == true)
                 if (!match) return@mapIndexedNotNull null
             }
+            val fallbackMetrics = if (type == FavoriteEntityType.ALBUM) {
+                EntityScoreCalculator.computeAlbumMetrics(
+                    rankedSongCount = item.rankedSongCount,
+                    avgSongElo = item.avgSongElo,
+                    totalAlbumTracks = item.totalAlbumTracks,
+                )
+            } else {
+                EntityScoreCalculator.computeArtistMetrics(
+                    rankedSongCount = item.rankedSongCount,
+                    avgSongElo = item.avgSongElo,
+                )
+            }
             RankedEntityRow(
                 globalRank = idx + 1,
                 entity = item,
                 topSongTitles = topMap[item.entityKey].orEmpty(),
+                scoreMetrics = metricsMap[item.entityKey] ?: fallbackMetrics,
             )
         }
     }
@@ -354,6 +378,31 @@ class FavoriteEntitiesViewModel(
             }
         }
 
+        val albumMetricsMap = EntityScoreCalculator.computeLiveAlbumMetricsByKey(
+            libraryTracks = db.tracks,
+            albums = db.albums,
+        )
+        val artistMetricsMap = EntityScoreCalculator.computeLiveArtistMetricsByKey(
+            libraryTracks = db.tracks,
+            artists = db.artists,
+        )
+        val enrichedArena = ctrl.arena.let { arena ->
+            val matchup = arena.currentMatchup
+            if (matchup == null || arena.activeType == null) {
+                arena
+            } else {
+                val activeMetricsMap = if (arena.activeType == FavoriteEntityType.ALBUM) {
+                    albumMetricsMap
+                } else {
+                    artistMetricsMap
+                }
+                arena.copy(
+                    metricsA = activeMetricsMap[matchup.entityA.entityKey],
+                    metricsB = activeMetricsMap[matchup.entityB.entityKey],
+                )
+            }
+        }
+
         val allEntitiesAcrossBoth = db.albums + db.artists
         val favConfig = db.settings.favoriteEntitiesConfig
         val albumSuggestions = FavoriteEntitySyncEngine.evaluateSuggestions(
@@ -383,12 +432,14 @@ class FavoriteEntitiesViewModel(
             artistComparisonsCount = counts.artistComps,
             albumTopSongsByKey = albumTopMap,
             artistTopSongsByKey = artistTopMap,
+            albumMetricsByKey = albumMetricsMap,
+            artistMetricsByKey = artistMetricsMap,
             albumSuggestions = albumSuggestions,
             artistSuggestions = artistSuggestions,
             dismissedSuggestionKeys = sec.dismissed,
             albumCompareScope = ctrl.albumScope,
             artistCompareScope = ctrl.artistScope,
-            arena = ctrl.arena,
+            arena = enrichedArena,
             leaderboardFilter = ctrl.filter,
             leaderboardSearch = _leaderboardSearch.value,
             leaderboardSubView = sec.subView,

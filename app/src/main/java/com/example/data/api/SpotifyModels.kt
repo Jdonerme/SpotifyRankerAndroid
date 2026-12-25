@@ -15,6 +15,8 @@ data class NormalizedTrack(
     val artistNames: List<String> = emptyList(),
     val albumName: String = "",
     val albumArtist: String = "",
+    val albumId: String? = null,
+    val albumTotalTracks: Int? = null,
     val albumType: String = "",
     val albumImageUrl: String? = null,
     val spotifyUrl: String? = null,
@@ -37,6 +39,7 @@ data class SpotifyAlbumDto(
     val id: String? = null,
     val name: String? = null,
     @Json(name = "album_type") val albumType: String? = null,
+    @Json(name = "total_tracks") val totalTracks: Int? = null,
     val artists: List<SpotifyArtistDto>? = null,
     val images: List<SpotifyImageDto>? = null,
 )
@@ -87,6 +90,11 @@ data class SpotifyPaginatedResponseDto(
     val items: List<SpotifyPlaylistItemEntryDto>? = null,
     val next: String? = null,
     val total: Int? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyTracksBatchResponseDto(
+    val tracks: List<SpotifyTrackDto?>? = null,
 )
 
 @JsonClass(generateAdapter = true)

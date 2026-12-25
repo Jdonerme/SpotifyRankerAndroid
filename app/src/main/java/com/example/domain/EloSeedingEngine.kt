@@ -413,6 +413,8 @@ class EloSeedingEngine(
                 albumArtUrl = draft.track.albumImageUrl,
                 albumName = draft.track.albumName.takeIf { it.isNotBlank() },
                 albumArtist = FavoriteEntityNormalizer.resolveAlbumArtist(draft.track).takeIf { it.isNotBlank() },
+                albumId = draft.track.albumId ?: prior?.albumId,
+                albumTotalTracks = draft.track.albumTotalTracks ?: prior?.albumTotalTracks,
                 artistNamesSerialized = FavoriteEntityNormalizer.serializeArtistNames(
                     FavoriteEntityNormalizer.extractCreditedArtists(draft.track),
                 ),
@@ -561,6 +563,8 @@ class EloSeedingEngine(
                 albumArtUrl = track.albumImageUrl,
                 albumName = track.albumName.takeIf { it.isNotBlank() },
                 albumArtist = FavoriteEntityNormalizer.resolveAlbumArtist(track).takeIf { it.isNotBlank() },
+                albumId = track.albumId ?: prior?.albumId,
+                albumTotalTracks = track.albumTotalTracks ?: prior?.albumTotalTracks,
                 artistNamesSerialized = FavoriteEntityNormalizer.serializeArtistNames(
                     FavoriteEntityNormalizer.extractCreditedArtists(track),
                 ),

@@ -3,6 +3,7 @@ package com.example.domain
 import com.example.data.api.NormalizedTrack
 import com.example.data.api.RateLimitWaitListener
 import com.example.data.api.SpotifyApiClient
+import com.example.data.api.SpotifyApiException
 import com.example.data.db.FavoriteEntityElo
 import com.example.data.db.FavoriteEntityType
 import com.example.data.db.RankerDao
@@ -12,8 +13,7 @@ import com.example.data.store.CachedPlaylistEntry
 import com.example.data.store.FavoriteEntitiesConfig
 import com.example.data.store.PlaylistCacheStore
 import com.example.data.store.PlaylistSnapshotCache
-import kotlin.math.ln
-import kotlin.math.min
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 data class FavoriteSeedSummary(
@@ -32,15 +32,17 @@ data class FavoriteSeedSummary(
  * Seeds Favorite Albums and Favorite Artists Elo databases without disturbing existing Song Elo.
  *
  * Key guarantees:
- * 1. Zero-wipe local metadata backfill: backfills `albumName`, `albumArtist`, and structured
- *    `artistNamesSerialized` onto existing `track_elo` rows from cached snapshots (0 Spotify API calls)
- *    without touching any song's Elo, RD, matchCount, or comparison history.
- * 2. In-playlist items (already in Favorite Albums / Favorite Artists) start anchored to their
- *    playlist order (`1800 -> 1550`), keep their pinned representative track forever, and are always
- *    retained even if the library has fewer than the threshold songs.
+ * 1. Zero-wipe metadata backfill: populates `albumName`, `albumArtist`, `albumId`, `albumTotalTracks`,
+ *    and `artistNamesSerialized` onto existing `track_elo` rows from cached snapshots first (0 API calls)
+ *    and, for pre-existing tracks still missing `albumTotalTracks`, via a one-time paced Spotify batch
+ *    lookup (`GET /v1/tracks?ids=...`, 50 tracks/call) without touching Song Elo, RD, or history.
+ * 2. In-playlist items (already in Favorite Albums / Favorite Artists) stay heavily anchored to their
+ *    playlist order (`1800 -> 1550`) with only a subtle ±25 Elo tie-breaking nudge from Album/Artist Score,
+ *    keep their pinned representative track forever, and are always retained even below library thresholds.
  * 3. Library candidates (albums with >= minSongsForAlbum, artists with >= minSongsForArtist counting
- *    all credited artists including features) are seeded from average song Elo + logarithmic song-count
- *    depth bonus, with elevated RD (220) so pairwise matches quickly calibrate them.
+ *    all credited artists including features) seed from presence-normalized **Album Score** or
+ *    Bayesian quality + catalog-depth **Artist Score**, mapped into the contender band (`1050..1660`)
+ *    with elevated RD (220) so standout discoveries surface below the top playlist staples.
  * 4. Artist UI artwork dynamically displays the cover art of the artist's highest-ranked album.
  */
 class FavoriteEntitySeedingEngine(
@@ -56,14 +58,14 @@ class FavoriteEntitySeedingEngine(
         val albumArtist: String,
         val tracks: List<TrackEloEntity>,
         val artworkUrl: String?,
-        val avgSongElo: Double,
+        val metrics: EntityScoreMetrics,
     )
 
     private data class ArtistAggregate(
         val key: String,
         val displayName: String,
         val tracks: List<TrackEloEntity>,
-        val avgSongElo: Double,
+        val metrics: EntityScoreMetrics,
     )
 
     suspend fun seedFavoritesOnly(
@@ -89,11 +91,13 @@ class FavoriteEntitySeedingEngine(
             )
         }
 
-        // Step 0: Zero-API local metadata backfill for existing tracks
+        // Step 0: Zero-wipe metadata backfill (local cache first, then one-time Spotify batch for missing total_tracks)
         onProgress("Backfilling album & artist metadata locally…")
-        val (tracksWithMetadata, backfilledCount) = backfillTrackMetadataLocally(
+        val (tracksWithMetadata, backfilledCount) = backfillTrackMetadata(
             existingTracks = existingTracks,
+            accessToken = accessToken,
             mockDevModeEnabled = mockDevModeEnabled,
+            onProgress = onProgress,
         )
 
         // Step 1: Fetch Favorite Albums & Favorite Artists playlists
@@ -128,7 +132,7 @@ class FavoriteEntitySeedingEngine(
         }
 
         // Step 2: Aggregate library songs into merged albums and all-credited artists
-        onProgress("Aggregating albums & artists from ${tracksWithMetadata.size} ranked songs…")
+        onProgress("Scoring albums & artists from ${tracksWithMetadata.size} ranked songs…")
         val now = System.currentTimeMillis()
         val (albumEntities, artistEntities) = computeSeededEntities(
             libraryTracks = tracksWithMetadata,
@@ -184,14 +188,18 @@ class FavoriteEntitySeedingEngine(
         }
     }
 
-    private suspend fun backfillTrackMetadataLocally(
+    private suspend fun backfillTrackMetadata(
         existingTracks: List<TrackEloEntity>,
+        accessToken: String?,
         mockDevModeEnabled: Boolean,
+        onProgress: suspend (String) -> Unit,
     ): Pair<List<TrackEloEntity>, Int> {
-        val needsBackfill = existingTracks.any {
-            it.albumName.isNullOrBlank() || it.artistNamesSerialized.isNullOrBlank()
+        val needsAnyBackfill = existingTracks.any {
+            it.albumName.isNullOrBlank() ||
+                it.artistNamesSerialized.isNullOrBlank() ||
+                it.albumTotalTracks == null
         }
-        if (!needsBackfill) return existingTracks to 0
+        if (!needsAnyBackfill) return existingTracks to 0
 
         val lookupById = LinkedHashMap<String, NormalizedTrack>()
         if (mockDevModeEnabled) {
@@ -200,8 +208,52 @@ class FavoriteEntitySeedingEngine(
             snapshotCache.getAllCachedTracksById().forEach { (id, t) -> lookupById[id] = t }
             cacheStore.getAllCachedTracksById().forEach { (id, t) ->
                 val prev = lookupById[id]
-                if (prev == null || (prev.albumName.isBlank() && t.albumName.isNotBlank())) {
+                if (
+                    prev == null ||
+                    (prev.albumName.isBlank() && t.albumName.isNotBlank()) ||
+                    (prev.albumTotalTracks == null && t.albumTotalTracks != null)
+                ) {
                     lookupById[id] = t
+                }
+            }
+        }
+
+        // One-time Spotify batch lookup (`GET /v1/tracks?ids=...`) for non-local tracks still
+        // missing `albumTotalTracks` after inspecting local caches. Persisted permanently in Room.
+        if (!mockDevModeEnabled && !accessToken.isNullOrBlank()) {
+            val missingTotalIds = existingTracks
+                .asSequence()
+                .filter { track ->
+                    val cached = lookupById[track.trackId]
+                    val hasTotal = track.albumTotalTracks != null || cached?.albumTotalTracks != null
+                    !hasTotal && !track.uri.startsWith("spotify:local:")
+                }
+                .map { it.trackId }
+                .distinct()
+                .toList()
+
+            if (missingTotalIds.isNotEmpty()) {
+                onProgress("Fetching album track counts for ${missingTotalIds.size} tracks…")
+                try {
+                    val fetchedById = apiClient.fetchTracksMetadataBatch(
+                        accessToken = accessToken,
+                        trackIds = missingTotalIds,
+                        onBatchProgress = { batch, totalBatches, fetched ->
+                            onProgress("Fetching album track counts · batch $batch/$totalBatches ($fetched tracks)…")
+                        },
+                        onRateLimitWait = { waitSec, attempt, max ->
+                            onProgress("Spotify rate limit — waiting ${waitSec}s (retry $attempt/$max)…")
+                        },
+                    )
+                    fetchedById.forEach { (id, fetchedTrack) ->
+                        lookupById[id] = fetchedTrack
+                    }
+                } catch (err: CancellationException) {
+                    throw err
+                } catch (_: SpotifyApiException) {
+                    // Graceful offline/API fallback: proceed with available cached metadata
+                } catch (_: Exception) {
+                    // Graceful fallback: never block Favorite seeding on optional track-count backfill
                 }
             }
         }
@@ -215,6 +267,10 @@ class FavoriteEntitySeedingEngine(
             val resolvedAlbumArtist = track.albumArtist?.takeIf { it.isNotBlank() }
                 ?: cached?.let { FavoriteEntityNormalizer.resolveAlbumArtist(it).takeIf { a -> a.isNotBlank() } }
                 ?: FavoriteEntityNormalizer.extractCreditedArtists(track).firstOrNull()
+            val resolvedAlbumId = track.albumId?.takeIf { it.isNotBlank() }
+                ?: cached?.albumId?.takeIf { it.isNotBlank() }
+            val resolvedTotalTracks = track.albumTotalTracks?.takeIf { it > 0 }
+                ?: cached?.albumTotalTracks?.takeIf { it > 0 }
             val resolvedArtistsList = if (!track.artistNamesSerialized.isNullOrBlank()) {
                 FavoriteEntityNormalizer.deserializeArtistNames(track.artistNamesSerialized)
             } else if (cached != null) {
@@ -226,6 +282,8 @@ class FavoriteEntitySeedingEngine(
 
             val changed = resolvedAlbum != track.albumName ||
                 resolvedAlbumArtist != track.albumArtist ||
+                resolvedAlbumId != track.albumId ||
+                resolvedTotalTracks != track.albumTotalTracks ||
                 resolvedSerialized != track.artistNamesSerialized
 
             if (changed) {
@@ -233,6 +291,8 @@ class FavoriteEntitySeedingEngine(
                     trackId = track.trackId,
                     albumName = resolvedAlbum,
                     albumArtist = resolvedAlbumArtist,
+                    albumId = resolvedAlbumId,
+                    albumTotalTracks = resolvedTotalTracks,
                     artistNamesSerialized = resolvedSerialized,
                 )
                 updatedCount += 1
@@ -240,6 +300,8 @@ class FavoriteEntitySeedingEngine(
                     track.copy(
                         albumName = resolvedAlbum,
                         albumArtist = resolvedAlbumArtist,
+                        albumId = resolvedAlbumId,
+                        albumTotalTracks = resolvedTotalTracks,
                         artistNamesSerialized = resolvedSerialized,
                     ),
                 )
@@ -300,11 +362,12 @@ class FavoriteEntitySeedingEngine(
     companion object {
         const val PLAYLIST_TOP_ELO = 1800.0
         const val PLAYLIST_BOTTOM_ELO = 1550.0
+        const val PLAYLIST_SCORE_NUDGE_MAX = 25.0
+        const val PLAYLIST_SCORE_NUDGE_WEIGHT = 0.10
+
         const val CANDIDATE_MIN_ELO = 1050.0
-        const val CANDIDATE_MAX_ELO = 1760.0
-        private const val ALBUM_DEPTH_K = 45.0
-        private const val ARTIST_DEPTH_K = 40.0
-        private const val MAX_DEPTH_BONUS = 140.0
+        const val CANDIDATE_MAX_ELO = 1660.0
+        private const val CANDIDATE_SCORE_CEILING_REF = 1820.0
 
         fun computePlaylistAnchorElo(position: Int, totalInPlaylist: Int): Double {
             if (totalInPlaylist <= 1) return PLAYLIST_TOP_ELO
@@ -313,16 +376,51 @@ class FavoriteEntitySeedingEngine(
             return PLAYLIST_TOP_ELO - (clamped.toDouble() / (totalInPlaylist - 1).toDouble()) * span
         }
 
-        fun computeCandidateSeedElo(
-            avgSongElo: Double,
-            rankedSongCount: Int,
-            threshold: Int,
-            isAlbum: Boolean,
+        /**
+         * Combines the dominant playlist-order anchor (`1800 -> 1550`) with a subtle bounded
+         * tie-breaking nudge (`±25 Elo`) derived from Album Score or Artist Score relative to
+         * the playlist's median score.
+         */
+        fun computePlaylistSeedElo(
+            position: Int,
+            totalInPlaylist: Int,
+            entityScore: Double?,
+            playlistMedianScore: Double?,
         ): Double {
-            val extraSongs = (rankedSongCount - threshold).coerceAtLeast(0)
-            val k = if (isAlbum) ALBUM_DEPTH_K else ARTIST_DEPTH_K
-            val depthBonus = min(MAX_DEPTH_BONUS, k * ln(1.0 + extraSongs.toDouble()))
-            return (avgSongElo + depthBonus).coerceIn(CANDIDATE_MIN_ELO, CANDIDATE_MAX_ELO)
+            val anchor = computePlaylistAnchorElo(position, totalInPlaylist)
+            if (entityScore == null || playlistMedianScore == null || totalInPlaylist <= 1) {
+                return anchor
+            }
+            val nudge = ((entityScore - playlistMedianScore) * PLAYLIST_SCORE_NUDGE_WEIGHT)
+                .coerceIn(-PLAYLIST_SCORE_NUDGE_MAX, PLAYLIST_SCORE_NUDGE_MAX)
+            return (anchor + nudge).coerceIn(
+                PLAYLIST_BOTTOM_ELO - PLAYLIST_SCORE_NUDGE_MAX,
+                PLAYLIST_TOP_ELO + PLAYLIST_SCORE_NUDGE_MAX,
+            )
+        }
+
+        /**
+         * Maps a library candidate's Album Score or Artist Score (`1000..1820+`) smoothly into the
+         * contender band (`1050..1660 Elo`) so strong discoveries pop up in the lower third of the
+         * Favorite playlist without displacing curated top-half favorites.
+         */
+        fun computeCandidateSeedEloFromScore(entityScore: Double): Double {
+            val normalized = ((entityScore - EntityScoreCalculator.BASELINE_ELO) /
+                (CANDIDATE_SCORE_CEILING_REF - EntityScoreCalculator.BASELINE_ELO))
+                .coerceIn(0.0, 1.0)
+            val mapped = CANDIDATE_MIN_ELO + normalized * (CANDIDATE_MAX_ELO - CANDIDATE_MIN_ELO)
+            return mapped.coerceIn(CANDIDATE_MIN_ELO, CANDIDATE_MAX_ELO)
+        }
+
+        private fun medianOrNull(values: List<Double>): Double? {
+            if (values.size < 2) return null
+            val sorted = values.sorted()
+            val mid = sorted.size / 2
+            return if (sorted.size % 2 == 1) {
+                sorted[mid]
+            } else {
+                (sorted[mid - 1] + sorted[mid]) / 2.0
+            }
         }
 
         /**
@@ -338,7 +436,7 @@ class FavoriteEntitySeedingEngine(
         ): Pair<List<FavoriteEntityElo>, List<FavoriteEntityElo>> {
             val clean = config.sanitized()
 
-            // 1. Aggregate Library Albums (edition-merged)
+            // 1. Aggregate Library Albums (edition-merged) with live Album Score metrics
             val albumBuckets = LinkedHashMap<String, MutableList<TrackEloEntity>>()
             for (track in libraryTracks) {
                 val key = FavoriteEntityNormalizer.canonicalAlbumKeyForTrack(track) ?: continue
@@ -352,18 +450,18 @@ class FavoriteEntitySeedingEngine(
                     ?: sorted.first().albumName?.trim().orEmpty()
                 val albumArtist = FavoriteEntityNormalizer.resolveAlbumArtist(sorted.first())
                 val art = sorted.firstNotNullOfOrNull { it.albumArtUrl?.takeIf { u -> u.isNotBlank() } }
-                val avg = tracks.map { it.elo }.average()
+                val metrics = EntityScoreCalculator.computeAlbumMetrics(tracks = sorted)
                 AlbumAggregate(
                     key = key,
                     displayTitle = displayTitle,
                     albumArtist = albumArtist,
                     tracks = sorted,
                     artworkUrl = art,
-                    avgSongElo = avg,
+                    metrics = metrics,
                 )
             }
 
-            // 2. Aggregate Library Artists (ALL credited artists including features)
+            // 2. Aggregate Library Artists (ALL credited artists including features) with Artist Score metrics
             val artistBuckets = LinkedHashMap<String, MutableList<Pair<String, TrackEloEntity>>>()
             for (track in libraryTracks) {
                 val credited = FavoriteEntityNormalizer.extractCreditedArtists(track)
@@ -379,15 +477,16 @@ class FavoriteEntitySeedingEngine(
                 val displayName = pairs.groupingBy { it.first }.eachCount().maxByOrNull { it.value }?.key
                     ?: pairs.first().first
                 val sortedTracks = pairs.map { it.second }.sortedByDescending { it.elo }
+                val metrics = EntityScoreCalculator.computeArtistMetrics(tracks = sortedTracks)
                 ArtistAggregate(
                     key = key,
                     displayName = displayName,
                     tracks = sortedTracks,
-                    avgSongElo = sortedTracks.map { it.elo }.average(),
+                    metrics = metrics,
                 )
             }
 
-            // 3. Build Album Entities (in-playlist first, preserving playlist order & pinned representative tracks)
+            // 3. Build Album Entities (in-playlist first, preserving playlist dominance & pinned representative tracks)
             val seededAlbums = LinkedHashMap<String, FavoriteEntityElo>()
             val uniqueFavAlbumEntries = mutableListOf<Pair<String, NormalizedTrack>>()
             val seenFavAlbumKeys = HashSet<String>()
@@ -398,15 +497,35 @@ class FavoriteEntitySeedingEngine(
                 }
             }
 
+            val playlistAlbumMetrics = uniqueFavAlbumEntries.map { (key, repTrack) ->
+                val agg = albumAggByKey[key]
+                if (agg != null) {
+                    EntityScoreCalculator.computeAlbumMetrics(
+                        tracks = agg.tracks,
+                        fallbackTotalTracks = repTrack.albumTotalTracks,
+                    )
+                } else {
+                    null
+                }
+            }
+            val playlistAlbumMedianScore = medianOrNull(playlistAlbumMetrics.mapNotNull { it?.score })
+
             val totalFavAlbums = uniqueFavAlbumEntries.size
             uniqueFavAlbumEntries.forEachIndexed { pos, (key, repTrack) ->
                 val agg = albumAggByKey[key]
-                val anchorElo = computePlaylistAnchorElo(pos, totalFavAlbums)
+                val metrics = playlistAlbumMetrics[pos]
+                val seedElo = computePlaylistSeedElo(
+                    position = pos,
+                    totalInPlaylist = totalFavAlbums,
+                    entityScore = metrics?.score,
+                    playlistMedianScore = playlistAlbumMedianScore,
+                )
                 val cleanTitle = agg?.displayTitle
                     ?: FavoriteEntityNormalizer.stripEditionSuffixes(repTrack.albumName).ifBlank { repTrack.albumName }
                 val artistLabel = agg?.albumArtist
                     ?: FavoriteEntityNormalizer.resolveAlbumArtist(repTrack)
                 val art = agg?.artworkUrl ?: repTrack.albumImageUrl
+                val resolvedTotalTracks = metrics?.totalAlbumTracks ?: repTrack.albumTotalTracks
                 seededAlbums[key] = FavoriteEntityElo(
                     entityKey = key,
                     entityType = FavoriteEntityType.ALBUM.dbValue,
@@ -418,12 +537,13 @@ class FavoriteEntitySeedingEngine(
                     representativeTrackId = repTrack.id,
                     representativeTrackUri = repTrack.uri,
                     representativeTrackTitle = repTrack.name,
-                    elo = anchorElo,
+                    elo = seedElo,
                     ratingDeviation = FavoriteEntityElo.DEFAULT_RATING_DEVIATION,
-                    baseElo = anchorElo,
+                    baseElo = seedElo,
                     matchCount = 0,
                     rankedSongCount = agg?.tracks?.size ?: 0,
-                    avgSongElo = agg?.avgSongElo ?: anchorElo,
+                    totalAlbumTracks = resolvedTotalTracks,
+                    avgSongElo = agg?.metrics?.avgSongElo ?: seedElo,
                     updatedAt = nowMs,
                 )
             }
@@ -431,12 +551,7 @@ class FavoriteEntitySeedingEngine(
             for ((key, agg) in albumAggByKey) {
                 if (key in seededAlbums) continue
                 if (agg.tracks.size < clean.minSongsForAlbum) continue
-                val seedElo = computeCandidateSeedElo(
-                    avgSongElo = agg.avgSongElo,
-                    rankedSongCount = agg.tracks.size,
-                    threshold = clean.minSongsForAlbum,
-                    isAlbum = true,
-                )
+                val seedElo = computeCandidateSeedEloFromScore(agg.metrics.score)
                 seededAlbums[key] = FavoriteEntityElo(
                     entityKey = key,
                     entityType = FavoriteEntityType.ALBUM.dbValue,
@@ -453,7 +568,8 @@ class FavoriteEntitySeedingEngine(
                     baseElo = seedElo,
                     matchCount = 0,
                     rankedSongCount = agg.tracks.size,
-                    avgSongElo = agg.avgSongElo,
+                    totalAlbumTracks = agg.metrics.totalAlbumTracks,
+                    avgSongElo = agg.metrics.avgSongElo,
                     updatedAt = nowMs,
                 )
             }
@@ -477,10 +593,20 @@ class FavoriteEntitySeedingEngine(
                 }
             }
 
+            val playlistArtistScores = uniqueFavArtistEntries.map { (key, _, _) ->
+                artistAggByKey[key]?.metrics?.score
+            }
+            val playlistArtistMedianScore = medianOrNull(playlistArtistScores.filterNotNull())
+
             val totalFavArtists = uniqueFavArtistEntries.size
             uniqueFavArtistEntries.forEachIndexed { pos, (key, rawName, repTrack) ->
                 val agg = artistAggByKey[key]
-                val anchorElo = computePlaylistAnchorElo(pos, totalFavArtists)
+                val seedElo = computePlaylistSeedElo(
+                    position = pos,
+                    totalInPlaylist = totalFavArtists,
+                    entityScore = playlistArtistScores[pos],
+                    playlistMedianScore = playlistArtistMedianScore,
+                )
                 val displayName = agg?.displayName ?: rawName
                 val dynamicArt = bestArtByArtistKey[key] ?: repTrack.albumImageUrl
                 val topAlbumSubtitle = topAlbumTitleByArtistKey[key]
@@ -498,12 +624,13 @@ class FavoriteEntitySeedingEngine(
                     representativeTrackId = repTrack.id,
                     representativeTrackUri = repTrack.uri,
                     representativeTrackTitle = repTrack.name,
-                    elo = anchorElo,
+                    elo = seedElo,
                     ratingDeviation = FavoriteEntityElo.DEFAULT_RATING_DEVIATION,
-                    baseElo = anchorElo,
+                    baseElo = seedElo,
                     matchCount = 0,
                     rankedSongCount = agg?.tracks?.size ?: 0,
-                    avgSongElo = agg?.avgSongElo ?: anchorElo,
+                    totalAlbumTracks = null,
+                    avgSongElo = agg?.metrics?.avgSongElo ?: seedElo,
                     updatedAt = nowMs,
                 )
             }
@@ -511,12 +638,7 @@ class FavoriteEntitySeedingEngine(
             for ((key, agg) in artistAggByKey) {
                 if (key in seededArtists) continue
                 if (agg.tracks.size < clean.minSongsForArtist) continue
-                val seedElo = computeCandidateSeedElo(
-                    avgSongElo = agg.avgSongElo,
-                    rankedSongCount = agg.tracks.size,
-                    threshold = clean.minSongsForArtist,
-                    isAlbum = false,
-                )
+                val seedElo = computeCandidateSeedEloFromScore(agg.metrics.score)
                 val dynamicArt = bestArtByArtistKey[key]
                 val topAlbumSubtitle = topAlbumTitleByArtistKey[key]
                     ?.let { "Top album: $it" }
@@ -537,7 +659,8 @@ class FavoriteEntitySeedingEngine(
                     baseElo = seedElo,
                     matchCount = 0,
                     rankedSongCount = agg.tracks.size,
-                    avgSongElo = agg.avgSongElo,
+                    totalAlbumTracks = null,
+                    avgSongElo = agg.metrics.avgSongElo,
                     updatedAt = nowMs,
                 )
             }

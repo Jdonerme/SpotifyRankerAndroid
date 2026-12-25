@@ -62,6 +62,7 @@ import com.example.data.db.FavoriteEntityElo
 import com.example.data.db.FavoriteEntityType
 import com.example.data.db.TrackEloEntity
 import com.example.domain.BinarySearchVote
+import com.example.domain.EntityScoreMetrics
 import com.example.ui.components.AlbumArtworkThumbnail
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatElo
@@ -84,6 +85,7 @@ private data class BinarySearchCardModel(
     val artworkKind: BinarySearchArtworkKind,
     val rankLabel: String,
     val openSpotifyUrl: String?,
+    val scoreBadgeText: String? = null,
 )
 
 private data class BinarySearchCompletionModel(
@@ -189,6 +191,7 @@ fun BinarySearchRankView(
 fun EntityBinarySearchRankView(
     state: EntityBinarySearchRankUiState,
     topSongsByKey: Map<String, List<String>>,
+    scoreMetricsByKey: Map<String, EntityScoreMetrics> = emptyMap(),
     onVote: (BinarySearchVote) -> Unit,
     onUndoStep: () -> Unit,
     onUndoCompleted: () -> Unit,
@@ -231,6 +234,15 @@ fun EntityBinarySearchRankView(
             " · Candidate"
         }
 
+    fun buildScoreBadge(entity: FavoriteEntityElo): String? {
+        val metrics = scoreMetricsByKey[entity.entityKey] ?: return null
+        return if (metrics.hasLibrarySongs) {
+            metrics.formatCompareSummary(entity.type)
+        } else {
+            null
+        }
+    }
+
     val targetCard = session?.let {
         BinarySearchCardModel(
             title = it.target.displayName,
@@ -239,6 +251,7 @@ fun EntityBinarySearchRankView(
             artworkKind = artKind,
             rankLabel = "Currently #${it.initialGlobalRank}${buildEntityBadgeSuffix(it.target)}",
             openSpotifyUrl = spotifyRepresentativeTrackUrl(it.target),
+            scoreBadgeText = buildScoreBadge(it.target),
         )
     }
     val challengerCard = session?.currentChallenger?.let { challenger ->
@@ -250,6 +263,7 @@ fun EntityBinarySearchRankView(
             artworkKind = artKind,
             rankLabel = "#$challengerRank · Elo ${formatElo(challenger.elo)}${buildEntityBadgeSuffix(challenger)}",
             openSpotifyUrl = spotifyRepresentativeTrackUrl(challenger),
+            scoreBadgeText = buildScoreBadge(challenger),
         )
     }
     val completionModel = result?.let {
@@ -725,6 +739,26 @@ private fun BinarySearchCandidateCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                    if (!model.scoreBadgeText.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(5.dp))
+                        Surface(
+                            shape = MaterialTheme.shapes.extraSmall,
+                            color = studio.skyContainer,
+                            modifier = Modifier.testTag("${testTag}_score_badge"),
+                        ) {
+                            Text(
+                                text = model.scoreBadgeText,
+                                style = MonoTabularStyle.copy(
+                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = studio.sky,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
                     }
                 }
             }

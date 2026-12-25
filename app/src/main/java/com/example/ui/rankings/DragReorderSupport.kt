@@ -573,7 +573,7 @@ fun DraggableRankingTrackRow(
     StudioCard(
         containerColor = containerColor,
         borderColor = borderColor,
-        contentPadding = 10.dp,
+        contentPadding = 0.dp,
         modifier = modifier
             .zIndex(if (isDragging) 12f else 0f)
             .graphicsLayer {
@@ -591,11 +591,20 @@ fun DraggableRankingTrackRow(
             )
             .testTag("ranking_track_row_${entity.trackId}"),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = if (isEditMode) 2.dp else 10.dp,
+                    end = if (!isEditMode) 2.dp else 10.dp,
+                    top = 10.dp,
+                    bottom = 10.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (isEditMode) {
                     Box(
@@ -622,7 +631,7 @@ fun DraggableRankingTrackRow(
                             imageVector = Icons.Rounded.DragIndicator,
                             contentDescription = "Drag to reorder ${entity.title}",
                             tint = if (isDragging) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
@@ -634,16 +643,20 @@ fun DraggableRankingTrackRow(
                         fontWeight = FontWeight.Bold,
                     ),
                     color = if (row.globalRank <= 10 || isDragging) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.End,
+                    textAlign = if (isEditMode) TextAlign.Start else TextAlign.End,
                     maxLines = 1,
-                    modifier = Modifier.widthIn(min = if (isEditMode) 38.dp else 44.dp),
+                    modifier = Modifier.widthIn(min = 32.dp),
                 )
+
+                Spacer(modifier = Modifier.width(6.dp))
 
                 AlbumArtworkThumbnail(
                     imageUrl = entity.albumArtUrl,
                     contentDescription = "${entity.title} artwork",
-                    size = 44.dp,
+                    size = 40.dp,
                 )
+
+                Spacer(modifier = Modifier.width(8.dp))
 
                 Column(
                     modifier = Modifier.weight(1f),
@@ -663,17 +676,39 @@ fun DraggableRankingTrackRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (showTierBadge && !showSecondaryStats) {
-                        Surface(
-                            color = studio.surfaceElevated,
-                            shape = MaterialTheme.shapes.extraSmall,
+                    val showCompactTier = showTierBadge && !showSecondaryStats
+                    val showCompactBaseElo = showEffective && !showSecondaryStats
+                    if (showCompactTier || showCompactBaseElo) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = "Tier ${entity.currentTier}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                            )
+                            if (showCompactTier) {
+                                Surface(
+                                    color = studio.surfaceElevated,
+                                    shape = MaterialTheme.shapes.extraSmall,
+                                ) {
+                                    Text(
+                                        text = "Tier ${entity.currentTier}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                    )
+                                }
+                            }
+                            if (showCompactBaseElo) {
+                                Text(
+                                    text = "Elo ${formatElo(entity.elo)}",
+                                    style = MonoTabularStyle.copy(
+                                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = studio.muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
@@ -690,9 +725,14 @@ fun DraggableRankingTrackRow(
                             modifier = Modifier.size(20.dp),
                         )
                     }
+                } else {
+                    Spacer(modifier = Modifier.width(6.dp))
                 }
 
-                Column(horizontalAlignment = Alignment.End) {
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     Text(
                         text = formatElo(if (showEffective) breakdown.effectiveScore else entity.elo),
                         style = MonoTabularStyle.copy(
@@ -704,6 +744,7 @@ fun DraggableRankingTrackRow(
                             showEffective -> studio.sky
                             else -> MaterialTheme.colorScheme.onSurface
                         },
+                        maxLines = 1,
                     )
                     if (recentDragDelta != null) {
                         val dragDeltaRounded = recentDragDelta.roundToInt()
@@ -713,29 +754,32 @@ fun DraggableRankingTrackRow(
                             shape = MaterialTheme.shapes.extraSmall,
                         ) {
                             Text(
-                                text = "${formatSignedDelta(recentDragDelta)} Elo",
+                                text = formatSignedDelta(recentDragDelta),
                                 style = MonoTabularStyle.copy(
                                     fontSize = MaterialTheme.typography.labelSmall.fontSize,
                                     fontWeight = FontWeight.Bold,
                                 ),
                                 color = deltaColor,
+                                maxLines = 1,
                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                             )
                         }
-                    } else if (showEffective) {
-                        val subLabel = if (dynamicDeltaRounded > 0) {
-                            "Elo ${formatElo(entity.elo)} · ${formatSignedDelta(breakdown.netDynamicDelta)}"
-                        } else {
-                            "Elo ${formatElo(entity.elo)}"
+                    } else if (showEffective && dynamicDeltaRounded > 0) {
+                        Surface(
+                            color = studio.emeraldContainer,
+                            shape = MaterialTheme.shapes.extraSmall,
+                        ) {
+                            Text(
+                                text = formatSignedDelta(breakdown.netDynamicDelta),
+                                style = MonoTabularStyle.copy(
+                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = studio.emerald,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
                         }
-                        Text(
-                            text = subLabel,
-                            style = MonoTabularStyle.copy(
-                                fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                                fontWeight = FontWeight.Medium,
-                            ),
-                            color = if (dynamicDeltaRounded > 0) studio.emerald else studio.muted,
-                        )
                     }
                 }
 
@@ -815,8 +859,14 @@ fun DraggableRankingTrackRow(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = if (isEditMode) 56.dp else 4.dp),
+                        .padding(
+                            start = if (isEditMode) 48.dp else 0.dp,
+                            end = if (!isEditMode) 8.dp else 0.dp,
+                        ),
                 ) {
+                    if (showEffective) {
+                        SecondaryStatPill("Elo ${formatElo(entity.elo)}")
+                    }
                     if (showTierBadge) {
                         SecondaryStatPill("Tier ${entity.currentTier}")
                     }

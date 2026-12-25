@@ -727,6 +727,8 @@ class LibrarySyncEngine(
                     albumArtUrl = track.albumImageUrl ?: matchedExisting.albumArtUrl,
                     albumName = resolvedAlbumName ?: matchedExisting.albumName,
                     albumArtist = resolvedAlbumArtist ?: matchedExisting.albumArtist,
+                    albumId = track.albumId ?: matchedExisting.albumId,
+                    albumTotalTracks = track.albumTotalTracks ?: matchedExisting.albumTotalTracks,
                     artistNamesSerialized = resolvedArtistsSerialized ?: matchedExisting.artistNamesSerialized,
                     currentTier = desired.tierNumber,
                     tier1Position = desired.tier1Position,
@@ -752,6 +754,8 @@ class LibrarySyncEngine(
                             matchedExisting.albumArtUrl != updated.albumArtUrl ||
                             matchedExisting.albumName != updated.albumName ||
                             matchedExisting.albumArtist != updated.albumArtist ||
+                            matchedExisting.albumId != updated.albumId ||
+                            matchedExisting.albumTotalTracks != updated.albumTotalTracks ||
                             matchedExisting.artistNamesSerialized != updated.artistNamesSerialized ||
                             matchedExisting.uri != updated.uri
                     if (metadataOrPosChanged) {
@@ -794,6 +798,8 @@ class LibrarySyncEngine(
                     albumArtUrl = track.albumImageUrl,
                     albumName = resolvedAlbumName,
                     albumArtist = resolvedAlbumArtist,
+                    albumId = track.albumId,
+                    albumTotalTracks = track.albumTotalTracks,
                     artistNamesSerialized = resolvedArtistsSerialized,
                     currentTier = desired.tierNumber,
                     tier1Position = desired.tier1Position,

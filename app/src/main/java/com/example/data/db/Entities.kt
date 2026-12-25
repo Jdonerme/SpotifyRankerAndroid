@@ -21,6 +21,8 @@ data class TrackEloEntity(
     val albumArtUrl: String? = null,
     val albumName: String? = null,
     val albumArtist: String? = null,
+    val albumId: String? = null,
+    val albumTotalTracks: Int? = null,
     val artistNamesSerialized: String? = null,
     val currentTier: Int,
     val tier1Position: Int? = null,
@@ -149,6 +151,7 @@ data class FavoriteEntityElo(
     val baseElo: Double,
     val matchCount: Int = 0,
     val rankedSongCount: Int = 0,
+    val totalAlbumTracks: Int? = null,
     val avgSongElo: Double = 0.0,
     val updatedAt: Long,
 ) {
