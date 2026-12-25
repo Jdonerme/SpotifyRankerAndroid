@@ -10,7 +10,11 @@ import com.example.data.db.FavoriteEntityType
 import com.example.data.db.TrackEloEntity
 import com.example.data.store.AppSettings
 import com.example.data.store.StagedEditOp
+import com.example.domain.BinarySearchVote
 import com.example.domain.ComparisonOutcome
+import com.example.domain.EntityBinarySearchRankEngine
+import com.example.domain.EntityBinarySearchRankResult
+import com.example.domain.EntityBinarySearchSessionState
 import com.example.domain.EntityCompareScope
 import com.example.domain.EntityMatchup
 import com.example.domain.FavoriteEntityMatchmaker
@@ -48,6 +52,7 @@ enum class FavoriteLeaderboardSubView {
     LIST,
     SUGGESTIONS,
     REORDER,
+    BINARY_SEARCH_RANK,
 }
 
 data class RankedEntityRow(
@@ -108,6 +113,18 @@ data class EntityNotice(
     val showUndoDrag: Boolean = false,
 )
 
+data class EntityBinarySearchRankUiState(
+    val session: EntityBinarySearchSessionState? = null,
+    val historyStack: List<EntityBinarySearchSessionState> = emptyList(),
+    val isPersisting: Boolean = false,
+    val completionResult: EntityBinarySearchRankResult? = null,
+    val lastCompletedUndoSnapshot: EntityDragUndoSnapshot? = null,
+    val errorMessage: String? = null,
+) {
+    val canUndoStep: Boolean
+        get() = historyStack.isNotEmpty() && !isPersisting && completionResult == null
+}
+
 data class FavoriteEntitiesUiState(
     val authState: SpotifyAuthState = SpotifyAuthState(),
     val settings: AppSettings = AppSettings(),
@@ -130,7 +147,9 @@ data class FavoriteEntitiesUiState(
     val isEditMode: Boolean = false,
     val lastDragUndo: EntityDragUndoSnapshot? = null,
     val highlightedEntityKey: String? = null,
+    val pendingScrollToEntityKey: String? = null,
     val recentDragDeltaByKey: Map<String, Double> = emptyMap(),
+    val binarySearchState: EntityBinarySearchRankUiState = EntityBinarySearchRankUiState(),
     val reorderState: EntityReorderUiState = EntityReorderUiState(),
     val isSeeding: Boolean = false,
     val seedingStepText: String? = null,
@@ -195,9 +214,16 @@ class FavoriteEntitiesViewModel(
     val leaderboardSearchState: StateFlow<String> = _leaderboardSearch.asStateFlow()
     private val leaderboardSubView = MutableStateFlow(FavoriteLeaderboardSubView.LIST)
     private val dismissedSuggestions = MutableStateFlow<Set<String>>(emptySet())
+    private data class EntityHighlightState(
+        val highlightedKey: String? = null,
+        val pendingScrollToKey: String? = null,
+        val recentDeltaByKey: Map<String, Double> = emptyMap(),
+    )
+
     private val isEditMode = MutableStateFlow(false)
     private val lastDragUndo = MutableStateFlow<EntityDragUndoSnapshot?>(null)
-    private val highlightState = MutableStateFlow<Pair<String?, Map<String, Double>>>(null to emptyMap())
+    private val highlightState = MutableStateFlow(EntityHighlightState())
+    private val binarySearchRankState = MutableStateFlow(EntityBinarySearchRankUiState())
     private val reorderState = MutableStateFlow(EntityReorderUiState())
     private val isSeeding = MutableStateFlow(false)
     private val seedingStepText = MutableStateFlow<String?>(null)
@@ -229,7 +255,7 @@ class FavoriteEntitiesViewModel(
         val artistScope: EntityCompareScope,
         val arena: EntityArenaState,
         val filter: EntityLeaderboardFilter,
-        val highlight: Pair<String?, Map<String, Double>>,
+        val highlight: EntityHighlightState,
     )
 
     private data class SecondaryControlBundle(
@@ -301,13 +327,17 @@ class FavoriteEntitiesViewModel(
         StatusBundle(seeding, stepText, summary, mutating, n)
     }
 
+    private val statusAndBinaryFlow = combine(statusFlow, binarySearchRankState) { st, bin ->
+        st to bin
+    }
+
     val uiState: StateFlow<FavoriteEntitiesUiState> = combine(
         dbFlow,
         countsFlow,
         uiControlsFlow,
         secondaryFlow,
-        statusFlow,
-    ) { db, counts, ctrl, sec, st ->
+        statusAndBinaryFlow,
+    ) { db, counts, ctrl, sec, (st, bin) ->
         val tracksByElo = db.tracks.sortedByDescending { it.elo }
 
         val albumTopMap = HashMap<String, MutableList<String>>()
@@ -364,8 +394,10 @@ class FavoriteEntitiesViewModel(
             leaderboardSubView = sec.subView,
             isEditMode = sec.editMode,
             lastDragUndo = sec.dragUndo,
-            highlightedEntityKey = ctrl.highlight.first,
-            recentDragDeltaByKey = ctrl.highlight.second,
+            highlightedEntityKey = ctrl.highlight.highlightedKey,
+            pendingScrollToEntityKey = ctrl.highlight.pendingScrollToKey,
+            recentDragDeltaByKey = ctrl.highlight.recentDeltaByKey,
+            binarySearchState = bin,
             reorderState = sec.reorder,
             isSeeding = st.seeding,
             seedingStepText = st.stepText,
@@ -734,8 +766,9 @@ class FavoriteEntitiesViewModel(
                     previousEntities = result.previousEntities,
                     insertedLogIds = logIds,
                 )
-                highlightState.value = result.movedAfter.entityKey to mapOf(
-                    result.movedAfter.entityKey to result.movedDeltaElo,
+                highlightState.value = EntityHighlightState(
+                    highlightedKey = result.movedAfter.entityKey,
+                    recentDeltaByKey = mapOf(result.movedAfter.entityKey to result.movedDeltaElo),
                 )
                 emitNotice(
                     message = "Moved \"${result.movedAfter.displayName}\" ($signed Elo)",
@@ -747,10 +780,29 @@ class FavoriteEntitiesViewModel(
         }
     }
 
+    fun locateEntityInFullList(entityKey: String) {
+        _leaderboardSearch.value = ""
+        leaderboardFilter.value = EntityLeaderboardFilter.ALL
+        highlightState.value = highlightState.value.copy(
+            highlightedKey = entityKey,
+            pendingScrollToKey = entityKey,
+        )
+    }
+
+    fun consumePendingScroll() {
+        val current = highlightState.value
+        if (current.pendingScrollToKey != null) {
+            highlightState.value = current.copy(pendingScrollToKey = null)
+        }
+    }
+
     fun clearHighlight(entityKey: String) {
         val current = highlightState.value
-        if (current.first == entityKey) {
-            highlightState.value = null to emptyMap()
+        if (current.highlightedKey == entityKey) {
+            highlightState.value = current.copy(
+                highlightedKey = null,
+                recentDeltaByKey = current.recentDeltaByKey - entityKey,
+            )
         }
     }
 
@@ -768,12 +820,169 @@ class FavoriteEntitiesViewModel(
                     }
                 }
                 lastDragUndo.value = null
-                highlightState.value = snap.movedKey to emptyMap()
+                highlightState.value = EntityHighlightState(highlightedKey = snap.movedKey)
                 emitNotice("Undid rank move for \"${snap.movedName}\".")
             } catch (err: Exception) {
                 emitNotice(err.message ?: "Failed to undo rank change.", isError = true)
             }
         }
+    }
+
+    // ---- "Rank This Album / Artist" Windowed Binary Search Insertion ----
+
+    fun startBinarySearchRank(entityKey: String) {
+        if (uiState.value.settings.freezeLocalDb) {
+            emitNotice("Local Room DB is frozen in Settings — unlock it to rank.", isError = true)
+            return
+        }
+        viewModelScope.launch {
+            val target = withContext(Dispatchers.IO) {
+                container.rankerDao.getFavoriteEntityByKey(entityKey)
+            }
+            if (target == null) {
+                emitNotice("Could not find item to rank.", isError = true)
+                return@launch
+            }
+            val loaded = withContext(Dispatchers.IO) {
+                container.rankerDao.getFavoriteEntitiesOnce(target.entityType)
+            }
+            if (loaded.size < 2) {
+                emitNotice("Need at least 2 seeded ${target.type.pluralLabel.lowercase()} to rank.")
+                return@launch
+            }
+            val session = EntityBinarySearchRankEngine.startSession(target, loaded)
+            if (session == null) {
+                emitNotice("Need at least 2 seeded ${target.type.pluralLabel.lowercase()} to rank.")
+                return@launch
+            }
+            binarySearchRankState.value = EntityBinarySearchRankUiState(session = session)
+            leaderboardSubView.value = FavoriteLeaderboardSubView.BINARY_SEARCH_RANK
+        }
+    }
+
+    fun voteBinarySearch(vote: BinarySearchVote) {
+        val current = binarySearchRankState.value
+        val activeSession = current.session ?: return
+        if (current.isPersisting || current.completionResult != null) return
+
+        val nextSession = EntityBinarySearchRankEngine.applyVote(activeSession, vote)
+        val nextHistory = current.historyStack + activeSession
+
+        if (!nextSession.isComplete) {
+            binarySearchRankState.value = current.copy(
+                session = nextSession,
+                historyStack = nextHistory,
+                errorMessage = null,
+            )
+            return
+        }
+
+        viewModelScope.launch {
+            binarySearchRankState.value = current.copy(
+                session = nextSession,
+                historyStack = nextHistory,
+                isPersisting = true,
+                errorMessage = null,
+            )
+            try {
+                val result = EntityBinarySearchRankEngine.finalizePlacement(nextSession)
+                val insertedLogIds = withContext(Dispatchers.IO) {
+                    val ids = container.rankerDao.applyEntityDragReorder(
+                        updatedEntities = result.updatedEntities,
+                        logs = result.logs,
+                    )
+                    if (result.targetAfter.type == FavoriteEntityType.ALBUM) {
+                        container.favoriteEntitySeedingEngine.refreshArtistArtworksFromAlbums()
+                    }
+                    ids
+                }
+                val undoSnapshot = EntityDragUndoSnapshot(
+                    entityType = result.targetAfter.type,
+                    movedKey = result.targetAfter.entityKey,
+                    movedName = result.targetAfter.displayName,
+                    previousEntities = result.previousEntities,
+                    insertedLogIds = insertedLogIds,
+                )
+                lastDragUndo.value = undoSnapshot
+                binarySearchRankState.value = binarySearchRankState.value.copy(
+                    isPersisting = false,
+                    completionResult = result,
+                    lastCompletedUndoSnapshot = undoSnapshot,
+                )
+            } catch (err: Exception) {
+                binarySearchRankState.value = current.copy(
+                    isPersisting = false,
+                    errorMessage = err.message ?: "Failed to save placement.",
+                )
+            }
+        }
+    }
+
+    fun undoBinarySearchStep() {
+        val current = binarySearchRankState.value
+        if (!current.canUndoStep) return
+        val prev = current.historyStack.last()
+        binarySearchRankState.value = current.copy(
+            session = prev,
+            historyStack = current.historyStack.dropLast(1),
+            errorMessage = null,
+        )
+    }
+
+    fun undoCompletedBinarySearch() {
+        val current = binarySearchRankState.value
+        val snap = current.lastCompletedUndoSnapshot ?: return
+        if (current.isPersisting) return
+        viewModelScope.launch {
+            binarySearchRankState.value = current.copy(isPersisting = true)
+            try {
+                withContext(Dispatchers.IO) {
+                    container.rankerDao.undoEntityDragReorder(
+                        previousEntities = snap.previousEntities,
+                        insertedLogIds = snap.insertedLogIds,
+                    )
+                    if (snap.entityType == FavoriteEntityType.ALBUM) {
+                        container.favoriteEntitySeedingEngine.refreshArtistArtworksFromAlbums()
+                    }
+                }
+                binarySearchRankState.value = EntityBinarySearchRankUiState()
+                leaderboardSubView.value = FavoriteLeaderboardSubView.LIST
+                lastDragUndo.value = null
+                highlightState.value = EntityHighlightState(highlightedKey = snap.movedKey)
+                emitNotice("Undid placement for \"${snap.movedName}\".")
+            } catch (err: Exception) {
+                binarySearchRankState.value = current.copy(
+                    isPersisting = false,
+                    errorMessage = err.message ?: "Failed to undo placement.",
+                )
+            }
+        }
+    }
+
+    fun finishBinarySearchAndLocate() {
+        val result = binarySearchRankState.value.completionResult
+        binarySearchRankState.value = EntityBinarySearchRankUiState()
+        leaderboardSubView.value = FavoriteLeaderboardSubView.LIST
+        if (result != null) {
+            _leaderboardSearch.value = ""
+            leaderboardFilter.value = EntityLeaderboardFilter.ALL
+            val deltaRounded = result.deltaElo.roundToInt()
+            val signed = if (deltaRounded >= 0) "+$deltaRounded" else "$deltaRounded"
+            highlightState.value = EntityHighlightState(
+                highlightedKey = result.targetAfter.entityKey,
+                pendingScrollToKey = result.targetAfter.entityKey,
+                recentDeltaByKey = mapOf(result.targetAfter.entityKey to result.deltaElo),
+            )
+            emitNotice(
+                message = "Ranked \"${result.targetAfter.displayName}\" at #${result.newRank} ($signed Elo)",
+                showUndoDrag = true,
+            )
+        }
+    }
+
+    fun cancelBinarySearch() {
+        binarySearchRankState.value = EntityBinarySearchRankUiState()
+        leaderboardSubView.value = FavoriteLeaderboardSubView.LIST
     }
 
     // ---- Suggestions & History-Preserving Playlist Edits ----

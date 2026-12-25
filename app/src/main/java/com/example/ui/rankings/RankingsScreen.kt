@@ -151,6 +151,23 @@ fun RankingsScreen(
                 )
                 return
             }
+            FavoriteLeaderboardSubView.BINARY_SEARCH_RANK -> {
+                EntityBinarySearchRankView(
+                    state = favoriteState.binarySearchState,
+                    topSongsByKey = if (activeEntityType == FavoriteEntityType.ALBUM) {
+                        favoriteState.albumTopSongsByKey
+                    } else {
+                        favoriteState.artistTopSongsByKey
+                    },
+                    onVote = { favoriteEntitiesViewModel.voteBinarySearch(it) },
+                    onUndoStep = { favoriteEntitiesViewModel.undoBinarySearchStep() },
+                    onUndoCompleted = { favoriteEntitiesViewModel.undoCompletedBinarySearch() },
+                    onDoneLocate = { favoriteEntitiesViewModel.finishBinarySearchAndLocate() },
+                    onCancel = { favoriteEntitiesViewModel.cancelBinarySearch() },
+                    modifier = modifier,
+                )
+                return
+            }
             FavoriteLeaderboardSubView.LIST -> Unit
         }
     }
@@ -466,6 +483,9 @@ fun RankingsScreen(
                     onManualAddCandidate = { favoriteEntitiesViewModel.manualAddCandidateToPlaylist(it) },
                     onNavigateToSettings = onNavigateToSettings,
                     onReconnectSpotify = onReconnectSpotify,
+                    onRankEntity = { favoriteEntitiesViewModel.startBinarySearchRank(it) },
+                    onLocateEntity = { favoriteEntitiesViewModel.locateEntityInFullList(it) },
+                    onConsumePendingScroll = { favoriteEntitiesViewModel.consumePendingScroll() },
                     onClearHighlight = { favoriteEntitiesViewModel.clearHighlight(it) },
                     modifier = Modifier.weight(1f),
                 )

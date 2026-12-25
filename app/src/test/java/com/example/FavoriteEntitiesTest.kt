@@ -5,7 +5,9 @@ import com.example.data.db.FavoriteEntityElo
 import com.example.data.db.FavoriteEntityType
 import com.example.data.db.TrackEloEntity
 import com.example.data.store.FavoriteEntitiesConfig
+import com.example.domain.BinarySearchVote
 import com.example.domain.ComparisonOutcome
+import com.example.domain.EntityBinarySearchRankEngine
 import com.example.domain.EntityCompareScope
 import com.example.domain.FavoriteEntityMatchmaker
 import com.example.domain.FavoriteEntityNormalizer
@@ -341,5 +343,51 @@ class FavoriteEntitiesTest {
         assertEquals(1, moves.size)
         val simulated = Tier1ReorderEngine.simulateMoves(current, moves)
         assertEquals(target.map { it.trackId }, simulated.map { it.trackId })
+    }
+
+    @Test
+    fun entityBinarySearchPlacesAlbumBetweenNeighborsAndSupportsGallopAndTie() {
+        val albums = (0 until 15).map { idx ->
+            FavoriteEntityElo(
+                entityKey = "album_$idx",
+                entityType = FavoriteEntityType.ALBUM.dbValue,
+                displayName = "Album $idx",
+                subtitle = "Artist $idx",
+                inPlaylist = idx < 8,
+                elo = 1900.0 - idx * 30.0,
+                baseElo = 1900.0 - idx * 30.0,
+                ratingDeviation = 180.0,
+                matchCount = 1,
+                updatedAt = 1L,
+            )
+        }
+
+        // Start ranking the bottom album (index 14) and vote PREFER_TARGET until it reaches #1
+        var session = EntityBinarySearchRankEngine.startSession(albums.last(), albums)
+        assertNotNull(session)
+        var guard = 0
+        while (!session!!.isComplete && guard < 25) {
+            session = EntityBinarySearchRankEngine.applyVote(session, BinarySearchVote.PREFER_TARGET)
+            guard++
+        }
+        assertTrue(session.isComplete)
+        val topResult = EntityBinarySearchRankEngine.finalizePlacement(session)
+        assertEquals(1, topResult.newRank)
+        assertTrue(topResult.targetAfter.elo > albums.first().elo)
+        assertTrue(topResult.targetAfter.ratingDeviation < albums.last().ratingDeviation)
+        assertTrue(topResult.logs.isNotEmpty())
+        assertTrue(topResult.logs.all { it.entityType == FavoriteEntityType.ALBUM.dbValue })
+
+        // Tie vote resolves immediately directly below the challenger at the midpoint to its next neighbor
+        val tieSession = EntityBinarySearchRankEngine.startSession(albums[7], albums)!!
+        val challengerIdx = tieSession.currentMidIndex!!
+        val challengerElo = tieSession.currentChallenger!!.elo
+        val belowChallengerElo = tieSession.sortedOthers[challengerIdx + 1].elo
+        val tied = EntityBinarySearchRankEngine.applyVote(tieSession, BinarySearchVote.TIE)
+        assertTrue(tied.isComplete)
+        val tieResult = EntityBinarySearchRankEngine.finalizePlacement(tied)
+        assertEquals(1, tieResult.comparisonsCount)
+        assertEquals(challengerIdx + 2, tieResult.newRank)
+        assertEquals((challengerElo + belowChallengerElo) / 2.0, tieResult.targetAfter.elo, 0.01)
     }
 }

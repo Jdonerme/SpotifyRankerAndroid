@@ -1,6 +1,8 @@
 package com.example.domain
 
 import com.example.data.db.ComparisonLogEntity
+import com.example.data.db.EntityComparisonLogEntity
+import com.example.data.db.FavoriteEntityElo
 import com.example.data.db.TrackEloEntity
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -14,6 +16,12 @@ enum class BinarySearchVote {
 
 data class BinarySearchStepRecord(
     val opponent: TrackEloEntity,
+    val opponentRank: Int,
+    val vote: BinarySearchVote,
+)
+
+data class EntityBinarySearchStepRecord(
+    val opponent: FavoriteEntityElo,
     val opponentRank: Int,
     val vote: BinarySearchVote,
 )
@@ -56,29 +64,77 @@ data class BinarySearchSessionState(
     val currentChallengerRank: Int?
         get() = currentMidIndex?.let { it + 1 }
 
-    /** 1-based upper (better) rank bound of the active search bracket. */
     val bracketRankLow: Int
         get() = lowPos + 1
 
-    /** 1-based lower (worse) rank bound of the active search bracket. */
     val bracketRankHigh: Int
         get() = highPos + 1
 
     val estimatedRemainingSteps: Int
-        get() {
-            val span = (highPos - lowPos).coerceAtLeast(0)
-            if (span <= 0) return 0
-            return ceil(ln((span + 1).toDouble()) / ln(2.0)).toInt().coerceAtLeast(1)
-        }
+        get() = BinarySearchBracketMath.estimateRemainingSteps(lowPos, highPos)
 
     val progressText: String
-        get() = when {
-            isComplete -> "Placed at #${lowPos + 1}"
-            isGallopingUp -> "Expanding upward · testing #${(currentChallengerRank ?: (lowPos + 1))} (above #$bracketRankHigh)…"
-            isGallopingDown -> "Expanding downward · testing #${(currentChallengerRank ?: (highPos))} (below #$bracketRankLow)…"
-            bracketRankLow == bracketRankHigh -> "Confirming rank #$bracketRankLow…"
-            else -> "Narrowing between #$bracketRankLow and #$bracketRankHigh…"
+        get() = BinarySearchBracketMath.formatProgressText(
+            isComplete = isComplete,
+            lowPos = lowPos,
+            highPos = highPos,
+            currentChallengerRank = currentChallengerRank,
+            isGallopingUp = isGallopingUp,
+            isGallopingDown = isGallopingDown,
+        )
+}
+
+/**
+ * Identical windowed binary search session state for Favorite Albums & Favorite Artists.
+ */
+data class EntityBinarySearchSessionState(
+    val target: FavoriteEntityElo,
+    val initialGlobalRank: Int,
+    val sortedOthers: List<FavoriteEntityElo>,
+    val lowPos: Int,
+    val highPos: Int,
+    val canExpandUp: Boolean,
+    val canExpandDown: Boolean,
+    val upStride: Int,
+    val downStride: Int,
+    val isGallopingUp: Boolean = false,
+    val isGallopingDown: Boolean = false,
+    val steps: List<EntityBinarySearchStepRecord> = emptyList(),
+) {
+    val isComplete: Boolean
+        get() = lowPos >= highPos
+
+    val currentMidIndex: Int?
+        get() = if (isComplete || sortedOthers.isEmpty()) {
+            null
+        } else {
+            ((lowPos + highPos - 1) / 2).coerceIn(0, sortedOthers.lastIndex)
         }
+
+    val currentChallenger: FavoriteEntityElo?
+        get() = currentMidIndex?.let { sortedOthers[it] }
+
+    val currentChallengerRank: Int?
+        get() = currentMidIndex?.let { it + 1 }
+
+    val bracketRankLow: Int
+        get() = lowPos + 1
+
+    val bracketRankHigh: Int
+        get() = highPos + 1
+
+    val estimatedRemainingSteps: Int
+        get() = BinarySearchBracketMath.estimateRemainingSteps(lowPos, highPos)
+
+    val progressText: String
+        get() = BinarySearchBracketMath.formatProgressText(
+            isComplete = isComplete,
+            lowPos = lowPos,
+            highPos = highPos,
+            currentChallengerRank = currentChallengerRank,
+            isGallopingUp = isGallopingUp,
+            isGallopingDown = isGallopingDown,
+        )
 }
 
 data class BinarySearchRankResult(
@@ -93,19 +149,270 @@ data class BinarySearchRankResult(
     val logs: List<ComparisonLogEntity>,
 )
 
+data class EntityBinarySearchRankResult(
+    val targetBefore: FavoriteEntityElo,
+    val targetAfter: FavoriteEntityElo,
+    val oldRank: Int,
+    val newRank: Int,
+    val deltaElo: Double,
+    val comparisonsCount: Int,
+    val updatedEntities: List<FavoriteEntityElo>,
+    val previousEntities: List<FavoriteEntityElo>,
+    val logs: List<EntityComparisonLogEntity>,
+)
+
 /**
- * Pure Beli-style Windowed Binary Search Insertion engine.
- *
- * 1. Seeds an initial bracket of tracks within `±250 Elo` of the target song's current Elo
- *    (capped to a centered 64-track window if a flat freshly-seeded tier has >64 songs within
- *    ±250 Elo so narrowing stays snappy in ~4–6 comparisons).
- * 2. Compares the target song against the midpoint of `[lowPos, highPos)`.
- * 3. If the target beats the top of the bracket while higher tracks remain (`canExpandUp`), or
- *    loses to the bottom while lower tracks remain (`canExpandDown`), expands the window outward
- *    exponentially (galloping search) until bracketed, then narrows to the exact insertion slot.
- * 4. On convergence, places the target at the exact midpoint Elo of its final immediate neighbors
- *    (or `topNeighbor + 10` / `bottomNeighbor - 10` at boundaries), contracts `RD` for every
- *    comparison cast, increments `matchCount`, and logs every comparison to `ComparisonLogEntity`.
+ * Shared pure windowed-binary-search + galloping + neighbor-midpoint math used identically by
+ * Songs ([BinarySearchRankEngine]) and Albums/Artists ([EntityBinarySearchRankEngine]).
+ */
+internal object BinarySearchBracketMath {
+
+    data class BracketWindow(
+        val lowPos: Int,
+        val highPos: Int,
+        val canExpandUp: Boolean,
+        val canExpandDown: Boolean,
+        val upStride: Int,
+        val downStride: Int,
+        val isGallopingUp: Boolean = false,
+        val isGallopingDown: Boolean = false,
+    )
+
+    data class PlacementEloPlan(
+        val targetElo: Double,
+        val adjustedUpperElo: Double?,
+        val adjustedLowerElo: Double?,
+        val nextRd: Double,
+    )
+
+    fun estimateRemainingSteps(lowPos: Int, highPos: Int): Int {
+        val span = (highPos - lowPos).coerceAtLeast(0)
+        if (span <= 0) return 0
+        return ceil(ln((span + 1).toDouble()) / ln(2.0)).toInt().coerceAtLeast(1)
+    }
+
+    fun formatProgressText(
+        isComplete: Boolean,
+        lowPos: Int,
+        highPos: Int,
+        currentChallengerRank: Int?,
+        isGallopingUp: Boolean,
+        isGallopingDown: Boolean,
+    ): String {
+        val bracketRankLow = lowPos + 1
+        val bracketRankHigh = highPos + 1
+        return when {
+            isComplete -> "Placed at #$bracketRankLow"
+            isGallopingUp -> "Expanding upward · testing #${currentChallengerRank ?: bracketRankLow} (above #$bracketRankHigh)…"
+            isGallopingDown -> "Expanding downward · testing #${currentChallengerRank ?: highPos} (below #$bracketRankLow)…"
+            bracketRankLow == bracketRankHigh -> "Confirming rank #$bracketRankLow…"
+            else -> "Narrowing between #$bracketRankLow and #$bracketRankHigh…"
+        }
+    }
+
+    fun computeInitialBracket(
+        targetElo: Double,
+        sortedOtherElos: List<Double>,
+        initialWindowElo: Double,
+    ): BracketWindow {
+        val m = sortedOtherElos.size
+        var firstInWindow = -1
+        var lastInWindow = -1
+        for (i in sortedOtherElos.indices) {
+            if (abs(sortedOtherElos[i] - targetElo) <= initialWindowElo) {
+                if (firstInWindow == -1) firstInWindow = i
+                lastInWindow = i
+            }
+        }
+
+        val anchorIdx = sortedOtherElos.indexOfFirst { it < targetElo }
+            .let { if (it == -1) m else it }
+
+        val (rawLow, rawHigh) = if (firstInWindow != -1 && lastInWindow != -1) {
+            val count = lastInWindow - firstInWindow + 1
+            if (count > BinarySearchRankEngine.MAX_INITIAL_BRACKET_TRACKS) {
+                val half = BinarySearchRankEngine.MAX_INITIAL_BRACKET_TRACKS / 2
+                val clampedCenter = anchorIdx.coerceIn(firstInWindow, lastInWindow)
+                val maxLo = (lastInWindow + 1 - BinarySearchRankEngine.MAX_INITIAL_BRACKET_TRACKS)
+                    .coerceAtLeast(firstInWindow)
+                val lo = (clampedCenter - half).coerceIn(firstInWindow, maxLo)
+                val hi = (lo + BinarySearchRankEngine.MAX_INITIAL_BRACKET_TRACKS)
+                    .coerceAtMost(lastInWindow + 1)
+                lo to hi
+            } else {
+                firstInWindow to (lastInWindow + 1)
+            }
+        } else {
+            val half = BinarySearchRankEngine.MIN_INITIAL_BRACKET_TRACKS / 2
+            val lo = (anchorIdx - half).coerceIn(0, (m - 1).coerceAtLeast(0))
+            val hi = (lo + BinarySearchRankEngine.MIN_INITIAL_BRACKET_TRACKS).coerceAtMost(m)
+            val adjustedLo = (hi - BinarySearchRankEngine.MIN_INITIAL_BRACKET_TRACKS).coerceAtLeast(0)
+            adjustedLo to hi
+        }
+
+        val lowPos = rawLow.coerceIn(0, m - 1)
+        val highPos = rawHigh.coerceIn(lowPos + 1, m)
+
+        return BracketWindow(
+            lowPos = lowPos,
+            highPos = highPos,
+            canExpandUp = lowPos > 0,
+            canExpandDown = highPos < m,
+            upStride = BinarySearchRankEngine.INITIAL_GALLOP_STRIDE,
+            downStride = BinarySearchRankEngine.INITIAL_GALLOP_STRIDE,
+        )
+    }
+
+    fun advanceBracket(
+        current: BracketWindow,
+        midIdx: Int,
+        totalOthers: Int,
+        vote: BinarySearchVote,
+    ): BracketWindow = when (vote) {
+        BinarySearchVote.TIE -> {
+            val finalPos = (midIdx + 1).coerceIn(0, totalOthers)
+            current.copy(
+                lowPos = finalPos,
+                highPos = finalPos,
+                canExpandUp = false,
+                canExpandDown = false,
+                isGallopingUp = false,
+                isGallopingDown = false,
+            )
+        }
+
+        BinarySearchVote.PREFER_TARGET -> {
+            val beatTopOfBracket = (midIdx == current.lowPos)
+            if (beatTopOfBracket && current.canExpandUp && current.lowPos > 0) {
+                val step = current.upStride.coerceAtLeast(BinarySearchRankEngine.INITIAL_GALLOP_STRIDE)
+                val expandedLow = (current.lowPos - step).coerceAtLeast(0)
+                current.copy(
+                    lowPos = expandedLow,
+                    highPos = midIdx,
+                    canExpandUp = expandedLow > 0,
+                    canExpandDown = false,
+                    upStride = (step * 2).coerceAtMost(totalOthers.coerceAtLeast(BinarySearchRankEngine.INITIAL_GALLOP_STRIDE)),
+                    isGallopingUp = true,
+                    isGallopingDown = false,
+                )
+            } else {
+                current.copy(
+                    lowPos = current.lowPos,
+                    highPos = midIdx,
+                    canExpandDown = false,
+                    isGallopingUp = false,
+                    isGallopingDown = false,
+                )
+            }
+        }
+
+        BinarySearchVote.PREFER_CHALLENGER -> {
+            val lostToBottomOfBracket = (midIdx + 1 == current.highPos)
+            if (lostToBottomOfBracket && current.canExpandDown && current.highPos < totalOthers) {
+                val step = current.downStride.coerceAtLeast(BinarySearchRankEngine.INITIAL_GALLOP_STRIDE)
+                val expandedHigh = (current.highPos + step).coerceAtMost(totalOthers)
+                current.copy(
+                    lowPos = midIdx + 1,
+                    highPos = expandedHigh,
+                    canExpandUp = false,
+                    canExpandDown = expandedHigh < totalOthers,
+                    downStride = (step * 2).coerceAtMost(totalOthers.coerceAtLeast(BinarySearchRankEngine.INITIAL_GALLOP_STRIDE)),
+                    isGallopingUp = false,
+                    isGallopingDown = true,
+                )
+            } else {
+                current.copy(
+                    lowPos = midIdx + 1,
+                    highPos = current.highPos,
+                    canExpandUp = false,
+                    isGallopingUp = false,
+                    isGallopingDown = false,
+                )
+            }
+        }
+    }
+
+    fun computePlacementEloPlan(
+        insertPos: Int,
+        targetElo: Double,
+        targetRd: Double,
+        sortedOtherElos: List<Double>,
+        stepOpponentRds: List<Double>,
+    ): PlacementEloPlan {
+        val rawUpper = sortedOtherElos.getOrNull(insertPos - 1)
+        val rawLower = sortedOtherElos.getOrNull(insertPos)
+        val outerAboveUpper = sortedOtherElos.getOrNull(insertPos - 2)
+        val outerBelowLower = sortedOtherElos.getOrNull(insertPos + 1)
+
+        var upperElo = rawUpper
+        var lowerElo = rawLower
+        var adjustedUpper: Double? = null
+        var adjustedLower: Double? = null
+
+        if (upperElo != null && lowerElo != null && upperElo <= lowerElo + MIN_SEPARATION_EPSILON) {
+            val upperHeadroom = outerAboveUpper?.let { (it - upperElo).coerceAtLeast(0.0) }
+            val lowerHeadroom = outerBelowLower?.let { (lowerElo - it).coerceAtLeast(0.0) }
+
+            val upShift = if (upperHeadroom != null) {
+                minOf(DEFAULT_TIE_BREAK_STEP, upperHeadroom * 0.4)
+            } else {
+                DEFAULT_TIE_BREAK_STEP
+            }
+            val downShift = if (lowerHeadroom != null) {
+                minOf(DEFAULT_TIE_BREAK_STEP, lowerHeadroom * 0.4)
+            } else {
+                DEFAULT_TIE_BREAK_STEP
+            }
+
+            val nextUpperElo = upperElo + maxOf(upShift, MIN_SEPARATION_EPSILON * 2.0)
+            val nextLowerElo = lowerElo - maxOf(downShift, MIN_SEPARATION_EPSILON * 2.0)
+            if (abs(nextUpperElo - upperElo) > 1e-6) {
+                adjustedUpper = nextUpperElo
+                upperElo = nextUpperElo
+            }
+            if (abs(nextLowerElo - lowerElo) > 1e-6) {
+                adjustedLower = nextLowerElo
+                lowerElo = nextLowerElo
+            }
+        }
+
+        val finalTargetElo = when {
+            upperElo != null && lowerElo != null -> (upperElo + lowerElo) / 2.0
+            upperElo == null && lowerElo != null -> lowerElo + BinarySearchRankEngine.BOUNDARY_MARGIN_ELO
+            upperElo != null && lowerElo == null -> upperElo - BinarySearchRankEngine.BOUNDARY_MARGIN_ELO
+            else -> targetElo
+        }
+
+        if (upperElo != null) {
+            check(upperElo >= finalTargetElo - 1e-6) {
+                "Binary search placement violation: upper ($upperElo) < target ($finalTargetElo)"
+            }
+        }
+        if (lowerElo != null) {
+            check(finalTargetElo >= lowerElo - 1e-6) {
+                "Binary search placement violation: target ($finalTargetElo) < lower ($lowerElo)"
+            }
+        }
+
+        var nextRd = targetRd
+        for (oppRd in stepOpponentRds) {
+            nextRd = EloMath.nextRatingDeviation(nextRd, oppRd)
+        }
+
+        return PlacementEloPlan(
+            targetElo = finalTargetElo,
+            adjustedUpperElo = adjustedUpper,
+            adjustedLowerElo = adjustedLower,
+            nextRd = nextRd,
+        )
+    }
+
+    private const val MIN_SEPARATION_EPSILON = 0.05
+    private const val DEFAULT_TIE_BREAK_STEP = 1.0
+}
+
+/**
+ * Pure Beli-style Windowed Binary Search Insertion engine for Songs.
  */
 object BinarySearchRankEngine {
 
@@ -114,13 +421,7 @@ object BinarySearchRankEngine {
     const val MIN_INITIAL_BRACKET_TRACKS = 8
     const val INITIAL_GALLOP_STRIDE = 8
     const val BOUNDARY_MARGIN_ELO = 10.0
-    private const val MIN_SEPARATION_EPSILON = 0.05
-    private const val DEFAULT_TIE_BREAK_STEP = 1.0
 
-    /**
-     * Initializes a windowed binary search session for [target] against [allTracks].
-     * Returns `null` if fewer than 2 tracks exist in the library.
-     */
     fun startSession(
         target: TrackEloEntity,
         allTracks: List<TrackEloEntity>,
@@ -134,64 +435,28 @@ object BinarySearchRankEngine {
         val sortedOthers = sortedAll.filterNot { it.trackId == target.trackId }
         if (sortedOthers.isEmpty()) return null
 
-        val m = sortedOthers.size
-        // Locate all indices within ±initialWindowElo of target.elo
-        var firstInWindow = -1
-        var lastInWindow = -1
-        for (i in sortedOthers.indices) {
-            if (abs(sortedOthers[i].elo - target.elo) <= initialWindowElo) {
-                if (firstInWindow == -1) firstInWindow = i
-                lastInWindow = i
-            }
-        }
-
-        // Insertion anchor where target currently sits in sortedOthers (0..m)
-        val anchorIdx = sortedOthers.indexOfFirst { it.elo < target.elo }
-            .let { if (it == -1) m else it }
-
-        val (rawLow, rawHigh) = if (firstInWindow != -1 && lastInWindow != -1) {
-            val count = lastInWindow - firstInWindow + 1
-            if (count > MAX_INITIAL_BRACKET_TRACKS) {
-                // Center a crisp 64-track window around target's current Elo rank so narrowing takes ~6 votes
-                val half = MAX_INITIAL_BRACKET_TRACKS / 2
-                val clampedCenter = anchorIdx.coerceIn(firstInWindow, lastInWindow)
-                val lo = (clampedCenter - half).coerceIn(firstInWindow, (lastInWindow + 1 - MAX_INITIAL_BRACKET_TRACKS).coerceAtLeast(firstInWindow))
-                val hi = (lo + MAX_INITIAL_BRACKET_TRACKS).coerceAtMost(lastInWindow + 1)
-                lo to hi
-            } else {
-                firstInWindow to (lastInWindow + 1)
-            }
-        } else {
-            // No tracks within ±250 Elo (outlier track): seed a small bracket around nearest neighbors
-            val half = MIN_INITIAL_BRACKET_TRACKS / 2
-            val lo = (anchorIdx - half).coerceIn(0, (m - 1).coerceAtLeast(0))
-            val hi = (lo + MIN_INITIAL_BRACKET_TRACKS).coerceAtMost(m)
-            val adjustedLo = (hi - MIN_INITIAL_BRACKET_TRACKS).coerceAtLeast(0)
-            adjustedLo to hi
-        }
-
-        val lowPos = rawLow.coerceIn(0, m - 1)
-        val highPos = rawHigh.coerceIn(lowPos + 1, m)
+        val bracket = BinarySearchBracketMath.computeInitialBracket(
+            targetElo = target.elo,
+            sortedOtherElos = sortedOthers.map { it.elo },
+            initialWindowElo = initialWindowElo,
+        )
 
         return BinarySearchSessionState(
             target = target,
             initialGlobalRank = initialGlobalRank,
             sortedOthers = sortedOthers,
-            lowPos = lowPos,
-            highPos = highPos,
-            canExpandUp = lowPos > 0,
-            canExpandDown = highPos < m,
-            upStride = INITIAL_GALLOP_STRIDE,
-            downStride = INITIAL_GALLOP_STRIDE,
-            isGallopingUp = false,
-            isGallopingDown = false,
+            lowPos = bracket.lowPos,
+            highPos = bracket.highPos,
+            canExpandUp = bracket.canExpandUp,
+            canExpandDown = bracket.canExpandDown,
+            upStride = bracket.upStride,
+            downStride = bracket.downStride,
+            isGallopingUp = bracket.isGallopingUp,
+            isGallopingDown = bracket.isGallopingDown,
             steps = emptyList(),
         )
     }
 
-    /**
-     * Advances the binary search state by one user vote.
-     */
     fun applyVote(
         state: BinarySearchSessionState,
         vote: BinarySearchVote,
@@ -199,95 +464,39 @@ object BinarySearchRankEngine {
         if (state.isComplete) return state
         val midIdx = state.currentMidIndex ?: return state
         val opponent = state.sortedOthers[midIdx]
-        val m = state.sortedOthers.size
         val nextSteps = state.steps + BinarySearchStepRecord(
             opponent = opponent,
             opponentRank = midIdx + 1,
             vote = vote,
         )
-
-        return when (vote) {
-            BinarySearchVote.TIE -> {
-                // Target is virtually tied with opponent: place immediately adjacent to opponent
-                // (slot midIdx + 1 sits right below opponent; slot midIdx sits right above).
-                val finalPos = (midIdx + 1).coerceIn(0, m)
-                state.copy(
-                    lowPos = finalPos,
-                    highPos = finalPos,
-                    canExpandUp = false,
-                    canExpandDown = false,
-                    isGallopingUp = false,
-                    isGallopingDown = false,
-                    steps = nextSteps,
-                )
-            }
-
-            BinarySearchVote.PREFER_TARGET -> {
-                // Target beats sortedOthers[midIdx] -> insertion slot is <= midIdx.
-                // Bottom is now bounded; cannot gallop downward anymore.
-                val beatTopOfBracket = (midIdx == state.lowPos)
-                if (beatTopOfBracket && state.canExpandUp && state.lowPos > 0) {
-                    // Galloping search upward: expand bracket exponentially above midIdx
-                    val step = state.upStride.coerceAtLeast(INITIAL_GALLOP_STRIDE)
-                    val expandedLow = (state.lowPos - step).coerceAtLeast(0)
-                    state.copy(
-                        lowPos = expandedLow,
-                        highPos = midIdx,
-                        canExpandUp = expandedLow > 0,
-                        canExpandDown = false,
-                        upStride = (step * 2).coerceAtMost(m.coerceAtLeast(INITIAL_GALLOP_STRIDE)),
-                        isGallopingUp = true,
-                        isGallopingDown = false,
-                        steps = nextSteps,
-                    )
-                } else {
-                    state.copy(
-                        lowPos = state.lowPos,
-                        highPos = midIdx,
-                        canExpandDown = false,
-                        isGallopingUp = false,
-                        isGallopingDown = false,
-                        steps = nextSteps,
-                    )
-                }
-            }
-
-            BinarySearchVote.PREFER_CHALLENGER -> {
-                // Target loses to sortedOthers[midIdx] -> insertion slot is >= midIdx + 1.
-                // Top is now bounded; cannot gallop upward anymore.
-                val lostToBottomOfBracket = (midIdx + 1 == state.highPos)
-                if (lostToBottomOfBracket && state.canExpandDown && state.highPos < m) {
-                    // Galloping search downward: expand bracket exponentially below midIdx
-                    val step = state.downStride.coerceAtLeast(INITIAL_GALLOP_STRIDE)
-                    val expandedHigh = (state.highPos + step).coerceAtMost(m)
-                    state.copy(
-                        lowPos = midIdx + 1,
-                        highPos = expandedHigh,
-                        canExpandUp = false,
-                        canExpandDown = expandedHigh < m,
-                        downStride = (step * 2).coerceAtMost(m.coerceAtLeast(INITIAL_GALLOP_STRIDE)),
-                        isGallopingUp = false,
-                        isGallopingDown = true,
-                        steps = nextSteps,
-                    )
-                } else {
-                    state.copy(
-                        lowPos = midIdx + 1,
-                        highPos = state.highPos,
-                        canExpandUp = false,
-                        isGallopingUp = false,
-                        isGallopingDown = false,
-                        steps = nextSteps,
-                    )
-                }
-            }
-        }
+        val nextBracket = BinarySearchBracketMath.advanceBracket(
+            current = BinarySearchBracketMath.BracketWindow(
+                lowPos = state.lowPos,
+                highPos = state.highPos,
+                canExpandUp = state.canExpandUp,
+                canExpandDown = state.canExpandDown,
+                upStride = state.upStride,
+                downStride = state.downStride,
+                isGallopingUp = state.isGallopingUp,
+                isGallopingDown = state.isGallopingDown,
+            ),
+            midIdx = midIdx,
+            totalOthers = state.sortedOthers.size,
+            vote = vote,
+        )
+        return state.copy(
+            lowPos = nextBracket.lowPos,
+            highPos = nextBracket.highPos,
+            canExpandUp = nextBracket.canExpandUp,
+            canExpandDown = nextBracket.canExpandDown,
+            upStride = nextBracket.upStride,
+            downStride = nextBracket.downStride,
+            isGallopingUp = nextBracket.isGallopingUp,
+            isGallopingDown = nextBracket.isGallopingDown,
+            steps = nextSteps,
+        )
     }
 
-    /**
-     * Finalizes a converged [BinarySearchSessionState] into atomic Room updates and
-     * [ComparisonLogEntity] entries.
-     */
     fun finalizePlacement(
         state: BinarySearchSessionState,
         nowMs: Long = System.currentTimeMillis(),
@@ -297,93 +506,43 @@ object BinarySearchRankEngine {
         val others = state.sortedOthers
         val insertPos = state.lowPos.coerceIn(0, others.size)
 
-        val rawUpper = others.getOrNull(insertPos - 1)
-        val rawLower = others.getOrNull(insertPos)
-        val outerAboveUpper = others.getOrNull(insertPos - 2)
-        val outerBelowLower = others.getOrNull(insertPos + 1)
+        val plan = BinarySearchBracketMath.computePlacementEloPlan(
+            insertPos = insertPos,
+            targetElo = target.elo,
+            targetRd = target.ratingDeviation,
+            sortedOtherElos = others.map { it.elo },
+            stepOpponentRds = state.steps.map { it.opponent.ratingDeviation },
+        )
 
         val previousById = linkedMapOf<String, TrackEloEntity>()
         val extraUpdatesById = linkedMapOf<String, TrackEloEntity>()
         previousById[target.trackId] = target
 
-        var upperAfter = rawUpper
-        var lowerAfter = rawLower
-
-        // Handle identical/tied immediate neighbors (e.g., flat freshly-seeded tier) with
-        // minimal outer-neighbor-safe separation so SQL ORDER BY elo DESC places target cleanly
-        // between upperAfter and lowerAfter.
-        if (upperAfter != null && lowerAfter != null && upperAfter.elo <= lowerAfter.elo + MIN_SEPARATION_EPSILON) {
-            val upperHeadroom = outerAboveUpper?.let { (it.elo - upperAfter.elo).coerceAtLeast(0.0) }
-            val lowerHeadroom = outerBelowLower?.let { (lowerAfter.elo - it.elo).coerceAtLeast(0.0) }
-
-            val upShift = if (upperHeadroom != null) {
-                minOf(DEFAULT_TIE_BREAK_STEP, upperHeadroom * 0.4)
-            } else {
-                DEFAULT_TIE_BREAK_STEP
-            }
-            val downShift = if (lowerHeadroom != null) {
-                minOf(DEFAULT_TIE_BREAK_STEP, lowerHeadroom * 0.4)
-            } else {
-                DEFAULT_TIE_BREAK_STEP
-            }
-
-            val nextUpperElo = upperAfter.elo + maxOf(upShift, MIN_SEPARATION_EPSILON * 2.0)
-            val nextLowerElo = lowerAfter.elo - maxOf(downShift, MIN_SEPARATION_EPSILON * 2.0)
-            if (abs(nextUpperElo - upperAfter.elo) > 1e-6) {
-                val u = upperAfter.copy(elo = nextUpperElo, updatedAt = nowMs)
-                previousById.putIfAbsent(upperAfter.trackId, upperAfter)
-                extraUpdatesById[u.trackId] = u
-                upperAfter = u
-            }
-            if (abs(nextLowerElo - lowerAfter.elo) > 1e-6) {
-                val l = lowerAfter.copy(elo = nextLowerElo, updatedAt = nowMs)
-                previousById.putIfAbsent(lowerAfter.trackId, lowerAfter)
-                extraUpdatesById[l.trackId] = l
-                lowerAfter = l
-            }
+        val rawUpper = others.getOrNull(insertPos - 1)
+        val rawLower = others.getOrNull(insertPos)
+        if (rawUpper != null && plan.adjustedUpperElo != null) {
+            previousById.putIfAbsent(rawUpper.trackId, rawUpper)
+            extraUpdatesById[rawUpper.trackId] = rawUpper.copy(elo = plan.adjustedUpperElo, updatedAt = nowMs)
+        }
+        if (rawLower != null && plan.adjustedLowerElo != null) {
+            previousById.putIfAbsent(rawLower.trackId, rawLower)
+            extraUpdatesById[rawLower.trackId] = rawLower.copy(elo = plan.adjustedLowerElo, updatedAt = nowMs)
         }
 
-        val targetElo = when {
-            upperAfter != null && lowerAfter != null -> (upperAfter.elo + lowerAfter.elo) / 2.0
-            upperAfter == null && lowerAfter != null -> lowerAfter.elo + BOUNDARY_MARGIN_ELO
-            upperAfter != null && lowerAfter == null -> upperAfter.elo - BOUNDARY_MARGIN_ELO
-            else -> target.elo
-        }
-
-        // Strict neighbor ordering check before persisting to Room
-        if (upperAfter != null) {
-            check(upperAfter.elo >= targetElo - 1e-6) {
-                "Binary search placement violation: upper (${upperAfter.elo}) < target ($targetElo)"
-            }
-        }
-        if (lowerAfter != null) {
-            check(targetElo >= lowerAfter.elo - 1e-6) {
-                "Binary search placement violation: target ($targetElo) < lower (${lowerAfter.elo})"
-            }
-        }
-
-        val deltaElo = targetElo - target.elo
-
-        // Contract RD across every head-to-head comparison made in this binary search
-        var nextRd = target.ratingDeviation
-        for (step in state.steps) {
-            nextRd = EloMath.nextRatingDeviation(nextRd, step.opponent.ratingDeviation)
-        }
-
+        val deltaElo = plan.targetElo - target.elo
         val updatedTarget = target.copy(
-            elo = targetElo,
-            ratingDeviation = nextRd,
+            elo = plan.targetElo,
+            ratingDeviation = plan.nextRd,
             matchCount = target.matchCount + state.steps.size,
             updatedAt = nowMs,
         )
 
-        val perStepDelta = if (state.steps.isNotEmpty()) {
-            deltaElo / state.steps.size.toDouble()
-        } else {
-            0.0
-        }
+        val perStepDelta = if (state.steps.isNotEmpty()) deltaElo / state.steps.size.toDouble() else 0.0
         val logs = state.steps.mapIndexed { idx, step ->
-            val kEff = (EloMath.kFactorFor(target.matchCount + idx, target.ratingDeviation) + EloMath.kFactorFor(step.opponent.matchCount, step.opponent.ratingDeviation)) / 2.0
+            val kEff = (
+                EloMath.kFactorFor(target.matchCount + idx, target.ratingDeviation) +
+                    EloMath.kFactorFor(step.opponent.matchCount, step.opponent.ratingDeviation)
+                ) / 2.0
             when (step.vote) {
                 BinarySearchVote.PREFER_TARGET -> ComparisonLogEntity(
                     sessionId = null,
@@ -418,11 +577,6 @@ object BinarySearchRankEngine {
             }
         }
 
-        val updatedTracks = buildList(1 + extraUpdatesById.size) {
-            add(updatedTarget)
-            addAll(extraUpdatesById.values)
-        }
-
         return BinarySearchRankResult(
             targetBefore = target,
             targetAfter = updatedTarget,
@@ -430,8 +584,184 @@ object BinarySearchRankEngine {
             newRank = insertPos + 1,
             deltaElo = deltaElo,
             comparisonsCount = state.steps.size,
-            updatedTracks = updatedTracks,
+            updatedTracks = listOf(updatedTarget) + extraUpdatesById.values,
             previousTracks = previousById.values.toList(),
+            logs = logs,
+        )
+    }
+}
+
+/**
+ * Pure Beli-style Windowed Binary Search Insertion engine for Favorite Albums & Favorite Artists,
+ * sharing the exact same bracket, galloping, midpoint, and RD contraction math as Songs.
+ */
+object EntityBinarySearchRankEngine {
+
+    fun startSession(
+        target: FavoriteEntityElo,
+        allEntities: List<FavoriteEntityElo>,
+        initialWindowElo: Double = BinarySearchRankEngine.INITIAL_WINDOW_ELO,
+    ): EntityBinarySearchSessionState? {
+        val sameType = allEntities.filter { it.entityType == target.entityType }
+        val sortedAll = sameType.sortedWith(
+            compareByDescending<FavoriteEntityElo> { it.elo }.thenBy { it.entityKey },
+        )
+        val initialGlobalRank = (sortedAll.indexOfFirst { it.entityKey == target.entityKey } + 1)
+            .coerceAtLeast(1)
+        val sortedOthers = sortedAll.filterNot { it.entityKey == target.entityKey }
+        if (sortedOthers.isEmpty()) return null
+
+        val bracket = BinarySearchBracketMath.computeInitialBracket(
+            targetElo = target.elo,
+            sortedOtherElos = sortedOthers.map { it.elo },
+            initialWindowElo = initialWindowElo,
+        )
+
+        return EntityBinarySearchSessionState(
+            target = target,
+            initialGlobalRank = initialGlobalRank,
+            sortedOthers = sortedOthers,
+            lowPos = bracket.lowPos,
+            highPos = bracket.highPos,
+            canExpandUp = bracket.canExpandUp,
+            canExpandDown = bracket.canExpandDown,
+            upStride = bracket.upStride,
+            downStride = bracket.downStride,
+            isGallopingUp = bracket.isGallopingUp,
+            isGallopingDown = bracket.isGallopingDown,
+            steps = emptyList(),
+        )
+    }
+
+    fun applyVote(
+        state: EntityBinarySearchSessionState,
+        vote: BinarySearchVote,
+    ): EntityBinarySearchSessionState {
+        if (state.isComplete) return state
+        val midIdx = state.currentMidIndex ?: return state
+        val opponent = state.sortedOthers[midIdx]
+        val nextSteps = state.steps + EntityBinarySearchStepRecord(
+            opponent = opponent,
+            opponentRank = midIdx + 1,
+            vote = vote,
+        )
+        val nextBracket = BinarySearchBracketMath.advanceBracket(
+            current = BinarySearchBracketMath.BracketWindow(
+                lowPos = state.lowPos,
+                highPos = state.highPos,
+                canExpandUp = state.canExpandUp,
+                canExpandDown = state.canExpandDown,
+                upStride = state.upStride,
+                downStride = state.downStride,
+                isGallopingUp = state.isGallopingUp,
+                isGallopingDown = state.isGallopingDown,
+            ),
+            midIdx = midIdx,
+            totalOthers = state.sortedOthers.size,
+            vote = vote,
+        )
+        return state.copy(
+            lowPos = nextBracket.lowPos,
+            highPos = nextBracket.highPos,
+            canExpandUp = nextBracket.canExpandUp,
+            canExpandDown = nextBracket.canExpandDown,
+            upStride = nextBracket.upStride,
+            downStride = nextBracket.downStride,
+            isGallopingUp = nextBracket.isGallopingUp,
+            isGallopingDown = nextBracket.isGallopingDown,
+            steps = nextSteps,
+        )
+    }
+
+    fun finalizePlacement(
+        state: EntityBinarySearchSessionState,
+        nowMs: Long = System.currentTimeMillis(),
+    ): EntityBinarySearchRankResult {
+        require(state.isComplete) { "Cannot finalize an incomplete entity binary search session." }
+        val target = state.target
+        val others = state.sortedOthers
+        val insertPos = state.lowPos.coerceIn(0, others.size)
+
+        val plan = BinarySearchBracketMath.computePlacementEloPlan(
+            insertPos = insertPos,
+            targetElo = target.elo,
+            targetRd = target.ratingDeviation,
+            sortedOtherElos = others.map { it.elo },
+            stepOpponentRds = state.steps.map { it.opponent.ratingDeviation },
+        )
+
+        val previousByKey = linkedMapOf<String, FavoriteEntityElo>()
+        val extraUpdatesByKey = linkedMapOf<String, FavoriteEntityElo>()
+        previousByKey[target.entityKey] = target
+
+        val rawUpper = others.getOrNull(insertPos - 1)
+        val rawLower = others.getOrNull(insertPos)
+        if (rawUpper != null && plan.adjustedUpperElo != null) {
+            previousByKey.putIfAbsent(rawUpper.entityKey, rawUpper)
+            extraUpdatesByKey[rawUpper.entityKey] = rawUpper.copy(elo = plan.adjustedUpperElo, updatedAt = nowMs)
+        }
+        if (rawLower != null && plan.adjustedLowerElo != null) {
+            previousByKey.putIfAbsent(rawLower.entityKey, rawLower)
+            extraUpdatesByKey[rawLower.entityKey] = rawLower.copy(elo = plan.adjustedLowerElo, updatedAt = nowMs)
+        }
+
+        val deltaElo = plan.targetElo - target.elo
+        val updatedTarget = target.copy(
+            elo = plan.targetElo,
+            ratingDeviation = plan.nextRd,
+            matchCount = target.matchCount + state.steps.size,
+            updatedAt = nowMs,
+        )
+
+        val perStepDelta = if (state.steps.isNotEmpty()) deltaElo / state.steps.size.toDouble() else 0.0
+        val logs = state.steps.mapIndexed { idx, step ->
+            val kEff = (
+                EloMath.kFactorFor(target.matchCount + idx, target.ratingDeviation) +
+                    EloMath.kFactorFor(step.opponent.matchCount, step.opponent.ratingDeviation)
+                ) / 2.0
+            when (step.vote) {
+                BinarySearchVote.PREFER_TARGET -> EntityComparisonLogEntity(
+                    entityType = target.entityType,
+                    winnerEntityKey = target.entityKey,
+                    loserEntityKey = step.opponent.entityKey,
+                    isTie = false,
+                    winnerEloDelta = perStepDelta,
+                    loserEloDelta = 0.0,
+                    kFactor = kEff,
+                    createdAt = nowMs + idx,
+                )
+                BinarySearchVote.PREFER_CHALLENGER -> EntityComparisonLogEntity(
+                    entityType = target.entityType,
+                    winnerEntityKey = step.opponent.entityKey,
+                    loserEntityKey = target.entityKey,
+                    isTie = false,
+                    winnerEloDelta = 0.0,
+                    loserEloDelta = perStepDelta,
+                    kFactor = kEff,
+                    createdAt = nowMs + idx,
+                )
+                BinarySearchVote.TIE -> EntityComparisonLogEntity(
+                    entityType = target.entityType,
+                    winnerEntityKey = target.entityKey,
+                    loserEntityKey = step.opponent.entityKey,
+                    isTie = true,
+                    winnerEloDelta = perStepDelta,
+                    loserEloDelta = 0.0,
+                    kFactor = kEff,
+                    createdAt = nowMs + idx,
+                )
+            }
+        }
+
+        return EntityBinarySearchRankResult(
+            targetBefore = target,
+            targetAfter = updatedTarget,
+            oldRank = state.initialGlobalRank,
+            newRank = insertPos + 1,
+            deltaElo = deltaElo,
+            comparisonsCount = state.steps.size,
+            updatedEntities = listOf(updatedTarget) + extraUpdatesByKey.values,
+            previousEntities = previousByKey.values.toList(),
             logs = logs,
         )
     }

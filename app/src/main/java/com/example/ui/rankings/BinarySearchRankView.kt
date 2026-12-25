@@ -22,14 +22,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material.icons.outlined.Balance
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.MyLocation
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -45,21 +48,57 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.data.db.FavoriteEntityElo
+import com.example.data.db.FavoriteEntityType
 import com.example.data.db.TrackEloEntity
-import com.example.domain.BinarySearchRankResult
 import com.example.domain.BinarySearchVote
 import com.example.ui.components.AlbumArtworkThumbnail
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatElo
 import com.example.ui.components.formatSignedDelta
+import com.example.ui.favorites.EntityBinarySearchRankUiState
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
 import kotlin.math.roundToInt
+
+private enum class BinarySearchArtworkKind {
+    SONG,
+    ALBUM,
+    ARTIST,
+}
+
+private data class BinarySearchCardModel(
+    val title: String,
+    val subtitle: String,
+    val artworkUrl: String?,
+    val artworkKind: BinarySearchArtworkKind,
+    val rankLabel: String,
+    val openSpotifyUrl: String?,
+)
+
+private data class BinarySearchCompletionModel(
+    val title: String,
+    val subtitle: String,
+    val artworkUrl: String?,
+    val artworkKind: BinarySearchArtworkKind,
+    val oldRank: Int,
+    val newRank: Int,
+    val newElo: Double,
+    val deltaElo: Double,
+    val rdBefore: Double,
+    val rdAfter: Double,
+    val comparisonsCount: Int,
+)
 
 /**
  * Focused Beli-style windowed binary search view for placing a specific song at its exact Elo rank.
@@ -75,8 +114,211 @@ fun BinarySearchRankView(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    BackHandler(enabled = !state.isPersisting) {
-        if (state.completionResult != null) {
+    val session = state.session
+    val result = state.completionResult
+
+    val targetCard = session?.let {
+        BinarySearchCardModel(
+            title = it.target.title,
+            subtitle = it.target.artist,
+            artworkUrl = it.target.albumArtUrl,
+            artworkKind = BinarySearchArtworkKind.SONG,
+            rankLabel = "Currently #${it.initialGlobalRank}" +
+                if (showTierBadge) " · Tier ${it.target.currentTier}" else "",
+            openSpotifyUrl = spotifyTrackUrl(it.target),
+        )
+    }
+    val challengerCard = session?.currentChallenger?.let { challenger ->
+        val challengerRank = session.currentChallengerRank ?: 1
+        BinarySearchCardModel(
+            title = challenger.title,
+            subtitle = challenger.artist,
+            artworkUrl = challenger.albumArtUrl,
+            artworkKind = BinarySearchArtworkKind.SONG,
+            rankLabel = "#$challengerRank · Elo ${formatElo(challenger.elo)}" +
+                if (showTierBadge) " · Tier ${challenger.currentTier}" else "",
+            openSpotifyUrl = spotifyTrackUrl(challenger),
+        )
+    }
+    val completionModel = result?.let {
+        BinarySearchCompletionModel(
+            title = it.targetAfter.title,
+            subtitle = it.targetAfter.artist,
+            artworkUrl = it.targetAfter.albumArtUrl,
+            artworkKind = BinarySearchArtworkKind.SONG,
+            oldRank = it.oldRank,
+            newRank = it.newRank,
+            newElo = it.targetAfter.elo,
+            deltaElo = it.deltaElo,
+            rdBefore = it.targetBefore.ratingDeviation,
+            rdAfter = it.targetAfter.ratingDeviation,
+            comparisonsCount = it.comparisonsCount,
+        )
+    }
+
+    SharedBinarySearchRankView(
+        itemKindSingular = "Song",
+        isPersisting = state.isPersisting,
+        errorMessage = state.errorMessage,
+        stepNumber = (session?.steps?.size ?: 0) + 1,
+        stepsCompleted = session?.steps?.size ?: 0,
+        estimatedRemainingSteps = session?.estimatedRemainingSteps ?: 0,
+        initialGlobalRank = session?.initialGlobalRank ?: 1,
+        progressText = session?.progressText.orEmpty(),
+        isGalloping = session?.let { it.isGallopingUp || it.isGallopingDown } == true,
+        challengerRank = session?.currentChallengerRank ?: 1,
+        targetCard = targetCard,
+        challengerCard = challengerCard,
+        completion = completionModel,
+        canUndoStep = state.canUndoStep,
+        canUndoCompleted = state.lastCompletedUndoSnapshot != null,
+        onVote = onVote,
+        onUndoStep = onUndoStep,
+        onUndoCompleted = onUndoCompleted,
+        onDoneLocate = onDoneLocate,
+        onCancel = onCancel,
+        modifier = modifier,
+    )
+}
+
+/**
+ * Identical Beli-style windowed binary search view for placing a specific Album or Artist
+ * at its exact Elo rank, sharing 100% of the layout and interaction flow with Songs.
+ */
+@Composable
+fun EntityBinarySearchRankView(
+    state: EntityBinarySearchRankUiState,
+    topSongsByKey: Map<String, List<String>>,
+    onVote: (BinarySearchVote) -> Unit,
+    onUndoStep: () -> Unit,
+    onUndoCompleted: () -> Unit,
+    onDoneLocate: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val session = state.session
+    val result = state.completionResult
+    val entityType = session?.target?.type ?: result?.targetAfter?.type ?: FavoriteEntityType.ALBUM
+    val kindSingular = entityType.singularLabel
+    val artKind = if (entityType == FavoriteEntityType.ALBUM) {
+        BinarySearchArtworkKind.ALBUM
+    } else {
+        BinarySearchArtworkKind.ARTIST
+    }
+
+    fun buildEntitySubtitle(entity: FavoriteEntityElo): String {
+        if (entity.type == FavoriteEntityType.ALBUM && entity.subtitle.isNotBlank()) {
+            return entity.subtitle
+        }
+        val songs = topSongsByKey[entity.entityKey].orEmpty()
+        if (songs.isNotEmpty()) {
+            return songs.take(2).joinToString(" · ")
+        }
+        return if (entity.rankedSongCount > 0) {
+            "${entity.rankedSongCount} library songs · avg ${entity.avgSongElo.roundToInt()}"
+        } else if (entity.inPlaylist) {
+            "In Favorite ${entity.type.pluralLabel} Playlist"
+        } else {
+            "Library Candidate"
+        }
+    }
+
+    fun buildEntityBadgeSuffix(entity: FavoriteEntityElo): String =
+        if (entity.inPlaylist) {
+            val pos = entity.playlistPosition?.let { " #${it + 1}" } ?: ""
+            " · Playlist$pos"
+        } else {
+            " · Candidate"
+        }
+
+    val targetCard = session?.let {
+        BinarySearchCardModel(
+            title = it.target.displayName,
+            subtitle = buildEntitySubtitle(it.target),
+            artworkUrl = it.target.artworkUrl,
+            artworkKind = artKind,
+            rankLabel = "Currently #${it.initialGlobalRank}${buildEntityBadgeSuffix(it.target)}",
+            openSpotifyUrl = spotifyRepresentativeTrackUrl(it.target),
+        )
+    }
+    val challengerCard = session?.currentChallenger?.let { challenger ->
+        val challengerRank = session.currentChallengerRank ?: 1
+        BinarySearchCardModel(
+            title = challenger.displayName,
+            subtitle = buildEntitySubtitle(challenger),
+            artworkUrl = challenger.artworkUrl,
+            artworkKind = artKind,
+            rankLabel = "#$challengerRank · Elo ${formatElo(challenger.elo)}${buildEntityBadgeSuffix(challenger)}",
+            openSpotifyUrl = spotifyRepresentativeTrackUrl(challenger),
+        )
+    }
+    val completionModel = result?.let {
+        BinarySearchCompletionModel(
+            title = it.targetAfter.displayName,
+            subtitle = buildEntitySubtitle(it.targetAfter),
+            artworkUrl = it.targetAfter.artworkUrl,
+            artworkKind = artKind,
+            oldRank = it.oldRank,
+            newRank = it.newRank,
+            newElo = it.targetAfter.elo,
+            deltaElo = it.deltaElo,
+            rdBefore = it.targetBefore.ratingDeviation,
+            rdAfter = it.targetAfter.ratingDeviation,
+            comparisonsCount = it.comparisonsCount,
+        )
+    }
+
+    SharedBinarySearchRankView(
+        itemKindSingular = kindSingular,
+        isPersisting = state.isPersisting,
+        errorMessage = state.errorMessage,
+        stepNumber = (session?.steps?.size ?: 0) + 1,
+        stepsCompleted = session?.steps?.size ?: 0,
+        estimatedRemainingSteps = session?.estimatedRemainingSteps ?: 0,
+        initialGlobalRank = session?.initialGlobalRank ?: 1,
+        progressText = session?.progressText.orEmpty(),
+        isGalloping = session?.let { it.isGallopingUp || it.isGallopingDown } == true,
+        challengerRank = session?.currentChallengerRank ?: 1,
+        targetCard = targetCard,
+        challengerCard = challengerCard,
+        completion = completionModel,
+        canUndoStep = state.canUndoStep,
+        canUndoCompleted = state.lastCompletedUndoSnapshot != null,
+        onVote = onVote,
+        onUndoStep = onUndoStep,
+        onUndoCompleted = onUndoCompleted,
+        onDoneLocate = onDoneLocate,
+        onCancel = onCancel,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun SharedBinarySearchRankView(
+    itemKindSingular: String,
+    isPersisting: Boolean,
+    errorMessage: String?,
+    stepNumber: Int,
+    stepsCompleted: Int,
+    estimatedRemainingSteps: Int,
+    initialGlobalRank: Int,
+    progressText: String,
+    isGalloping: Boolean,
+    challengerRank: Int,
+    targetCard: BinarySearchCardModel?,
+    challengerCard: BinarySearchCardModel?,
+    completion: BinarySearchCompletionModel?,
+    canUndoStep: Boolean,
+    canUndoCompleted: Boolean,
+    onVote: (BinarySearchVote) -> Unit,
+    onUndoStep: () -> Unit,
+    onUndoCompleted: () -> Unit,
+    onDoneLocate: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    BackHandler(enabled = !isPersisting) {
+        if (completion != null) {
             onDoneLocate()
         } else {
             onCancel()
@@ -85,8 +327,7 @@ fun BinarySearchRankView(
 
     val studio = LocalStudioColors.current
     val context = LocalContext.current
-    val session = state.session
-    val result = state.completionResult
+    val lowerKind = itemKindSingular.lowercase()
 
     Box(
         modifier = modifier
@@ -114,8 +355,8 @@ fun BinarySearchRankView(
                     modifier = Modifier.weight(1f),
                 ) {
                     IconButton(
-                        onClick = { if (result != null) onDoneLocate() else onCancel() },
-                        enabled = !state.isPersisting,
+                        onClick = { if (completion != null) onDoneLocate() else onCancel() },
+                        enabled = !isPersisting,
                         modifier = Modifier.testTag("binary_rank_back_button"),
                     ) {
                         Icon(
@@ -126,15 +367,15 @@ fun BinarySearchRankView(
                     }
                     Column {
                         Text(
-                            text = "Rank This Song",
+                            text = "Rank This $itemKindSingular",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = if (result != null) {
-                                "Placement complete · ${result.comparisonsCount} comparison${if (result.comparisonsCount == 1) "" else "s"}"
-                            } else if (session != null) {
-                                "Step ${session.steps.size + 1} · ~${session.estimatedRemainingSteps} left"
+                            text = if (completion != null) {
+                                "Placement complete · ${completion.comparisonsCount} comparison${if (completion.comparisonsCount == 1) "" else "s"}"
+                            } else if (targetCard != null) {
+                                "Step $stepNumber · ~$estimatedRemainingSteps left"
                             } else {
                                 "Binary search insertion"
                             },
@@ -144,10 +385,10 @@ fun BinarySearchRankView(
                     }
                 }
 
-                if (result == null) {
+                if (completion == null) {
                     OutlinedButton(
                         onClick = onCancel,
-                        enabled = !state.isPersisting,
+                        enabled = !isPersisting,
                         border = BorderStroke(1.dp, studio.borderStrong),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier
@@ -166,21 +407,21 @@ fun BinarySearchRankView(
             }
 
             // Error Notice
-            if (!state.errorMessage.isNullOrBlank()) {
+            if (!errorMessage.isNullOrBlank()) {
                 StudioCard(
                     containerColor = MaterialTheme.colorScheme.errorContainer,
                     borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.45f),
                     contentPadding = 12.dp,
                 ) {
                     Text(
-                        text = state.errorMessage,
+                        text = errorMessage,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                     )
                 }
             }
 
-            if (state.isPersisting) {
+            if (isPersisting) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -199,28 +440,21 @@ fun BinarySearchRankView(
                         )
                     }
                 }
-            } else if (result != null) {
+            } else if (completion != null) {
                 BinarySearchCompletionCard(
-                    result = result,
-                    canUndo = state.lastCompletedUndoSnapshot != null,
+                    result = completion,
+                    canUndo = canUndoCompleted,
                     onDoneLocate = onDoneLocate,
                     onUndoCompleted = onUndoCompleted,
                 )
-            } else if (session != null && session.currentChallenger != null) {
-                val challenger = session.currentChallenger!!
-                val challengerRank = session.currentChallengerRank ?: 1
-
-                // Progress Banner (e.g., "Narrowing between #14 and #28...")
+            } else if (targetCard != null && challengerCard != null) {
+                // Progress Banner
                 Surface(
                     shape = MaterialTheme.shapes.medium,
                     color = studio.surfaceElevated,
                     border = BorderStroke(
                         1.dp,
-                        if (session.isGallopingUp || session.isGallopingDown) {
-                            studio.sky.copy(alpha = 0.45f)
-                        } else {
-                            studio.emerald.copy(alpha = 0.35f)
-                        },
+                        if (isGalloping) studio.sky.copy(alpha = 0.45f) else studio.emerald.copy(alpha = 0.35f),
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -236,25 +470,25 @@ fun BinarySearchRankView(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = session.progressText,
+                                text = progressText,
                                 style = MonoTabularStyle.copy(
                                     fontSize = MaterialTheme.typography.labelMedium.fontSize,
                                     fontWeight = FontWeight.SemiBold,
                                 ),
-                                color = if (session.isGallopingUp || session.isGallopingDown) studio.sky else studio.emerald,
+                                color = if (isGalloping) studio.sky else studio.emerald,
                                 modifier = Modifier.weight(1f),
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Started #${session.initialGlobalRank}",
+                                text = "Started #$initialGlobalRank",
                                 style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        val totalEst = (session.steps.size + session.estimatedRemainingSteps).coerceAtLeast(1)
+                        val totalEst = (stepsCompleted + estimatedRemainingSteps).coerceAtLeast(1)
                         LinearProgressIndicator(
-                            progress = { (session.steps.size.toFloat() / totalEst.toFloat()).coerceIn(0.06f, 0.96f) },
-                            color = if (session.isGallopingUp || session.isGallopingDown) studio.sky else studio.emerald,
+                            progress = { (stepsCompleted.toFloat() / totalEst.toFloat()).coerceIn(0.06f, 0.96f) },
+                            color = if (isGalloping) studio.sky else studio.emerald,
                             trackColor = studio.border,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -262,21 +496,21 @@ fun BinarySearchRankView(
                 }
 
                 Text(
-                    text = "Which song do you prefer right now?",
+                    text = "Which $lowerKind do you prefer right now?",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
-                // Target Song Card
-                BinarySearchTrackCard(
-                    badgeText = "RANKING THIS SONG",
+                // Target Card
+                BinarySearchCandidateCard(
+                    badgeText = "RANKING THIS ${itemKindSingular.uppercase()}",
                     badgeColor = studio.emerald,
                     borderColor = studio.emerald.copy(alpha = 0.55f),
-                    track = session.target,
-                    rankLabel = "Currently #${session.initialGlobalRank}" +
-                        if (showTierBadge) " · Tier ${session.target.currentTier}" else "",
+                    model = targetCard,
                     onSelect = { onVote(BinarySearchVote.PREFER_TARGET) },
-                    onOpenSpotify = { openTrackInSpotifyExternal(context, session.target) },
+                    onOpenSpotify = targetCard.openSpotifyUrl?.let { url ->
+                        { openSpotifyUrlExternal(context, url) }
+                    },
                     testTag = "binary_rank_pick_target",
                 )
 
@@ -299,15 +533,15 @@ fun BinarySearchRankView(
                 }
 
                 // Bracket Midpoint Challenger Card
-                BinarySearchTrackCard(
+                BinarySearchCandidateCard(
                     badgeText = "BENCHMARK #$challengerRank",
                     badgeColor = studio.sky,
                     borderColor = studio.borderStrong,
-                    track = challenger,
-                    rankLabel = "#$challengerRank · Elo ${formatElo(challenger.elo)}" +
-                        if (showTierBadge) " · Tier ${challenger.currentTier}" else "",
+                    model = challengerCard,
                     onSelect = { onVote(BinarySearchVote.PREFER_CHALLENGER) },
-                    onOpenSpotify = { openTrackInSpotifyExternal(context, challenger) },
+                    onOpenSpotify = challengerCard.openSpotifyUrl?.let { url ->
+                        { openSpotifyUrlExternal(context, url) }
+                    },
                     testTag = "binary_rank_pick_challenger",
                 )
 
@@ -339,8 +573,8 @@ fun BinarySearchRankView(
 
                     OutlinedButton(
                         onClick = onUndoStep,
-                        enabled = state.canUndoStep,
-                        border = BorderStroke(1.dp, if (state.canUndoStep) studio.amber.copy(alpha = 0.55f) else studio.border),
+                        enabled = canUndoStep,
+                        border = BorderStroke(1.dp, if (canUndoStep) studio.amber.copy(alpha = 0.55f) else studio.border),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.amber),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
@@ -365,14 +599,59 @@ fun BinarySearchRankView(
 }
 
 @Composable
-private fun BinarySearchTrackCard(
+private fun BinarySearchArtwork(
+    artworkUrl: String?,
+    kind: BinarySearchArtworkKind,
+    title: String,
+    size: Dp,
+) {
+    val studio = LocalStudioColors.current
+    if (kind == BinarySearchArtworkKind.SONG) {
+        AlbumArtworkThumbnail(
+            imageUrl = artworkUrl,
+            contentDescription = "$title artwork",
+            size = size,
+        )
+        return
+    }
+    val shape = if (kind == BinarySearchArtworkKind.ALBUM) {
+        RoundedCornerShape(10.dp)
+    } else {
+        RoundedCornerShape(18.dp)
+    }
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(shape)
+            .background(studio.surfaceElevated),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (!artworkUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = artworkUrl,
+                contentDescription = "$title artwork",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Icon(
+                imageVector = if (kind == BinarySearchArtworkKind.ALBUM) Icons.Outlined.Album else Icons.Outlined.Person,
+                contentDescription = "$title placeholder",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(size * 0.45f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BinarySearchCandidateCard(
     badgeText: String,
-    badgeColor: androidx.compose.ui.graphics.Color,
-    borderColor: androidx.compose.ui.graphics.Color,
-    track: TrackEloEntity,
-    rankLabel: String,
+    badgeColor: Color,
+    borderColor: Color,
+    model: BinarySearchCardModel,
     onSelect: () -> Unit,
-    onOpenSpotify: () -> Unit,
+    onOpenSpotify: (() -> Unit)?,
     testTag: String,
 ) {
     val studio = LocalStudioColors.current
@@ -402,16 +681,18 @@ private fun BinarySearchTrackCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(
-                    onClick = onOpenSpotify,
-                    modifier = Modifier.testTag("${testTag}_open_spotify"),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                        contentDescription = "Open ${track.title} in Spotify",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
+                if (onOpenSpotify != null) {
+                    IconButton(
+                        onClick = onOpenSpotify,
+                        modifier = Modifier.testTag("${testTag}_open_spotify"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                            contentDescription = "Open ${model.title} in Spotify",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
 
@@ -421,27 +702,30 @@ private fun BinarySearchTrackCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                AlbumArtworkThumbnail(
-                    imageUrl = track.albumArtUrl,
-                    contentDescription = "${track.title} artwork",
+                BinarySearchArtwork(
+                    artworkUrl = model.artworkUrl,
+                    kind = model.artworkKind,
+                    title = model.title,
                     size = 64.dp,
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = track.title,
+                        text = model.title,
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = track.artist,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (model.subtitle.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = model.subtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
@@ -455,7 +739,7 @@ private fun BinarySearchTrackCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = rankLabel,
+                    text = model.rankLabel,
                     style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -475,7 +759,7 @@ private fun BinarySearchTrackCard(
 
 @Composable
 private fun BinarySearchCompletionCard(
-    result: BinarySearchRankResult,
+    result: BinarySearchCompletionModel,
     canUndo: Boolean,
     onDoneLocate: () -> Unit,
     onUndoCompleted: () -> Unit,
@@ -523,26 +807,29 @@ private fun BinarySearchCompletionCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                AlbumArtworkThumbnail(
-                    imageUrl = result.targetAfter.albumArtUrl,
-                    contentDescription = "${result.targetAfter.title} artwork",
+                BinarySearchArtwork(
+                    artworkUrl = result.artworkUrl,
+                    kind = result.artworkKind,
+                    title = result.title,
                     size = 56.dp,
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = result.targetAfter.title,
+                        text = result.title,
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = result.targetAfter.artist,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (result.subtitle.isNotBlank()) {
+                        Text(
+                            text = result.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
@@ -578,7 +865,7 @@ private fun BinarySearchCompletionCard(
             ) {
                 DetailMetricTile(
                     label = "New Elo",
-                    value = formatElo(result.targetAfter.elo),
+                    value = formatElo(result.newElo),
                     accentColor = studio.emerald,
                     modifier = Modifier.weight(1f),
                 )
@@ -590,7 +877,7 @@ private fun BinarySearchCompletionCard(
                 )
                 DetailMetricTile(
                     label = "RD",
-                    value = "${result.targetBefore.ratingDeviation.roundToInt()} → ${result.targetAfter.ratingDeviation.roundToInt()}",
+                    value = "${result.rdBefore.roundToInt()} → ${result.rdAfter.roundToInt()}",
                     accentColor = studio.sky,
                     modifier = Modifier.weight(1f),
                 )
@@ -639,11 +926,22 @@ private fun BinarySearchCompletionCard(
     }
 }
 
-private fun openTrackInSpotifyExternal(context: Context, track: TrackEloEntity) {
+private fun spotifyTrackUrl(track: TrackEloEntity): String? {
     val cleanId = track.trackId
-    if (track.uri.startsWith("spotify:local:") || cleanId.startsWith("local:")) return
-    val uri = Uri.parse("https://open.spotify.com/track/$cleanId")
-    val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+    if (track.uri.startsWith("spotify:local:") || cleanId.startsWith("local:") || cleanId.isBlank()) return null
+    return "https://open.spotify.com/track/$cleanId"
+}
+
+private fun spotifyRepresentativeTrackUrl(entity: FavoriteEntityElo): String? {
+    val trackId = entity.representativeTrackId?.takeIf { it.isNotBlank() } ?: return null
+    if (trackId.startsWith("local:") || entity.representativeTrackUri?.startsWith("spotify:local:") == true) {
+        return null
+    }
+    return "https://open.spotify.com/track/$trackId"
+}
+
+private fun openSpotifyUrlExternal(context: Context, rawUrl: String) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     runCatching { context.startActivity(intent) }

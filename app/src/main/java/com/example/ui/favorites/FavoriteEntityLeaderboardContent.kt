@@ -21,8 +21,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -30,20 +32,26 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Sort
 import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -118,6 +126,9 @@ fun FavoriteEntityLeaderboardContent(
     onManualAddCandidate: (FavoriteEntityElo) -> Unit,
     onNavigateToSettings: () -> Unit,
     onReconnectSpotify: () -> Unit,
+    onRankEntity: (String) -> Unit,
+    onLocateEntity: (String) -> Unit,
+    onConsumePendingScroll: () -> Unit,
     onClearHighlight: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -140,6 +151,7 @@ fun FavoriteEntityLeaderboardContent(
     val config = state.settings.favoriteEntitiesConfig.sanitized()
     val isEditMode = state.isEditMode && !isDbFrozen
     val isFiltered = searchQuery.isNotBlank() || state.leaderboardFilter != EntityLeaderboardFilter.ALL
+    val canRankEntity = !isDbFrozen && allEntities.size >= 2
 
     var detailRow by remember { mutableStateOf<RankedEntityRow?>(null) }
 
@@ -261,6 +273,25 @@ fun FavoriteEntityLeaderboardContent(
         }
     }
 
+    val headerItemCount = 1 + if (state.authState.needsScopeUpgrade && !state.settings.mockDevModeEnabled) 1 else 0
+
+    // Smooth scroll to entity after "Locate in Full List" or Binary Search completion clears filters
+    LaunchedEffect(
+        state.pendingScrollToEntityKey,
+        rows,
+        searchQuery,
+        state.leaderboardFilter,
+    ) {
+        val targetKey = state.pendingScrollToEntityKey ?: return@LaunchedEffect
+        if (searchQuery.isNotEmpty() || state.leaderboardFilter != EntityLeaderboardFilter.ALL) return@LaunchedEffect
+        val entityIndex = rows.indexOfFirst { it.entity.entityKey == targetKey }
+        if (entityIndex >= 0) {
+            val targetLazyIndex = (headerItemCount + entityIndex - 2).coerceAtLeast(0)
+            lazyListState.animateScrollToItem(targetLazyIndex)
+            onConsumePendingScroll()
+        }
+    }
+
     LaunchedEffect(state.highlightedEntityKey) {
         val key = state.highlightedEntityKey ?: return@LaunchedEffect
         delay(2600L)
@@ -271,12 +302,14 @@ fun FavoriteEntityLeaderboardContent(
         FavoriteEntityDetailBottomSheet(
             row = selected,
             isMutating = state.isMutatingSuggestion,
+            showLocateAction = isFiltered,
+            canRankEntity = canRankEntity,
+            onRankEntityClick = { onRankEntity(selected.entity.entityKey) },
+            onLocateClick = { onLocateEntity(selected.entity.entityKey) },
             onAddCandidate = { onManualAddCandidate(selected.entity) },
             onDismiss = { detailRow = null },
         )
     }
-
-    val headerItemCount = 1 + if (state.authState.needsScopeUpgrade && !state.settings.mockDevModeEnabled) 1 else 0
 
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
@@ -468,10 +501,13 @@ fun FavoriteEntityLeaderboardContent(
                         isFiltered = isFiltered,
                         onToggleEditMode = onToggleEditMode,
                         onUndo = onUndoDrag,
-                        editHintText = if (isAlbum) {
-                            "Edit Order active (Pure Elo) · Drag handles to reorder albums. Artist artwork updates automatically from each artist's top album."
-                        } else {
-                            "Edit Order active (Pure Elo) · Drag handles to reorder artists. Hold near top or bottom edge to auto-scroll."
+                        editHintText = when {
+                            isFiltered ->
+                                "Edit Order active (Pure Elo) · Drag handles to reorder within filtered matches, or tap Locate to jump to the full Leaderboard."
+                            isAlbum ->
+                                "Edit Order active (Pure Elo) · Drag handles to reorder albums. Artist artwork updates automatically from each artist's top album."
+                            else ->
+                                "Edit Order active (Pure Elo) · Drag handles to reorder artists. Hold near top or bottom edge to auto-scroll."
                         },
                         testTagPrefix = "entity_${entityType.name.lowercase()}",
                     )
@@ -501,12 +537,16 @@ fun FavoriteEntityLeaderboardContent(
                         row = row,
                         isEditMode = isEditMode,
                         showSecondaryStats = showSecondaryStats,
+                        showLocateAction = isFiltered,
+                        canRankEntity = canRankEntity,
                         isDragging = isRowDragging,
                         isHighlighted = isRowHighlighted,
                         recentDeltaElo = state.recentDragDeltaByKey[entityKey],
                         dragOffsetY = if (isRowDragging) dragController.dragOffsetY else 0f,
                         isMutating = state.isMutatingSuggestion,
                         onRowClick = { detailRow = row },
+                        onRankEntityClick = { onRankEntity(entityKey) },
+                        onLocateClick = { onLocateEntity(entityKey) },
                         onAddCandidate = { onManualAddCandidate(row.entity) },
                         onDragStart = { dragController.startDrag(entityKey, rows) },
                         onDragDelta = { deltaY -> dragController.onDragDelta(deltaY, autoScrollEdgePx) },
@@ -537,12 +577,16 @@ private fun DraggableFavoriteEntityRow(
     row: RankedEntityRow,
     isEditMode: Boolean,
     showSecondaryStats: Boolean,
+    showLocateAction: Boolean,
+    canRankEntity: Boolean,
     isDragging: Boolean,
     isHighlighted: Boolean,
     recentDeltaElo: Double?,
     dragOffsetY: Float,
     isMutating: Boolean,
     onRowClick: () -> Unit,
+    onRankEntityClick: () -> Unit,
+    onLocateClick: () -> Unit,
     onAddCandidate: () -> Unit,
     onDragStart: () -> Unit,
     onDragDelta: (Float) -> Unit,
@@ -550,6 +594,7 @@ private fun DraggableFavoriteEntityRow(
     onDragCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
     val studio = LocalStudioColors.current
     val haptic = LocalHapticFeedback.current
     val entity = row.entity
@@ -566,7 +611,7 @@ private fun DraggableFavoriteEntityRow(
     val borderColor by animateColorAsState(
         targetValue = when {
             isDragging -> studio.emerald
-            isHighlighted -> studio.emerald
+            isHighlighted -> studio.emerald.copy(alpha = 0.85f)
             isEditMode -> studio.borderStrong
             else -> studio.border
         },
@@ -575,7 +620,7 @@ private fun DraggableFavoriteEntityRow(
     val containerColor by animateColorAsState(
         targetValue = when {
             isDragging -> studio.surfaceElevated
-            isHighlighted -> studio.emeraldContainer.copy(alpha = 0.42f)
+            isHighlighted -> studio.emeraldContainer.copy(alpha = 0.55f)
             else -> MaterialTheme.colorScheme.surface
         },
         label = "entity_drag_bg",
@@ -718,53 +763,132 @@ private fun DraggableFavoriteEntityRow(
                     }
                 }
 
-                // Trailing Elo (+ compact quick-add action on candidate rows in View Mode)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                if (showLocateAction) {
+                    IconButton(
+                        onClick = onLocateClick,
+                        modifier = Modifier.testTag("locate_entity_${entity.entityKey}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MyLocation,
+                            contentDescription = "Locate ${entity.displayName} in full leaderboard",
+                            tint = studio.sky,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    if (!isEditMode && !entity.inPlaylist) {
-                        IconButton(
-                            onClick = onAddCandidate,
-                            enabled = !isMutating,
-                            modifier = Modifier.testTag("entity_quick_add_${row.globalRank}"),
+                    Text(
+                        text = "${entity.elo.roundToInt()}",
+                        style = MonoTabularStyle.copy(
+                            fontSize = MaterialTheme.typography.titleMedium.fontSize,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = if (isDragging || isHighlighted) studio.emerald else MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (recentDeltaElo != null && abs(recentDeltaElo) >= 0.5) {
+                        val rounded = recentDeltaElo.roundToInt()
+                        val positive = rounded >= 0
+                        Surface(
+                            shape = MaterialTheme.shapes.extraSmall,
+                            color = if (positive) studio.emeraldContainer else studio.amberContainer,
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Add,
-                                contentDescription = "Add ${entity.displayName} to playlist",
-                                tint = studio.emerald,
-                                modifier = Modifier.size(20.dp),
+                            Text(
+                                text = if (positive) "+$rounded Elo" else "$rounded Elo",
+                                style = MonoTabularStyle.copy(
+                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = if (positive) studio.emerald else studio.amber,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                             )
                         }
                     }
+                }
 
-                    Column(
-                        horizontalAlignment = Alignment.End,
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = "${entity.elo.roundToInt()}",
-                            style = MonoTabularStyle.copy(
-                                fontSize = MaterialTheme.typography.titleMedium.fontSize,
-                                fontWeight = FontWeight.Bold,
-                            ),
-                            color = if (isDragging || isHighlighted) studio.emerald else MaterialTheme.colorScheme.onSurface,
-                        )
-                        if (recentDeltaElo != null && abs(recentDeltaElo) >= 0.5) {
-                            val rounded = recentDeltaElo.roundToInt()
-                            val positive = rounded >= 0
-                            Surface(
-                                shape = MaterialTheme.shapes.extraSmall,
-                                color = if (positive) studio.emeraldContainer else studio.amberContainer,
-                            ) {
-                                Text(
-                                    text = if (positive) "+$rounded" else "$rounded",
-                                    style = MonoTabularStyle.copy(
-                                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                                        fontWeight = FontWeight.Bold,
-                                    ),
-                                    color = if (positive) studio.emerald else studio.amber,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                if (!isEditMode) {
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier.testTag("entity_row_menu_${entity.entityKey}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "More actions for ${entity.displayName}",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                            containerColor = studio.surfaceElevated,
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Rank This ${entity.type.singularLabel}") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CompareArrows,
+                                        contentDescription = null,
+                                        tint = studio.emerald,
+                                    )
+                                },
+                                enabled = canRankEntity,
+                                onClick = {
+                                    menuExpanded = false
+                                    onRankEntityClick()
+                                },
+                                modifier = Modifier.testTag("row_menu_rank_entity_${entity.entityKey}"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text("${entity.type.singularLabel} Details") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Info,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onRowClick()
+                                },
+                            )
+                            if (showLocateAction) {
+                                DropdownMenuItem(
+                                    text = { Text("Locate in Full List") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.MyLocation,
+                                            contentDescription = null,
+                                            tint = studio.sky,
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onLocateClick()
+                                    },
+                                )
+                            }
+                            if (!entity.inPlaylist) {
+                                DropdownMenuItem(
+                                    text = { Text("Add to Favorite Playlist") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Add,
+                                            contentDescription = null,
+                                            tint = studio.emerald,
+                                        )
+                                    },
+                                    enabled = !isMutating,
+                                    onClick = {
+                                        menuExpanded = false
+                                        onAddCandidate()
+                                    },
+                                    modifier = Modifier.testTag("row_menu_add_entity_${entity.entityKey}"),
                                 )
                             }
                         }
@@ -800,6 +924,10 @@ private fun DraggableFavoriteEntityRow(
 private fun FavoriteEntityDetailBottomSheet(
     row: RankedEntityRow,
     isMutating: Boolean,
+    showLocateAction: Boolean,
+    canRankEntity: Boolean,
+    onRankEntityClick: () -> Unit,
+    onLocateClick: () -> Unit,
     onAddCandidate: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -813,12 +941,15 @@ private fun FavoriteEntityDetailBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.statusBarsPadding(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(
@@ -998,20 +1129,66 @@ private fun FavoriteEntityDetailBottomSheet(
                 }
             }
 
+            Button(
+                onClick = {
+                    onDismiss()
+                    onRankEntityClick()
+                },
+                enabled = canRankEntity,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = studio.emerald,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("detail_rank_entity_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.CompareArrows,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Rank This ${entity.type.singularLabel} (Binary Search)")
+            }
+
+            if (showLocateAction) {
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onLocateClick()
+                    },
+                    border = BorderStroke(1.dp, studio.sky.copy(alpha = 0.6f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.sky),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("detail_locate_entity_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.MyLocation,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Locate in Full Leaderboard")
+                }
+            }
+
             if (!entity.inPlaylist) {
-                Button(
+                OutlinedButton(
                     onClick = {
                         onDismiss()
                         onAddCandidate()
                     },
                     enabled = !isMutating,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = studio.emerald,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                    ),
+                    border = BorderStroke(1.dp, studio.emerald.copy(alpha = 0.6f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.emerald),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 48.dp),
+                        .heightIn(min = 48.dp)
+                        .testTag("detail_add_entity_playlist_button"),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Add,
