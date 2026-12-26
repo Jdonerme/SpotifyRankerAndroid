@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.Balance
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -110,6 +111,7 @@ fun BinarySearchRankView(
     state: BinarySearchRankUiState,
     showTierBadge: Boolean,
     onVote: (BinarySearchVote) -> Unit,
+    onSkip: () -> Unit = {},
     onUndoStep: () -> Unit,
     onUndoCompleted: () -> Unit,
     onDoneLocate: () -> Unit,
@@ -172,9 +174,11 @@ fun BinarySearchRankView(
         targetCard = targetCard,
         challengerCard = challengerCard,
         completion = completionModel,
+        canSkip = session?.canSkipChallenger == true,
         canUndoStep = state.canUndoStep,
         canUndoCompleted = state.lastCompletedUndoSnapshot != null,
         onVote = onVote,
+        onSkip = onSkip,
         onUndoStep = onUndoStep,
         onUndoCompleted = onUndoCompleted,
         onDoneLocate = onDoneLocate,
@@ -193,6 +197,7 @@ fun EntityBinarySearchRankView(
     topSongsByKey: Map<String, List<String>>,
     scoreMetricsByKey: Map<String, EntityScoreMetrics> = emptyMap(),
     onVote: (BinarySearchVote) -> Unit,
+    onSkip: () -> Unit = {},
     onUndoStep: () -> Unit,
     onUndoCompleted: () -> Unit,
     onDoneLocate: () -> Unit,
@@ -296,9 +301,11 @@ fun EntityBinarySearchRankView(
         targetCard = targetCard,
         challengerCard = challengerCard,
         completion = completionModel,
+        canSkip = session?.canSkipChallenger == true,
         canUndoStep = state.canUndoStep,
         canUndoCompleted = state.lastCompletedUndoSnapshot != null,
         onVote = onVote,
+        onSkip = onSkip,
         onUndoStep = onUndoStep,
         onUndoCompleted = onUndoCompleted,
         onDoneLocate = onDoneLocate,
@@ -322,9 +329,11 @@ private fun SharedBinarySearchRankView(
     targetCard: BinarySearchCardModel?,
     challengerCard: BinarySearchCardModel?,
     completion: BinarySearchCompletionModel?,
+    canSkip: Boolean,
     canUndoStep: Boolean,
     canUndoCompleted: Boolean,
     onVote: (BinarySearchVote) -> Unit,
+    onSkip: () -> Unit,
     onUndoStep: () -> Unit,
     onUndoCompleted: () -> Unit,
     onDoneLocate: () -> Unit,
@@ -561,7 +570,7 @@ private fun SharedBinarySearchRankView(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                // Action Row: Too Close (Tie) + Undo Step
+                // Action Row: Too Close (Tie) + Skip Benchmark + Undo Step
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -570,9 +579,9 @@ private fun SharedBinarySearchRankView(
                         onClick = { onVote(BinarySearchVote.TIE) },
                         border = BorderStroke(1.dp, studio.sky.copy(alpha = 0.55f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.sky),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier
-                            .weight(1.3f)
+                            .weight(1.15f)
                             .height(48.dp)
                             .testTag("binary_rank_tie_button"),
                     ) {
@@ -581,8 +590,30 @@ private fun SharedBinarySearchRankView(
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Too Close (Place Here)", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Too Close", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                    }
+
+                    OutlinedButton(
+                        onClick = onSkip,
+                        enabled = canSkip,
+                        border = BorderStroke(1.dp, if (canSkip) studio.borderStrong else studio.border),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(0.95f)
+                            .height(48.dp)
+                            .testTag("binary_rank_skip_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.SkipNext,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Skip", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                     }
 
                     OutlinedButton(
@@ -590,7 +621,7 @@ private fun SharedBinarySearchRankView(
                         enabled = canUndoStep,
                         border = BorderStroke(1.dp, if (canUndoStep) studio.amber.copy(alpha = 0.55f) else studio.border),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.amber),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(0.9f)
                             .height(48.dp)

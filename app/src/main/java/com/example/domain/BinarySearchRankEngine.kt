@@ -47,6 +47,7 @@ data class BinarySearchSessionState(
     val isGallopingUp: Boolean = false,
     val isGallopingDown: Boolean = false,
     val steps: List<BinarySearchStepRecord> = emptyList(),
+    val skippedIndices: Set<Int> = emptySet(),
 ) {
     val isComplete: Boolean
         get() = lowPos >= highPos
@@ -55,8 +56,22 @@ data class BinarySearchSessionState(
         get() = if (isComplete || sortedOthers.isEmpty()) {
             null
         } else {
-            ((lowPos + highPos - 1) / 2).coerceIn(0, sortedOthers.lastIndex)
+            BinarySearchBracketMath.selectChallengerIndex(
+                lowPos = lowPos,
+                highPos = highPos,
+                totalOthers = sortedOthers.size,
+                skippedIndices = skippedIndices,
+            )
         }
+
+    val canSkipChallenger: Boolean
+        get() = BinarySearchBracketMath.canSkipChallenger(
+            isComplete = isComplete,
+            lowPos = lowPos,
+            highPos = highPos,
+            totalOthers = sortedOthers.size,
+            skippedIndices = skippedIndices,
+        )
 
     val currentChallenger: TrackEloEntity?
         get() = currentMidIndex?.let { sortedOthers[it] }
@@ -100,6 +115,7 @@ data class EntityBinarySearchSessionState(
     val isGallopingUp: Boolean = false,
     val isGallopingDown: Boolean = false,
     val steps: List<EntityBinarySearchStepRecord> = emptyList(),
+    val skippedIndices: Set<Int> = emptySet(),
 ) {
     val isComplete: Boolean
         get() = lowPos >= highPos
@@ -108,8 +124,22 @@ data class EntityBinarySearchSessionState(
         get() = if (isComplete || sortedOthers.isEmpty()) {
             null
         } else {
-            ((lowPos + highPos - 1) / 2).coerceIn(0, sortedOthers.lastIndex)
+            BinarySearchBracketMath.selectChallengerIndex(
+                lowPos = lowPos,
+                highPos = highPos,
+                totalOthers = sortedOthers.size,
+                skippedIndices = skippedIndices,
+            )
         }
+
+    val canSkipChallenger: Boolean
+        get() = BinarySearchBracketMath.canSkipChallenger(
+            isComplete = isComplete,
+            lowPos = lowPos,
+            highPos = highPos,
+            totalOthers = sortedOthers.size,
+            skippedIndices = skippedIndices,
+        )
 
     val currentChallenger: FavoriteEntityElo?
         get() = currentMidIndex?.let { sortedOthers[it] }
@@ -189,6 +219,47 @@ internal object BinarySearchBracketMath {
         val span = (highPos - lowPos).coerceAtLeast(0)
         if (span <= 0) return 0
         return ceil(ln((span + 1).toDouble()) / ln(2.0)).toInt().coerceAtLeast(1)
+    }
+
+    /**
+     * Picks the closest unskipped benchmark index inside `[lowPos, highPos)` starting from the
+     * ideal midpoint and alternating outward (`+1, -1, +2, -2, ...`). Falls back to the midpoint
+     * if every candidate in the bracket has been skipped.
+     */
+    fun selectChallengerIndex(
+        lowPos: Int,
+        highPos: Int,
+        totalOthers: Int,
+        skippedIndices: Set<Int>,
+    ): Int? {
+        if (totalOthers <= 0 || lowPos >= highPos) return null
+        val safeLow = lowPos.coerceIn(0, totalOthers - 1)
+        val safeHighExclusive = highPos.coerceIn(safeLow + 1, totalOthers)
+        val idealMid = ((safeLow + safeHighExclusive - 1) / 2).coerceIn(safeLow, safeHighExclusive - 1)
+        if (idealMid !in skippedIndices) return idealMid
+
+        val maxOffset = maxOf(idealMid - safeLow, (safeHighExclusive - 1) - idealMid)
+        for (offset in 1..maxOffset) {
+            val right = idealMid + offset
+            if (right < safeHighExclusive && right !in skippedIndices) return right
+            val left = idealMid - offset
+            if (left >= safeLow && left !in skippedIndices) return left
+        }
+        return idealMid
+    }
+
+    fun canSkipChallenger(
+        isComplete: Boolean,
+        lowPos: Int,
+        highPos: Int,
+        totalOthers: Int,
+        skippedIndices: Set<Int>,
+    ): Boolean {
+        if (isComplete || totalOthers <= 0 || lowPos >= highPos) return false
+        val safeLow = lowPos.coerceIn(0, totalOthers - 1)
+        val safeHighExclusive = highPos.coerceIn(safeLow + 1, totalOthers)
+        val unskippedCount = (safeLow until safeHighExclusive).count { it !in skippedIndices }
+        return unskippedCount > 1
     }
 
     fun formatProgressText(
@@ -457,6 +528,12 @@ object BinarySearchRankEngine {
         )
     }
 
+    fun skipCurrentChallenger(state: BinarySearchSessionState): BinarySearchSessionState {
+        if (!state.canSkipChallenger) return state
+        val currentIdx = state.currentMidIndex ?: return state
+        return state.copy(skippedIndices = state.skippedIndices + currentIdx)
+    }
+
     fun applyVote(
         state: BinarySearchSessionState,
         vote: BinarySearchVote,
@@ -631,6 +708,12 @@ object EntityBinarySearchRankEngine {
             isGallopingDown = bracket.isGallopingDown,
             steps = emptyList(),
         )
+    }
+
+    fun skipCurrentChallenger(state: EntityBinarySearchSessionState): EntityBinarySearchSessionState {
+        if (!state.canSkipChallenger) return state
+        val currentIdx = state.currentMidIndex ?: return state
+        return state.copy(skippedIndices = state.skippedIndices + currentIdx)
     }
 
     fun applyVote(

@@ -1016,6 +1016,20 @@ class FavoriteEntitiesViewModel(
         }
     }
 
+    fun skipBinarySearchChallenger() {
+        val current = binarySearchRankState.value
+        val activeSession = current.session ?: return
+        if (current.isPersisting || current.completionResult != null) return
+        if (!activeSession.canSkipChallenger) return
+
+        val nextSession = EntityBinarySearchRankEngine.skipCurrentChallenger(activeSession)
+        binarySearchRankState.value = current.copy(
+            session = nextSession,
+            historyStack = current.historyStack + activeSession,
+            errorMessage = null,
+        )
+    }
+
     fun undoBinarySearchStep() {
         val current = binarySearchRankState.value
         if (!current.canUndoStep) return

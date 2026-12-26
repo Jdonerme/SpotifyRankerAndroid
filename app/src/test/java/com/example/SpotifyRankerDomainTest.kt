@@ -1550,6 +1550,33 @@ class SpotifyRankerDomainTest {
             val lowerElo = updatedById[lowerNeighbor.trackId]?.elo ?: lowerNeighbor.elo
             assertTrue("Target (${flatResult.targetAfter.elo}) must stay > lower neighbor ($lowerElo)", flatResult.targetAfter.elo > lowerElo)
         }
+
+        // Skipping swaps to a nearby benchmark inside the same bracket without logging a step or moving bounds
+        val skipStart = com.example.domain.BinarySearchRankEngine.startSession(
+            target = flatTracks[4],
+            allTracks = flatTracks,
+            initialWindowElo = 250.0,
+        )!!
+        val originalMidIdx = skipStart.currentMidIndex!!
+        val originalChallengerId = skipStart.currentChallenger!!.trackId
+        assertTrue(skipStart.canSkipChallenger)
+        val afterSkip = com.example.domain.BinarySearchRankEngine.skipCurrentChallenger(skipStart)
+        assertEquals(skipStart.lowPos, afterSkip.lowPos)
+        assertEquals(skipStart.highPos, afterSkip.highPos)
+        assertEquals(0, afterSkip.steps.size)
+        assertTrue(afterSkip.currentMidIndex!! != originalMidIdx)
+        assertTrue(afterSkip.currentChallenger!!.trackId != originalChallengerId)
+        assertTrue(afterSkip.currentMidIndex!! in afterSkip.lowPos until afterSkip.highPos)
+
+        // Voting on the alternate benchmark still narrows validly using the alternate index
+        val altIdx = afterSkip.currentMidIndex!!
+        val afterVoteOnAlt = com.example.domain.BinarySearchRankEngine.applyVote(
+            afterSkip,
+            com.example.domain.BinarySearchVote.PREFER_TARGET,
+        )
+        assertEquals(altIdx, afterVoteOnAlt.highPos)
+        assertEquals(1, afterVoteOnAlt.steps.size)
+        assertEquals(afterSkip.currentChallenger!!.trackId, afterVoteOnAlt.steps.first().opponent.trackId)
     }
 
     @Test
