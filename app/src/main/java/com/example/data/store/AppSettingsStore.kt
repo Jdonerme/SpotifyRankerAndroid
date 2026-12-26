@@ -239,7 +239,7 @@ class AppSettingsStore(
             ),
             listenMoreConfig = ListenMoreConfig(
                 targetPlaylistId = resolvedListenMorePlaylistId,
-                targetQueueSize = prefs[Keys.LM_TARGET_SIZE] ?: 25,
+                targetQueueSize = prefs[Keys.LM_TARGET_SIZE] ?: ListenMoreConfig.DEFAULT_TARGET_QUEUE_SIZE,
                 minEloThreshold = prefs[Keys.LM_MIN_ELO] ?: 1400.0,
                 neglectedDays = prefs[Keys.LM_NEGLECTED_DAYS] ?: ListenMoreConfig.DEFAULT_LOOKBACK_DAYS,
                 graduateAfterPlays = prefs[Keys.LM_GRADUATE_PLAYS] ?: 5,

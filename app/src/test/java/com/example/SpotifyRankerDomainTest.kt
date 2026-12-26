@@ -811,17 +811,43 @@ class SpotifyRankerDomainTest {
             nowMs = now,
         )
 
+        // Top 3 eligible overall are: add_top (1780, unplayed), add_old (1650, 45d ago), add_third (1550, 50d ago).
+        // in_keep (1520, unplayed) falls outside Top 3 (wait: unplayed has 1.25x staleness vs 45d/30d=1.25x!),
+        // so both in_grad (played recently) and in_keep (outside Top 3) should be cleared!
         assertEquals("customDiscoveryPlaylist123", plan.playlistId)
-        assertEquals(listOf("in_grad"), plan.suggestedRemovals.map { it.trackId })
+        assertEquals(listOf("in_grad", "in_keep"), plan.suggestedRemovals.map { it.trackId })
         assertEquals(listOf("add_top", "add_old", "add_third"), plan.suggestedAdditions.map { it.track.trackId })
         assertTrue(plan.suggestedAdditions[0].discoveryGap > plan.suggestedAdditions[1].discoveryGap)
         assertTrue(plan.suggestedAdditions[1].discoveryGap > plan.suggestedAdditions[2].discoveryGap)
         assertEquals("Unplayed in history", plan.suggestedAdditions[0].reasonLabel)
         assertEquals("0 plays (30d) · last played 45d ago", plan.suggestedAdditions[1].reasonLabel)
+        assertEquals("Outside Top 3 · Ready to clear", plan.suggestedRemovals.first { it.trackId == "in_keep" }.reasonLabel)
 
-        // Default Discovery Queue playlist ID, 2-year (730d) lookback, and 5-play remove threshold
+        // Right after syncing to the Top 3 playlist, recomputing stays static (0 adds, 0 removals!)
+        val syncedQueue = plan.suggestedAdditions.map { cand ->
+            NormalizedTrack(
+                id = cand.track.trackId,
+                name = cand.track.title,
+                artists = cand.track.artist,
+                uri = cand.track.uri,
+            )
+        }
+        val postSyncPlan = com.example.domain.ListenMoreSyncEngine.computeQueuePlan(
+            allTracks = tracks,
+            recentPlaysByTrack = mapOf("in_grad" to 3, "recent_once" to 1, "recent_twice" to 2),
+            currentQueueTracks = syncedQueue,
+            config = config,
+            nowMs = now,
+        )
+        assertTrue(postSyncPlan.suggestedAdditions.isEmpty())
+        assertTrue(postSyncPlan.suggestedRemovals.isEmpty())
+        assertEquals(3, postSyncPlan.currentQueueCount)
+
+        // Default Discovery Queue playlist ID, Top 100 size, 2-year (730d) lookback, and 5-play remove threshold
         val defaultDiscovery = com.example.data.store.ListenMoreConfig()
         assertEquals("0rYK5saq445vqLcCfUYL3i", defaultDiscovery.targetPlaylistId)
+        assertEquals(100, defaultDiscovery.targetQueueSize)
+        assertEquals(100, defaultDiscovery.sanitized().targetQueueSize)
         assertEquals(730, defaultDiscovery.neglectedDays)
         assertEquals(730, defaultDiscovery.sanitized().neglectedDays)
         assertEquals(5, defaultDiscovery.graduateAfterPlays)

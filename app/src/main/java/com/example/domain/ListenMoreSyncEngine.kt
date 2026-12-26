@@ -29,6 +29,7 @@ data class ListenMoreGraduation(
     val albumArtUrl: String?,
     val recentPlays: Int,
     val elo: Double?,
+    val reasonLabel: String = "${formatCappedPlaysLabel(recentPlays, recent = true)} · Ready to clear",
 )
 
 data class ListenMorePlan(
@@ -153,77 +154,64 @@ class ListenMoreSyncEngine(
             null
         }
 
-        // 1. Clear recently played songs first
-        for (grad in removals) {
-            onProgress(
-                ListenMoreSyncProgress(
-                    completedOps = completed,
-                    totalOps = totalOps,
-                    detail = "Clearing ${grad.title}",
-                ),
-            )
-            val normalized = NormalizedTrack(
-                id = grad.trackId,
-                isLocal = grad.uri.startsWith("spotify:local:"),
-                name = grad.title,
-                artists = grad.artist,
-                albumImageUrl = grad.albumArtUrl,
-                uri = grad.uri,
-            )
-            try {
-                if (mockDevModeEnabled) {
-                    mockDataProvider.removeTrackFromListenMore(normalized)
-                } else {
-                    apiClient.removeTrackFromPlaylist(token!!, playlistId, normalized)
-                    cacheStore.removeTrack(cacheStore.playlistKey(playlistId), normalized)
-                    snapshotCache.invalidate(playlistId)
-                    delay(SpotifyApiClient.PAGE_PACE_DELAY_MS)
-                }
-                removed += 1
-            } catch (err: SpotifyRateLimitException) {
-                haltedReason = err.message ?: "Spotify rate limit reached during sync."
-                break
-            } catch (err: SpotifyApiException) {
-                if (err.status == 401 || err.status == 403) {
-                    haltedReason = err.message ?: "Spotify playlist write authorization required."
-                    break
-                }
-                failures.add("Remove ${grad.title}: ${err.message ?: "API error"}")
-            } catch (err: Exception) {
-                failures.add("Remove ${grad.title}: ${err.message ?: "Unexpected error"}")
-            }
-            completed += 1
-        }
-
-        // 2. Add selected discovery songs
-        if (haltedReason == null) {
-            for (cand in additions) {
-                val track = cand.track
+        // 1. Clear songs no longer in the Top N target list (batched up to 100 URIs per Spotify call)
+        if (mockDevModeEnabled) {
+            for (grad in removals) {
                 onProgress(
                     ListenMoreSyncProgress(
                         completedOps = completed,
                         totalOps = totalOps,
-                        detail = "Adding ${track.title}",
+                        detail = "Clearing ${grad.title}",
                     ),
                 )
                 val normalized = NormalizedTrack(
-                    id = track.trackId,
-                    isLocal = track.uri.startsWith("spotify:local:"),
-                    name = track.title,
-                    artists = track.artist,
-                    albumImageUrl = track.albumArtUrl,
-                    uri = track.uri,
+                    id = grad.trackId,
+                    isLocal = grad.uri.startsWith("spotify:local:"),
+                    name = grad.title,
+                    artists = grad.artist,
+                    albumImageUrl = grad.albumArtUrl,
+                    uri = grad.uri,
                 )
                 try {
-                    if (mockDevModeEnabled) {
-                        mockDataProvider.addTrackToListenMore(normalized)
-                    } else {
-                        apiClient.addTrackToPlaylist(token!!, playlistId, normalized)
-                        cacheStore.appendTrack(cacheStore.playlistKey(playlistId), normalized)
-                        snapshotCache.invalidate(playlistId)
-                        delay(SpotifyApiClient.PAGE_PACE_DELAY_MS)
+                    mockDataProvider.removeTrackFromListenMore(normalized)
+                    removed += 1
+                } catch (err: Exception) {
+                    failures.add("Remove ${grad.title}: ${err.message ?: "Unexpected error"}")
+                }
+                completed += 1
+            }
+        } else {
+            val validRemovals = removals.filter { !it.uri.startsWith("spotify:local:") && it.uri.isNotBlank() }
+            for (chunk in validRemovals.chunked(SpotifyApiClient.MAX_BATCH_TRACK_URIS)) {
+                onProgress(
+                    ListenMoreSyncProgress(
+                        completedOps = completed,
+                        totalOps = totalOps,
+                        detail = "Clearing ${chunk.size} song(s)",
+                    ),
+                )
+                try {
+                    apiClient.removeTracksFromPlaylistBatch(
+                        accessToken = token!!,
+                        playlistId = playlistId,
+                        uris = chunk.map { it.uri },
+                    )
+                    for (grad in chunk) {
+                        cacheStore.removeTrack(
+                            cacheStore.playlistKey(playlistId),
+                            NormalizedTrack(
+                                id = grad.trackId,
+                                isLocal = false,
+                                name = grad.title,
+                                artists = grad.artist,
+                                albumImageUrl = grad.albumArtUrl,
+                                uri = grad.uri,
+                            ),
+                        )
                     }
-                    added += 1
+                    snapshotCache.invalidate(playlistId)
+                    removed += chunk.size
+                    delay(SpotifyApiClient.PAGE_PACE_DELAY_MS)
                 } catch (err: SpotifyRateLimitException) {
                     haltedReason = err.message ?: "Spotify rate limit reached during sync."
                     break
@@ -232,11 +220,91 @@ class ListenMoreSyncEngine(
                         haltedReason = err.message ?: "Spotify playlist write authorization required."
                         break
                     }
-                    failures.add("Add ${track.title}: ${err.message ?: "API error"}")
+                    failures.add("Remove batch (${chunk.size}): ${err.message ?: "API error"}")
                 } catch (err: Exception) {
-                    failures.add("Add ${track.title}: ${err.message ?: "Unexpected error"}")
+                    failures.add("Remove batch (${chunk.size}): ${err.message ?: "Unexpected error"}")
                 }
-                completed += 1
+                completed += chunk.size
+            }
+        }
+
+        // 2. Add missing Top N discovery songs (batched up to 100 URIs per Spotify call)
+        if (haltedReason == null) {
+            if (mockDevModeEnabled) {
+                for (cand in additions) {
+                    val track = cand.track
+                    onProgress(
+                        ListenMoreSyncProgress(
+                            completedOps = completed,
+                            totalOps = totalOps,
+                            detail = "Adding ${track.title}",
+                        ),
+                    )
+                    val normalized = NormalizedTrack(
+                        id = track.trackId,
+                        isLocal = track.uri.startsWith("spotify:local:"),
+                        name = track.title,
+                        artists = track.artist,
+                        albumImageUrl = track.albumArtUrl,
+                        uri = track.uri,
+                    )
+                    try {
+                        mockDataProvider.addTrackToListenMore(normalized)
+                        added += 1
+                    } catch (err: Exception) {
+                        failures.add("Add ${track.title}: ${err.message ?: "Unexpected error"}")
+                    }
+                    completed += 1
+                }
+            } else {
+                val validAdditions = additions.filter {
+                    !it.track.uri.startsWith("spotify:local:") && it.track.uri.isNotBlank()
+                }
+                for (chunk in validAdditions.chunked(SpotifyApiClient.MAX_BATCH_TRACK_URIS)) {
+                    onProgress(
+                        ListenMoreSyncProgress(
+                            completedOps = completed,
+                            totalOps = totalOps,
+                            detail = "Adding ${chunk.size} song(s)",
+                        ),
+                    )
+                    try {
+                        apiClient.addTracksToPlaylistBatch(
+                            accessToken = token!!,
+                            playlistId = playlistId,
+                            uris = chunk.map { it.track.uri },
+                        )
+                        for (cand in chunk) {
+                            val track = cand.track
+                            cacheStore.appendTrack(
+                                cacheStore.playlistKey(playlistId),
+                                NormalizedTrack(
+                                    id = track.trackId,
+                                    isLocal = false,
+                                    name = track.title,
+                                    artists = track.artist,
+                                    albumImageUrl = track.albumArtUrl,
+                                    uri = track.uri,
+                                ),
+                            )
+                        }
+                        snapshotCache.invalidate(playlistId)
+                        added += chunk.size
+                        delay(SpotifyApiClient.PAGE_PACE_DELAY_MS)
+                    } catch (err: SpotifyRateLimitException) {
+                        haltedReason = err.message ?: "Spotify rate limit reached during sync."
+                        break
+                    } catch (err: SpotifyApiException) {
+                        if (err.status == 401 || err.status == 403) {
+                            haltedReason = err.message ?: "Spotify playlist write authorization required."
+                            break
+                        }
+                        failures.add("Add batch (${chunk.size}): ${err.message ?: "API error"}")
+                    } catch (err: Exception) {
+                        failures.add("Add batch (${chunk.size}): ${err.message ?: "Unexpected error"}")
+                    }
+                    completed += chunk.size
+                }
             }
         }
 
@@ -261,12 +329,13 @@ class ListenMoreSyncEngine(
         private const val MS_PER_DAY = 86_400_000L
 
         /**
-         * Pure discovery planner:
-         * - Surfaces up to `targetQueueSize` (Max Discovery Suggestions) high-rated songs ranked by
-         *   largest **Discovery Gap** (high Elo vs. low recent play frequency), regardless of how
-         *   many tracks are already sitting in the target playlist.
-         * - Surfaces tracks already inside the target playlist whose recent plays reached
-         *   `graduateAfterPlays` as optional removals.
+         * Pure fixed Top-N Discovery reconciliation planner:
+         * - Computes the exact Top `targetQueueSize` eligible songs across the entire library
+         *   ranked by **Discovery Gap** (independent of what is currently in the playlist).
+         * - Suggests adding any Top-N song missing from the target playlist.
+         * - Suggests removing any non-local song currently in the target playlist that is no
+         *   longer in the Top N (either played recently enough or pushed out by higher-gap songs).
+         * Once synced, both lists are empty and remain static until Elo or play history changes.
          */
         fun computeQueuePlan(
             allTracks: List<TrackEloEntity>,
@@ -278,7 +347,7 @@ class ListenMoreSyncEngine(
             usedMockData: Boolean = false,
             nowMs: Long = System.currentTimeMillis(),
         ): ListenMorePlan {
-            val maxSuggestions = config.targetQueueSize.coerceIn(1, 200)
+            val targetSize = config.targetQueueSize.coerceIn(1, 500)
             val minElo = config.minEloThreshold
             val lookbackDays = config.neglectedDays.coerceAtLeast(1)
             val removePlays = config.graduateAfterPlays.coerceAtLeast(1)
@@ -290,42 +359,12 @@ class ListenMoreSyncEngine(
                 item.linkedFromId?.let { currentIds.add(it) }
             }
 
-            // 1. Optional clear list: songs already in the Discovery playlist played enough recently
-            val removals = mutableListOf<ListenMoreGraduation>()
-            val seenRemovalIds = HashSet<String>()
-            for (item in currentQueueTracks) {
-                if (item.isLocal || item.uri.startsWith("spotify:local:")) continue
-                if (!seenRemovalIds.add(item.id)) continue
-                val recentPlays = recentPlaysByTrack[item.id]
-                    ?: item.linkedFromId?.let { recentPlaysByTrack[it] }
-                    ?: 0
-                if (recentPlays >= removePlays) {
-                    val entity = tracksById[item.id] ?: item.linkedFromId?.let { tracksById[it] }
-                    removals.add(
-                        ListenMoreGraduation(
-                            trackId = item.id,
-                            uri = item.uri,
-                            title = item.name,
-                            artist = item.artists,
-                            albumArtUrl = item.albumImageUrl ?: entity?.albumArtUrl,
-                            recentPlays = recentPlays,
-                            elo = entity?.elo,
-                        ),
-                    )
-                }
-            }
-            removals.sortWith(
-                compareByDescending<ListenMoreGraduation> { it.recentPlays }
-                    .thenBy { it.title.lowercase(Locale.US) },
-            )
-
-            // 2. Discovery list: rank eligible tracks not in playlist by Discovery Gap DESC
-            val additions = allTracks
+            // 1. Compute the canonical fixed Top-N Discovery Gap set across the whole library
+            val targetTopN = allTracks
                 .asSequence()
                 .filter { track ->
                     val recent = recentPlaysByTrack[track.trackId] ?: 0
                     !track.uri.startsWith("spotify:local:") &&
-                        track.trackId !in currentIds &&
                         track.elo >= minElo &&
                         recent < removePlays
                 }
@@ -361,14 +400,57 @@ class ListenMoreSyncEngine(
                         .thenByDescending { it.track.elo }
                         .thenBy { it.track.title.lowercase(Locale.US) },
                 )
-                .take(maxSuggestions)
+                .take(targetSize)
                 .toList()
+
+            val targetTopNIds = targetTopN.mapTo(HashSet(targetTopN.size)) { it.track.trackId }
+
+            // 2. Removals: songs currently in the playlist that are no longer in the Top-N target set
+            val removals = mutableListOf<ListenMoreGraduation>()
+            val seenRemovalIds = HashSet<String>()
+            for (item in currentQueueTracks) {
+                if (item.isLocal || item.uri.startsWith("spotify:local:")) continue
+                if (!seenRemovalIds.add(item.id)) continue
+                val stillInTopN = item.id in targetTopNIds ||
+                    (item.linkedFromId != null && item.linkedFromId in targetTopNIds)
+                if (!stillInTopN) {
+                    val recentPlays = recentPlaysByTrack[item.id]
+                        ?: item.linkedFromId?.let { recentPlaysByTrack[it] }
+                        ?: 0
+                    val entity = tracksById[item.id] ?: item.linkedFromId?.let { tracksById[it] }
+                    val reason = if (recentPlays >= removePlays) {
+                        "${formatCappedPlaysLabel(recentPlays, recent = true)} · Ready to clear"
+                    } else {
+                        "Outside Top $targetSize · Ready to clear"
+                    }
+                    removals.add(
+                        ListenMoreGraduation(
+                            trackId = item.id,
+                            uri = item.uri,
+                            title = item.name,
+                            artist = item.artists,
+                            albumArtUrl = item.albumImageUrl ?: entity?.albumArtUrl,
+                            recentPlays = recentPlays,
+                            elo = entity?.elo,
+                            reasonLabel = reason,
+                        ),
+                    )
+                }
+            }
+            removals.sortWith(
+                compareByDescending<ListenMoreGraduation> { it.recentPlays >= removePlays }
+                    .thenByDescending { it.recentPlays }
+                    .thenBy { it.title.lowercase(Locale.US) },
+            )
+
+            // 3. Additions: Top-N target tracks not yet present in the playlist
+            val additions = targetTopN.filter { cand -> cand.track.trackId !in currentIds }
 
             return ListenMorePlan(
                 playlistId = playlistId,
                 playlistName = playlistName,
                 currentQueueCount = currentQueueTracks.size,
-                targetQueueSize = maxSuggestions,
+                targetQueueSize = targetSize,
                 suggestedAdditions = additions,
                 suggestedRemovals = removals,
                 usedMockData = usedMockData,

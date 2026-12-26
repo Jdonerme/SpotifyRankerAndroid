@@ -444,8 +444,7 @@ fun SuggestionsScreen(
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
                                         Text(
-                                            text = "${plan.suggestedAdditions.size} discoveries · ${plan.currentQueueCount} tracks in target playlist" +
-                                                if (plan.suggestedRemovals.isNotEmpty()) " · ${plan.suggestedRemovals.size} to clear" else "",
+                                            text = "${plan.suggestedAdditions.size} to add · ${plan.suggestedRemovals.size} to remove · ${plan.currentQueueCount}/${plan.targetQueueSize} in playlist",
                                             style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                                             color = studio.violet,
                                         )
@@ -562,13 +561,21 @@ fun SuggestionsScreen(
                                     )
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Text(
-                                        text = "No Unheard Discoveries Right Now",
+                                        text = if (plan.currentQueueCount > 0) {
+                                            "Discovery Playlist Is Up to Date"
+                                        } else {
+                                            "No Unheard Discoveries Right Now"
+                                        },
                                         style = MaterialTheme.typography.titleMedium,
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = "All songs above ${config.minEloThreshold.roundToInt()} Elo are either already in your target playlist or recently played. Lower Minimum Song Rating in Settings to broaden discovery.",
+                                        text = if (plan.currentQueueCount > 0) {
+                                            "Your playlist already matches your Top ${plan.targetQueueSize} Discovery Gap songs. Changes appear here automatically as your ratings or listening history shift."
+                                        } else {
+                                            "No songs above ${config.minEloThreshold.roundToInt()} Elo qualified for Discovery. Lower Minimum Song Rating in Settings to broaden discovery."
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -579,7 +586,7 @@ fun SuggestionsScreen(
                         if (plan.suggestedRemovals.isNotEmpty()) {
                             item(key = "removals_header") {
                                 Text(
-                                    text = "PLAYED RECENTLY · READY TO CLEAR (${plan.suggestedRemovals.size})",
+                                    text = "OUT OF TOP ${plan.targetQueueSize} OR PLAYED · READY TO CLEAR (${plan.suggestedRemovals.size})",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = studio.sky,
                                 )
@@ -601,7 +608,7 @@ fun SuggestionsScreen(
                         if (plan.suggestedAdditions.isNotEmpty()) {
                             item(key = "additions_header") {
                                 Text(
-                                    text = "TOP REDISCOVERY PICKS · RANKED BY DISCOVERY GAP (${plan.suggestedAdditions.size})",
+                                    text = "MISSING FROM TOP ${plan.targetQueueSize} · ADD TO PLAYLIST (${plan.suggestedAdditions.size})",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = studio.violet,
                                 )
@@ -677,7 +684,7 @@ private fun DiscoveryClearRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${formatCappedPlaysLabel(graduation.recentPlays, recent = true)} · Ready to clear",
+                    text = graduation.reasonLabel,
                     style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                     color = studio.sky,
                 )
