@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FavoriteEntityElo::class,
         EntityComparisonLogEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class SpotifyRankerDatabase : RoomDatabase() {
@@ -129,13 +129,24 @@ abstract class SpotifyRankerDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_comparison_log_winnerTrackId_createdAt` ON `comparison_log` (`winnerTrackId`, `createdAt`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_comparison_log_loserTrackId_createdAt` ON `comparison_log` (`loserTrackId`, `createdAt`)",
+                )
+            }
+        }
+
         fun create(context: Context): SpotifyRankerDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 SpotifyRankerDatabase::class.java,
                 DB_NAME,
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
     }
 }

@@ -248,12 +248,14 @@ class SpotifyRankerDomainTest {
         val a = sampleTrackElo("a", "Track A", tier = 2, elo = 1400.0, rd = 200.0, matches = 0)
         val b = sampleTrackElo("b", "Track B", tier = 2, elo = 1400.0, rd = 200.0, matches = 0)
 
-        // Equal ratings: win yields +14 / -14 with softer K=28, RD contracts from 200 -> 180
+        // Equal ratings (both 0 matches): winner gets +14 with K=28, loser is softened by 0.40x
+        // uncalibrated opponent reliability (-5.6), RD contracts from 200 -> 180
         val winRes = com.example.domain.EloMath.evaluateMatchup(
             a, b, com.example.domain.ComparisonOutcome.WINNER_A, sessionId = "s1", nowMs = now,
         )
         assertEquals(14.0, winRes.deltaA, 0.01)
-        assertEquals(-14.0, winRes.deltaB, 0.01)
+        assertEquals(-5.6, winRes.deltaB, 0.01)
+        assertTrue(winRes.trackBLossDampened)
         assertEquals(1414.0, winRes.updatedTrackA.elo, 0.01)
         assertEquals(180.0, winRes.updatedTrackA.ratingDeviation, 0.01)
         assertEquals(1, winRes.updatedTrackA.matchCount)
@@ -1831,22 +1833,24 @@ class SpotifyRankerDomainTest {
         val now = 1_700_000_000_000L
 
         // 1. Within Tier 1 (0 matches, RD=120, K=18):
-        //    - Equal Elo -> calm ±9 (around ±10)
+        //    - Equal Elo -> winner +9, loser softened by 0.40x uncalibrated reliability (-3.6)
         val t1EqA = sampleTrackElo("t1_eq_a", "T1 Eq A", tier = 1, elo = 1750.0, rd = 120.0, matches = 0)
         val t1EqB = sampleTrackElo("t1_eq_b", "T1 Eq B", tier = 1, elo = 1750.0, rd = 120.0, matches = 0)
         val t1EqRes = com.example.domain.EloMath.evaluateMatchup(t1EqA, t1EqB, com.example.domain.ComparisonOutcome.WINNER_A, null, now)
         assertEquals(9.0, t1EqRes.deltaA, 0.05)
-        assertEquals(-9.0, t1EqRes.deltaB, 0.05)
+        assertEquals(-3.6, t1EqRes.deltaB, 0.05)
 
-        //    - 200 Elo gap upset within Tier 1 (both 0 matches) -> around ±39 (±40 target)
+        //    - 200 Elo gap upset within Tier 1 (both 0 matches) -> winner still climbs ~+39,
+        //      loser is softened (~-5.5) against unproven 0-match winner (no upset stack)
         val t1Low = sampleTrackElo("t1_low", "T1 Low", tier = 1, elo = 1650.0, rd = 120.0, matches = 0)
         val t1High = sampleTrackElo("t1_high", "T1 High", tier = 1, elo = 1850.0, rd = 120.0, matches = 0)
         val t1Upset200 = com.example.domain.EloMath.evaluateMatchup(t1Low, t1High, com.example.domain.ComparisonOutcome.WINNER_A, null, now)
-        assertTrue("Expected Tier 1 200-gap upset around +39, got ${t1Upset200.deltaA}", t1Upset200.deltaA in 37.0..42.0)
-        assertTrue("Expected Tier 1 200-gap upset loser around -39, got ${t1Upset200.deltaB}", t1Upset200.deltaB in -42.0..-37.0)
+        assertTrue("Expected Tier 1 200-gap upset winner around +39, got ${t1Upset200.deltaA}", t1Upset200.deltaA in 37.0..42.0)
+        assertTrue("Expected Tier 1 early loser dampened around -5.5, got ${t1Upset200.deltaB}", t1Upset200.deltaB in -7.0..-4.0)
 
-        // 2. Tiers 2-4 (0 matches, RD=200, K=28): equal Elo stays ±14, 200-Elo upset calibrates aggressively (~+60.6),
-        //    while a battle-tested Tier 1 favorite (15 matches, K=12) only takes a calm standard loss (~-9.1)
+        // 2. Tiers 2-4 (0 matches, RD=200, K=28): equal Elo winner stays +14, 200-Elo upset climbs (~+60.6),
+        //    while a battle-tested Tier 1 favorite (15 matches, K=12) losing to an uncalibrated 0-match track
+        //    is further softened (~-3.6) until the challenger proves itself.
         val eqA = sampleTrackElo("eq_a", "Eq A", tier = 2, elo = 1400.0, rd = 200.0, matches = 0)
         val eqB = sampleTrackElo("eq_b", "Eq B", tier = 2, elo = 1400.0, rd = 200.0, matches = 0)
         val eqRes = com.example.domain.EloMath.evaluateMatchup(eqA, eqB, com.example.domain.ComparisonOutcome.WINNER_A, null, now)
@@ -1858,7 +1862,7 @@ class SpotifyRankerDomainTest {
             tier2Underdog, veteranTier1, com.example.domain.ComparisonOutcome.WINNER_A, null, now,
         )
         assertTrue("Expected unranked Tier 2 200-gap upset ~+60.6, got ${crossUpset.deltaA}", crossUpset.deltaA in 58.0..63.0)
-        assertTrue("Expected veteran 15-match Tier 1 loser to drop only ~-9.1, got ${crossUpset.deltaB}", crossUpset.deltaB in -10.5..-8.0)
+        assertTrue("Expected veteran 15-match Tier 1 loser vs 0-match track ~-3.6, got ${crossUpset.deltaB}", crossUpset.deltaB in -4.5..-2.8)
 
         // 3. 300 Elo gap upset jumps even more than 200 Elo gap
         val tier3Underdog = sampleTrackElo("u300", "Underdog 300", tier = 3, elo = 1200.0, rd = 200.0, matches = 0)

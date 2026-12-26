@@ -153,6 +153,20 @@ interface RankerDao {
     @Query("SELECT * FROM comparison_log ORDER BY createdAt DESC, id DESC LIMIT :limit")
     suspend fun getRecentComparisonLogs(limit: Int): List<ComparisonLogEntity>
 
+    @Query("SELECT * FROM comparison_log WHERE winnerTrackId = :trackId ORDER BY createdAt DESC, id DESC LIMIT :limit")
+    suspend fun getRecentWinsForTrack(trackId: String, limit: Int): List<ComparisonLogEntity>
+
+    @Query("SELECT * FROM comparison_log WHERE loserTrackId = :trackId ORDER BY createdAt DESC, id DESC LIMIT :limit")
+    suspend fun getRecentLossesForTrack(trackId: String, limit: Int): List<ComparisonLogEntity>
+
+    suspend fun getRecentComparisonLogsForTrack(trackId: String, limit: Int = 10): List<ComparisonLogEntity> {
+        val wins = getRecentWinsForTrack(trackId, limit)
+        val losses = getRecentLossesForTrack(trackId, limit)
+        return (wins + losses)
+            .sortedWith(compareByDescending<ComparisonLogEntity> { it.createdAt }.thenByDescending { it.id })
+            .take(limit)
+    }
+
     @Query("SELECT COUNT(*) FROM comparison_log")
     fun observeComparisonCount(): Flow<Int>
 

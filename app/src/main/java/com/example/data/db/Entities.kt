@@ -101,6 +101,8 @@ data class RankingSessionEntity(
     tableName = "comparison_log",
     indices = [
         Index(value = ["sessionId"]),
+        Index(value = ["winnerTrackId", "createdAt"]),
+        Index(value = ["loserTrackId", "createdAt"]),
     ],
 )
 data class ComparisonLogEntity(

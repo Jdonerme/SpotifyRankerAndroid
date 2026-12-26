@@ -21,6 +21,8 @@ data class ComparisonUpdateResult(
     val log: ComparisonLogEntity,
     val trackALossShielded: Boolean = false,
     val trackBLossShielded: Boolean = false,
+    val trackALossDampened: Boolean = false,
+    val trackBLossDampened: Boolean = false,
 )
 
 data class OrderedRankingResult(
@@ -32,17 +34,17 @@ data class OrderedRankingResult(
 /**
  * Dynamic Chess Elo + Glicko-2-inspired Rating Deviation (RD) math engine:
  * - Dynamic K-factors: K=28 (<10 matches), K=18 (10-25 matches or RD <= 125), K=12 (>25 matches or RD <= 75)
- * - Match-Count-Decayed Upset Multiplier: on upsets (lower-Elo track beating or tying a higher-Elo
- *   track), Elo movement scales with the Elo gap — e.g. within Tier 1 (0 matches, K=18): ~±9 on
- *   equal Elo, ~±39 on a 200-Elo upset, ~±54 on a 300-Elo upset; in Tiers 2-4 (0 matches, K=28):
- *   ±14 on equal Elo and ~±61 on a 200-Elo upset for faster initial tier calibration. Each track's
- *   multiplier decays smoothly with its own matchCount down to 1.0x at 15+ matches so battle-tested
- *   songs stay rock-solid even when upset by an unranked track.
+ * - Lazy Time-Based RD Drift: when a track rests >= 1 day without comparisons, its effective RD
+ *   gently drifts up via `TrackFormCalculator` so long-term tastes can evolve without replaying history.
+ * - Asymmetric Uncalibrated Loss Dampening: on upsets, winners keep their full match-count-decayed
+ *   upset multiplier so sleepers climb quickly, while losers against uncalibrated opponents
+ *   (`matchCount < 5`) have their negative shift softened by opponent reliability (`0.40x..0.88x`)
+ *   without stacking their own upset penalty.
+ * - Bounded Same-Direction Momentum: derives net count (`wins - losses`) over the track's last 10
+ *   comparisons (`1.00x..1.50x`, same direction only).
  * - Supports decisive wins (1.0 / 0.0) and Too Close to Call ties (0.5 / 0.5)
- * - Asymmetric Overplay Loss Shield: when a track has been played heavily within the Ear Fatigue
- *   window (`recentPlays > overplayThreshold`), negative Elo deltas are dampened by
- *   `overplayLossShieldPct` to protect against temporary ear fatigue while wins remain 100%
- * - Shrinks per-track ratingDeviation toward 45.0 with each comparison
+ * - Asymmetric Overplay Loss Shield: final safeguard dampening negative deltas during ear fatigue.
+ * - Contracts effective RD toward 45.0 with each comparison.
  */
 object EloMath {
 
@@ -120,6 +122,8 @@ object EloMath {
         recentPlaysB: Int = 0,
         overplayThreshold: Int = 5,
         overplayLossShieldPct: Double = 0.0,
+        recentFormA: TrackRecentForm? = null,
+        recentFormB: TrackRecentForm? = null,
     ): ComparisonUpdateResult {
         val scoreA = when (outcome) {
             ComparisonOutcome.WINNER_A -> 1.0
@@ -128,11 +132,14 @@ object EloMath {
         }
         val scoreB = 1.0 - scoreA
 
+        val effRdA = recentFormA?.effectiveRd ?: trackA.ratingDeviation
+        val effRdB = recentFormB?.effectiveRd ?: trackB.ratingDeviation
+
         val expectedA = expectedScore(trackA.elo, trackB.elo)
         val expectedB = 1.0 - expectedA
 
-        val kA = kFactorFor(trackA.matchCount, trackA.ratingDeviation)
-        val kB = kFactorFor(trackB.matchCount, trackB.ratingDeviation)
+        val kA = kFactorFor(trackA.matchCount, effRdA)
+        val kB = kFactorFor(trackB.matchCount, effRdB)
 
         val baseDeltaA = kA * (scoreA - expectedA)
         val baseDeltaB = kB * (scoreB - expectedB)
@@ -142,12 +149,34 @@ object EloMath {
             ComparisonOutcome.WINNER_B -> (trackA.elo - trackB.elo).coerceAtLeast(0.0)
             ComparisonOutcome.TIE -> abs(trackA.elo - trackB.elo)
         }
-        val upsetMultA = upsetMultiplierFor(upsetGap, trackA.matchCount)
-        val upsetMultB = upsetMultiplierFor(upsetGap, trackB.matchCount)
 
-        val rawDeltaA = baseDeltaA * upsetMultA
-        val rawDeltaB = baseDeltaB * upsetMultB
+        // Step 3: Upset boost on winner/tie; soften losses against uncalibrated opponents (< 5 matches)
+        // without stacking the loser's own upset penalty.
+        val oppBRawReliability = TrackFormCalculator.opponentReliabilityFor(trackB.matchCount)
+        val oppARawReliability = TrackFormCalculator.opponentReliabilityFor(trackA.matchCount)
 
+        val lossDampenedA = baseDeltaA < 0.0 && oppBRawReliability < 1.0
+        val lossDampenedB = baseDeltaB < 0.0 && oppARawReliability < 1.0
+
+        val adjustedA = if (lossDampenedA) {
+            baseDeltaA * oppBRawReliability
+        } else {
+            baseDeltaA * upsetMultiplierFor(upsetGap, trackA.matchCount)
+        }
+        val adjustedB = if (lossDampenedB) {
+            baseDeltaB * oppARawReliability
+        } else {
+            baseDeltaB * upsetMultiplierFor(upsetGap, trackB.matchCount)
+        }
+
+        // Step 4: Bounded same-direction momentum from net count of the last 10 comparisons.
+        val momentumMultA = TrackFormCalculator.momentumMultiplierFor(recentFormA?.netForm ?: 0, adjustedA)
+        val momentumMultB = TrackFormCalculator.momentumMultiplierFor(recentFormB?.netForm ?: 0, adjustedB)
+
+        val rawDeltaA = adjustedA * momentumMultA
+        val rawDeltaB = adjustedB * momentumMultB
+
+        // Step 5: Overplay loss shield runs last as final safeguard against ear fatigue.
         val clampedShield = overplayLossShieldPct.coerceIn(0.0, 90.0)
         val shieldMultiplier = 1.0 - (clampedShield / 100.0)
         val shieldActiveA = clampedShield > 0.0 && recentPlaysA > overplayThreshold && rawDeltaA < 0.0
@@ -158,13 +187,13 @@ object EloMath {
 
         val updatedA = trackA.copy(
             elo = trackA.elo + deltaA,
-            ratingDeviation = nextRatingDeviation(trackA.ratingDeviation, trackB.ratingDeviation),
+            ratingDeviation = nextRatingDeviation(effRdA, effRdB),
             matchCount = trackA.matchCount + 1,
             updatedAt = nowMs,
         )
         val updatedB = trackB.copy(
             elo = trackB.elo + deltaB,
-            ratingDeviation = nextRatingDeviation(trackB.ratingDeviation, trackA.ratingDeviation),
+            ratingDeviation = nextRatingDeviation(effRdB, effRdA),
             matchCount = trackB.matchCount + 1,
             updatedAt = nowMs,
         )
@@ -208,6 +237,8 @@ object EloMath {
             log = log,
             trackALossShielded = shieldActiveA,
             trackBLossShielded = shieldActiveB,
+            trackALossDampened = lossDampenedA,
+            trackBLossDampened = lossDampenedB,
         )
     }
 
@@ -223,6 +254,7 @@ object EloMath {
         recentPlaysByTrack: Map<String, Int> = emptyMap(),
         overplayThreshold: Int = 5,
         overplayLossShieldPct: Double = 0.0,
+        recentFormsByTrackId: Map<String, TrackRecentForm> = emptyMap(),
     ): OrderedRankingResult {
         val n = orderedTracks.size
         if (n < 2) {
@@ -235,6 +267,9 @@ object EloMath {
         val deltaAccum = orderedTracks.associate { it.trackId to 0.0 }.toMutableMap()
         val logs = mutableListOf<ComparisonLogEntity>()
 
+        fun effectiveRdFor(track: TrackEloEntity): Double =
+            recentFormsByTrackId[track.trackId]?.effectiveRd ?: track.ratingDeviation
+
         for (i in 0 until n) {
             for (j in (i + 1) until n) {
                 val winner = orderedTracks[i]
@@ -242,11 +277,27 @@ object EloMath {
                 val expWinner = expectedScore(winner.elo, loser.elo)
                 val expLoser = 1.0 - expWinner
 
-                val kW = kFactorFor(winner.matchCount, winner.ratingDeviation) * scale
-                val kL = kFactorFor(loser.matchCount, loser.ratingDeviation) * scale
+                val kW = kFactorFor(winner.matchCount, effectiveRdFor(winner)) * scale
+                val kL = kFactorFor(loser.matchCount, effectiveRdFor(loser)) * scale
                 val upsetGap = (loser.elo - winner.elo).coerceAtLeast(0.0)
-                val dW = kW * (1.0 - expWinner) * upsetMultiplierFor(upsetGap, winner.matchCount)
-                val rawDL = kL * (0.0 - expLoser) * upsetMultiplierFor(upsetGap, loser.matchCount)
+
+                val adjDW = kW * (1.0 - expWinner) * upsetMultiplierFor(upsetGap, winner.matchCount)
+                val winnerReliability = TrackFormCalculator.opponentReliabilityFor(winner.matchCount)
+                val adjDL = if (winnerReliability < 1.0) {
+                    kL * (0.0 - expLoser) * winnerReliability
+                } else {
+                    kL * (0.0 - expLoser) * upsetMultiplierFor(upsetGap, loser.matchCount)
+                }
+
+                val dW = adjDW * TrackFormCalculator.momentumMultiplierFor(
+                    netForm = recentFormsByTrackId[winner.trackId]?.netForm ?: 0,
+                    delta = adjDW,
+                )
+                val rawDL = adjDL * TrackFormCalculator.momentumMultiplierFor(
+                    netForm = recentFormsByTrackId[loser.trackId]?.netForm ?: 0,
+                    delta = adjDL,
+                )
+
                 val loserPlays = recentPlaysByTrack[loser.trackId] ?: 0
                 val dL = if (clampedShield > 0.0 && loserPlays > overplayThreshold && rawDL < 0.0) {
                     rawDL * shieldMultiplier
@@ -272,12 +323,12 @@ object EloMath {
             }
         }
 
-        val avgOpponentRd = orderedTracks.map { it.ratingDeviation }.average()
+        val avgOpponentRd = orderedTracks.map { effectiveRdFor(it) }.average()
         val updated = orderedTracks.map { track ->
             val delta = deltaAccum[track.trackId] ?: 0.0
             track.copy(
                 elo = track.elo + delta,
-                ratingDeviation = nextRatingDeviation(track.ratingDeviation, avgOpponentRd),
+                ratingDeviation = nextRatingDeviation(effectiveRdFor(track), avgOpponentRd),
                 matchCount = track.matchCount + 1,
                 updatedAt = nowMs,
             )

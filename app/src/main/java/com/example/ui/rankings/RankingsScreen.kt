@@ -368,6 +368,12 @@ fun RankingsScreen(
     }
 
     detailTrackRow?.let { selectedRow ->
+        var detailRecentForm by remember(selectedRow.entity.trackId, selectedRow.entity.matchCount) {
+            mutableStateOf<com.example.domain.TrackRecentForm?>(null)
+        }
+        LaunchedEffect(selectedRow.entity.trackId, selectedRow.entity.matchCount) {
+            detailRecentForm = viewModel.loadTrackRecentForm(selectedRow.entity)
+        }
         TrackDetailBottomSheet(
             row = selectedRow,
             showTierBadge = !isSinglePlaylistMode,
@@ -375,6 +381,7 @@ fun RankingsScreen(
             canRankSong = !isDbFrozen && state.allTrackCount >= 2,
             recentBoostWindowDays = state.settings.phase3Config.recentBoostWindowDays,
             earFatigueWindowDays = state.settings.phase3Config.earFatigueWindowDays,
+            recentForm = detailRecentForm,
             onRankSongClick = { viewModel.startBinarySearchRank(selectedRow.entity.trackId) },
             onLocateClick = { viewModel.locateTrackInFullList(selectedRow.entity.trackId) },
             onDismiss = { detailTrackRow = null },

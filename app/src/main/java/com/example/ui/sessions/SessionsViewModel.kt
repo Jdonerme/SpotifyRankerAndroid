@@ -708,12 +708,28 @@ class SessionsViewModel(
                     ),
                 )
             } else {
+                val nowMs = System.currentTimeMillis()
+                val recentFormsByTrackId = withContext(Dispatchers.IO) {
+                    current.reorderTracks.associate { track ->
+                        val logsForTrack = container.rankerDao.getRecentComparisonLogsForTrack(
+                            trackId = track.trackId,
+                            limit = com.example.domain.TrackFormCalculator.RECENT_FORM_WINDOW,
+                        )
+                        track.trackId to com.example.domain.TrackFormCalculator.fromLogs(
+                            track = track,
+                            logsForTrack = logsForTrack,
+                            nowMs = nowMs,
+                        )
+                    }
+                }
                 val result = EloMath.evaluateOrderedList(
                     orderedTracks = current.reorderTracks,
                     sessionId = sessionId,
+                    nowMs = nowMs,
                     recentPlaysByTrack = activeRecentPlaysByTrack,
                     overplayThreshold = activeOverplayThreshold,
                     overplayLossShieldPct = activeLossShieldPct,
+                    recentFormsByTrackId = recentFormsByTrackId,
                 )
                 withContext(Dispatchers.IO) {
                     container.rankerDao.applyBatchRanking(
@@ -856,18 +872,41 @@ class SessionsViewModel(
             val shieldPct = activeLossShieldPct
 
             val dbResult = withContext(Dispatchers.IO) {
+                val nowMs = System.currentTimeMillis()
                 val freshA = container.rankerDao.getTrackById(matchup.trackA.trackId) ?: matchup.trackA
                 val freshB = container.rankerDao.getTrackById(matchup.trackB.trackId) ?: matchup.trackB
+
+                val formLogsA = container.rankerDao.getRecentComparisonLogsForTrack(
+                    trackId = freshA.trackId,
+                    limit = com.example.domain.TrackFormCalculator.RECENT_FORM_WINDOW,
+                )
+                val formLogsB = container.rankerDao.getRecentComparisonLogsForTrack(
+                    trackId = freshB.trackId,
+                    limit = com.example.domain.TrackFormCalculator.RECENT_FORM_WINDOW,
+                )
+                val recentFormA = com.example.domain.TrackFormCalculator.fromLogs(
+                    track = freshA,
+                    logsForTrack = formLogsA,
+                    nowMs = nowMs,
+                )
+                val recentFormB = com.example.domain.TrackFormCalculator.fromLogs(
+                    track = freshB,
+                    logsForTrack = formLogsB,
+                    nowMs = nowMs,
+                )
 
                 val eval = EloMath.evaluateMatchup(
                     trackA = freshA,
                     trackB = freshB,
                     outcome = outcome,
                     sessionId = current.activeSessionId,
+                    nowMs = nowMs,
                     recentPlaysA = recentPlaysA,
                     recentPlaysB = recentPlaysB,
                     overplayThreshold = threshold,
                     overplayLossShieldPct = shieldPct,
+                    recentFormA = recentFormA,
+                    recentFormB = recentFormB,
                 )
 
                 val existingSessionDone = current.activeSessionId?.let {

@@ -1764,6 +1764,18 @@ class RankingsViewModel(
         }
     }
 
+    suspend fun loadTrackRecentForm(track: TrackEloEntity): com.example.domain.TrackRecentForm =
+        withContext(Dispatchers.IO) {
+            val logs = container.rankerDao.getRecentComparisonLogsForTrack(
+                trackId = track.trackId,
+                limit = com.example.domain.TrackFormCalculator.RECENT_FORM_WINDOW,
+            )
+            com.example.domain.TrackFormCalculator.fromLogs(
+                track = track,
+                logsForTrack = logs,
+            )
+        }
+
     private data class Quad<A, B, C, D>(
         val first: A,
         val second: B,
