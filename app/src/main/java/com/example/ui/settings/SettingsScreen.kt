@@ -1933,9 +1933,10 @@ fun SettingsScreen(
             // 9. Developer Cache Mode Card (non-configurable internal snapshot_id cache hidden)
             item(key = "dev_cache_card") {
                 val cacheStateLabel = if (state.settings.cacheModeEnabled) "On" else "Off"
+                val likedSkippedNote = if (state.settings.skipLikedSongsAudit) " · Liked skipped" else ""
                 CollapsibleSettingsCard(
                     title = "Developer Cache Mode",
-                    summary = "$cacheStateLabel · ${state.cacheSummary.playlistCount} playlists cached",
+                    summary = "$cacheStateLabel$likedSkippedNote · ${state.cacheSummary.playlistCount} playlists cached",
                     expanded = isExpanded("dev_cache"),
                     onToggleExpanded = { toggleSection("dev_cache") },
                     testTag = "settings_section_header_dev_cache",
@@ -1967,6 +1968,40 @@ fun SettingsScreen(
                                 checkedTrackColor = studio.emerald,
                             ),
                             modifier = Modifier.testTag("developer_cache_switch"),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = studio.border)
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Skip Liked Songs in Audit",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Skip paginating Liked Songs during Audit scans to avoid heavy API usage. Disables the Missing from Liked Songs check.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = state.settings.skipLikedSongsAudit,
+                            onCheckedChange = { viewModel.setSkipLikedSongsAudit(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                checkedTrackColor = studio.emerald,
+                            ),
+                            modifier = Modifier.testTag("skip_liked_songs_audit_switch"),
                         )
                     }
 

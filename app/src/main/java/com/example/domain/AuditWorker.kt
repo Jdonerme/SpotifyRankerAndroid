@@ -74,6 +74,7 @@ class AuditWorker(
             tierCount = settings.tierCount,
             cacheModeEnabled = settings.cacheModeEnabled,
             mockDevModeEnabled = settings.mockDevModeEnabled,
+            skipLikedSongsAudit = settings.skipLikedSongsAudit,
             onProgress = { progress ->
                 setProgress(
                     workDataOf(

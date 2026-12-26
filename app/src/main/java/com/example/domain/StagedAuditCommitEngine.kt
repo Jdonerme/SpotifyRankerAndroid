@@ -32,13 +32,18 @@ data class StagedCommitPlan(
     val rawActionCount: Int,
     val playlistAdds: List<StagedPlaylistBatch>,
     val likedSongsAdds: List<NormalizedTrack>,
+    val likedSongsRemoves: List<NormalizedTrack> = emptyList(),
     val playlistRemoves: List<StagedPlaylistBatch>,
+    val conditionalLikedSwaps: List<TrackIdMigrationSpec> = emptyList(),
     val targetSummaries: List<StagedTargetSummary>,
     val totalNetOps: Int,
     val estimatedApiCalls: Int,
 ) {
     val affectedTargetCount: Int
         get() = targetSummaries.size
+
+    val hasAnyWork: Boolean
+        get() = totalNetOps > 0 || conditionalLikedSwaps.isNotEmpty()
 }
 
 data class StagedCommitProgress(
@@ -52,6 +57,7 @@ data class StagedCommitOutcome(
     val apiCallsMade: Int,
     val remainingActionsCount: Int,
     val migratedTrackCount: Int = 0,
+    val likedSongsSwappedCount: Int = 0,
     val errorMessage: String? = null,
     val errorStatus: Int? = null,
 ) {
@@ -90,6 +96,9 @@ class StagedAuditCommitEngine(
                 StagedEditOp.ADD_TO_LIKED_SONGS -> {
                     cacheStore.removeTrack(cacheStore.likedKey(), op.track)
                 }
+                StagedEditOp.REMOVE_FROM_LIKED_SONGS -> {
+                    cacheStore.appendTrack(cacheStore.likedKey(), op.track)
+                }
             }
         }
     }
@@ -108,7 +117,7 @@ class StagedAuditCommitEngine(
         }
 
         val plan = buildCommitPlan(actions)
-        if (plan.totalNetOps == 0) {
+        if (!plan.hasAnyWork) {
             // All staged operations cancelled each other out — clear queue with 0 API calls
             stagedStore.clear()
             return StagedCommitOutcome(
@@ -121,6 +130,7 @@ class StagedAuditCommitEngine(
         val totalCalls = plan.estimatedApiCalls.coerceAtLeast(1)
         var callsMade = 0
         var committedTrackOps = 0
+        var likedSongsSwappedCount = 0
         val completedKeys = mutableSetOf<CompletedOpKey>()
 
         suspend fun paceIfNeeded() {
@@ -192,6 +202,76 @@ class StagedAuditCommitEngine(
                 }
             }
 
+            // Phase B2: Conditional Liked Songs swaps for upgraded singles (checks /me/library/contains
+            // in batches of 40 so we only swap tracks actually present in Liked Songs).
+            val conditionalLikedRemoves = mutableListOf<NormalizedTrack>()
+            if (plan.conditionalLikedSwaps.isNotEmpty()) {
+                val urisToCheck = buildList {
+                    for (spec in plan.conditionalLikedSwaps) {
+                        spec.oldTrack?.uri?.takeIf { it.isNotBlank() && !it.startsWith("spotify:local:") }?.let { add(it) }
+                        spec.newTrack.uri.takeIf { it.isNotBlank() && !it.startsWith("spotify:local:") }?.let { add(it) }
+                    }
+                }.distinct()
+
+                if (urisToCheck.isNotEmpty()) {
+                    paceIfNeeded()
+                    onProgress(
+                        StagedCommitProgress(
+                            currentStepLabel = "Checking ${plan.conditionalLikedSwaps.size} single(s) in Liked Songs…",
+                            completedApiCalls = callsMade,
+                            totalApiCalls = totalCalls,
+                        ),
+                    )
+                    val savedByUri = apiClient.checkTracksInLikedSongsBatch(
+                        accessToken = accessToken,
+                        uris = urisToCheck,
+                    )
+                    callsMade += ceil(urisToCheck.size.toDouble() / SpotifyApiClient.MAX_BATCH_LIKED_URIS).toInt()
+
+                    val alreadyAddedInPhaseB = plan.likedSongsAdds.map { trackIdentityKey(it) }.toSet()
+                    val swapAdds = linkedMapOf<String, NormalizedTrack>()
+                    val swapRemoves = linkedMapOf<String, NormalizedTrack>()
+
+                    for (spec in plan.conditionalLikedSwaps) {
+                        val oldTrack = spec.oldTrack ?: continue
+                        if (savedByUri[oldTrack.uri] == true) {
+                            val newKey = trackIdentityKey(spec.newTrack)
+                            if (savedByUri[spec.newTrack.uri] != true && newKey !in alreadyAddedInPhaseB) {
+                                swapAdds[newKey] = spec.newTrack
+                            }
+                            swapRemoves[trackIdentityKey(oldTrack)] = oldTrack
+                        }
+                    }
+
+                    // Always add album versions to Liked Songs BEFORE removing old singles
+                    if (swapAdds.isNotEmpty()) {
+                        val hasCachedLiked = cacheStore.get(cacheStore.likedKey()) != null
+                        for (chunk in swapAdds.values.toList().chunked(SpotifyApiClient.MAX_BATCH_LIKED_URIS)) {
+                            paceIfNeeded()
+                            onProgress(
+                                StagedCommitProgress(
+                                    currentStepLabel = "Saving ${chunk.size} album version(s) to Liked Songs…",
+                                    completedApiCalls = callsMade,
+                                    totalApiCalls = totalCalls,
+                                ),
+                            )
+                            apiClient.addTracksToLikedSongsBatch(
+                                accessToken = accessToken,
+                                tracks = chunk,
+                            )
+                            callsMade += 1
+                            committedTrackOps += chunk.size
+                            if (hasCachedLiked) {
+                                chunk.forEach { cacheStore.appendTrack(cacheStore.likedKey(), it) }
+                            }
+                        }
+                    }
+
+                    conditionalLikedRemoves.addAll(swapRemoves.values)
+                    likedSongsSwappedCount = swapRemoves.size
+                }
+            }
+
             // Phase C: All playlist REMOVEs last (100 URIs per request for Spotify tracks; single call for local files)
             for (batch in plan.playlistRemoves) {
                 val (localTracks, spotifyTracks) = batch.tracks.partition {
@@ -253,6 +333,41 @@ class StagedAuditCommitEngine(
                 snapshotCache.invalidate(batch.playlistId)
             }
 
+            // Phase C2: All Liked Songs REMOVEs (explicit + verified conditional single swaps, 40 per request)
+            val allLikedRemoves = (plan.likedSongsRemoves + conditionalLikedRemoves)
+                .distinctBy { trackIdentityKey(it) }
+            if (allLikedRemoves.isNotEmpty()) {
+                val hasCachedLiked = cacheStore.get(cacheStore.likedKey()) != null
+                for (chunk in allLikedRemoves.chunked(SpotifyApiClient.MAX_BATCH_LIKED_URIS)) {
+                    paceIfNeeded()
+                    onProgress(
+                        StagedCommitProgress(
+                            currentStepLabel = "Removing ${chunk.size} old single(s) from Liked Songs…",
+                            completedApiCalls = callsMade,
+                            totalApiCalls = totalCalls,
+                        ),
+                    )
+                    apiClient.removeTracksFromLikedSongsBatch(
+                        accessToken = accessToken,
+                        tracks = chunk,
+                    )
+                    callsMade += 1
+                    committedTrackOps += chunk.size
+                    if (hasCachedLiked) {
+                        chunk.forEach { cacheStore.removeTrack(cacheStore.likedKey(), it) }
+                    }
+                    chunk.forEach { track ->
+                        completedKeys.add(
+                            CompletedOpKey(
+                                op = StagedEditOp.REMOVE_FROM_LIKED_SONGS,
+                                targetKey = LIKED_TARGET_KEY,
+                                trackKey = trackIdentityKey(track),
+                            ),
+                        )
+                    }
+                }
+            }
+
             val allMigrations = actions.flatMap { it.trackMigrations }
                 .distinctBy { it.oldTrackId }
             val migratedCount = applyTrackMigrations(allMigrations)
@@ -263,6 +378,7 @@ class StagedAuditCommitEngine(
                 apiCallsMade = callsMade,
                 remainingActionsCount = 0,
                 migratedTrackCount = migratedCount,
+                likedSongsSwappedCount = likedSongsSwappedCount,
             )
         } catch (err: Exception) {
             val completedActionMigrations = collectFullyCompletedMigrations(actions, completedKeys)
@@ -279,6 +395,7 @@ class StagedAuditCommitEngine(
                 apiCallsMade = callsMade,
                 remainingActionsCount = remaining.size,
                 migratedTrackCount = migratedCount,
+                likedSongsSwappedCount = likedSongsSwappedCount,
                 errorMessage = err.message ?: "Bulk commit failed.",
                 errorStatus = status,
             )
@@ -394,7 +511,7 @@ class StagedAuditCommitEngine(
             if (action.trackMigrations.isEmpty()) return@flatMap emptyList()
             val allOpsCompleted = action.operations.all { op ->
                 val targetKey = when (op.op) {
-                    StagedEditOp.ADD_TO_LIKED_SONGS -> LIKED_TARGET_KEY
+                    StagedEditOp.ADD_TO_LIKED_SONGS, StagedEditOp.REMOVE_FROM_LIKED_SONGS -> LIKED_TARGET_KEY
                     else -> op.targetPlaylistId.orEmpty()
                 }
                 CompletedOpKey(
@@ -442,7 +559,7 @@ class StagedAuditCommitEngine(
             for (action in actions) {
                 for (op in action.operations) {
                     val targetKey = when (op.op) {
-                        StagedEditOp.ADD_TO_LIKED_SONGS -> LIKED_TARGET_KEY
+                        StagedEditOp.ADD_TO_LIKED_SONGS, StagedEditOp.REMOVE_FROM_LIKED_SONGS -> LIKED_TARGET_KEY
                         StagedEditOp.ADD_TO_PLAYLIST, StagedEditOp.REMOVE_FROM_PLAYLIST ->
                             op.targetPlaylistId?.takeIf { it.isNotBlank() } ?: continue
                     }
@@ -450,7 +567,7 @@ class StagedAuditCommitEngine(
                         if (targetKey == LIKED_TARGET_KEY) "Liked Songs" else targetKey
                     }
 
-                    // Spotify Web API cannot add local tracks to playlists or Liked Songs
+                    // Spotify Web API cannot add/remove local tracks in Liked Songs or add them to playlists
                     val isLocalTrack = op.track.isLocal || op.track.uri.startsWith("spotify:local:")
                     if (isLocalTrack && op.op != StagedEditOp.REMOVE_FROM_PLAYLIST) continue
 
@@ -474,7 +591,7 @@ class StagedAuditCommitEngine(
                             }
                         }
 
-                        StagedEditOp.REMOVE_FROM_PLAYLIST -> {
+                        StagedEditOp.REMOVE_FROM_PLAYLIST, StagedEditOp.REMOVE_FROM_LIKED_SONGS -> {
                             if (existing?.state == NetState.ADD) {
                                 // Add followed by Remove on same target -> cancels out completely (0 API calls!)
                                 netByTargetAndTrack.remove(compositeKey)
@@ -495,17 +612,36 @@ class StagedAuditCommitEngine(
             val addsByPlaylist = linkedMapOf<String, MutableList<NormalizedTrack>>()
             val removesByPlaylist = linkedMapOf<String, MutableList<NormalizedTrack>>()
             val likedAdds = mutableListOf<NormalizedTrack>()
+            val likedRemoves = mutableListOf<NormalizedTrack>()
 
             for (entry in netByTargetAndTrack.values) {
                 when {
                     entry.targetKey == LIKED_TARGET_KEY && entry.state == NetState.ADD ->
                         likedAdds.add(entry.track)
+                    entry.targetKey == LIKED_TARGET_KEY && entry.state == NetState.REMOVE ->
+                        likedRemoves.add(entry.track)
                     entry.state == NetState.ADD && entry.targetPlaylistId != null ->
                         addsByPlaylist.getOrPut(entry.targetPlaylistId) { mutableListOf() }.add(entry.track)
                     entry.state == NetState.REMOVE && entry.targetPlaylistId != null ->
                         removesByPlaylist.getOrPut(entry.targetPlaylistId) { mutableListOf() }.add(entry.track)
                 }
             }
+
+            val conditionalLikedSwaps = actions
+                .flatMap { it.trackMigrations }
+                .filter { spec ->
+                    val oldTrack = spec.oldTrack
+                    spec.swapInLikedSongsIfPresent &&
+                        oldTrack != null &&
+                        oldTrack.uri.isNotBlank() &&
+                        !oldTrack.isLocal &&
+                        !oldTrack.uri.startsWith("spotify:local:") &&
+                        spec.newTrack.uri.isNotBlank() &&
+                        !spec.newTrack.isLocal &&
+                        !spec.newTrack.uri.startsWith("spotify:local:") &&
+                        spec.oldTrackId != spec.newTrack.id
+                }
+                .distinctBy { it.oldTrackId }
 
             val playlistAdds = addsByPlaylist.map { (pid, tracks) ->
                 StagedPlaylistBatch(
@@ -524,7 +660,7 @@ class StagedAuditCommitEngine(
 
             val summaryKeys = linkedSetOf<String>().apply {
                 addsByPlaylist.keys.forEach { add(it) }
-                if (likedAdds.isNotEmpty()) add(LIKED_TARGET_KEY)
+                if (likedAdds.isNotEmpty() || likedRemoves.isNotEmpty()) add(LIKED_TARGET_KEY)
                 removesByPlaylist.keys.forEach { add(it) }
             }
             val targetSummaries = summaryKeys.map { key ->
@@ -532,17 +668,32 @@ class StagedAuditCommitEngine(
                     targetKey = key,
                     label = orderedLabels[key] ?: if (key == LIKED_TARGET_KEY) "Liked Songs" else key,
                     addCount = if (key == LIKED_TARGET_KEY) likedAdds.size else addsByPlaylist[key]?.size ?: 0,
-                    removeCount = if (key == LIKED_TARGET_KEY) 0 else removesByPlaylist[key]?.size ?: 0,
+                    removeCount = if (key == LIKED_TARGET_KEY) likedRemoves.size else removesByPlaylist[key]?.size ?: 0,
                 )
             }
 
             val addPlaylistCalls = playlistAdds.sumOf {
                 ceil(it.tracks.size.toDouble() / SpotifyApiClient.MAX_BATCH_TRACK_URIS).toInt()
             }
-            val likedCalls = if (likedAdds.isEmpty()) {
+            val likedAddCalls = if (likedAdds.isEmpty()) {
                 0
             } else {
                 ceil(likedAdds.size.toDouble() / SpotifyApiClient.MAX_BATCH_LIKED_URIS).toInt()
+            }
+            val likedRemoveCalls = if (likedRemoves.isEmpty()) {
+                0
+            } else {
+                ceil(likedRemoves.size.toDouble() / SpotifyApiClient.MAX_BATCH_LIKED_URIS).toInt()
+            }
+            val conditionalLikedCalls = if (conditionalLikedSwaps.isEmpty()) {
+                0
+            } else {
+                val urisCount = conditionalLikedSwaps.flatMap { listOfNotNull(it.oldTrack?.uri, it.newTrack.uri) }
+                    .distinct()
+                    .size
+                val checkCalls = ceil(urisCount.toDouble() / SpotifyApiClient.MAX_BATCH_LIKED_URIS).toInt()
+                val swapWriteCalls = ceil(conditionalLikedSwaps.size.toDouble() / SpotifyApiClient.MAX_BATCH_LIKED_URIS).toInt() * 2
+                checkCalls + swapWriteCalls
             }
             val removePlaylistCalls = playlistRemoves.sumOf { batch ->
                 val (local, spotify) = batch.tracks.partition {
@@ -558,16 +709,19 @@ class StagedAuditCommitEngine(
 
             val totalNetOps = playlistAdds.sumOf { it.tracks.size } +
                 likedAdds.size +
+                likedRemoves.size +
                 playlistRemoves.sumOf { it.tracks.size }
 
             return StagedCommitPlan(
                 rawActionCount = actions.size,
                 playlistAdds = playlistAdds,
                 likedSongsAdds = likedAdds,
+                likedSongsRemoves = likedRemoves,
                 playlistRemoves = playlistRemoves,
+                conditionalLikedSwaps = conditionalLikedSwaps,
                 targetSummaries = targetSummaries,
                 totalNetOps = totalNetOps,
-                estimatedApiCalls = addPlaylistCalls + likedCalls + removePlaylistCalls,
+                estimatedApiCalls = addPlaylistCalls + likedAddCalls + likedRemoveCalls + conditionalLikedCalls + removePlaylistCalls,
             )
         }
 
@@ -579,7 +733,7 @@ class StagedAuditCommitEngine(
             return actions.mapNotNull { action ->
                 val remainingOps = action.operations.filterNot { op ->
                     val targetKey = when (op.op) {
-                        StagedEditOp.ADD_TO_LIKED_SONGS -> LIKED_TARGET_KEY
+                        StagedEditOp.ADD_TO_LIKED_SONGS, StagedEditOp.REMOVE_FROM_LIKED_SONGS -> LIKED_TARGET_KEY
                         else -> op.targetPlaylistId.orEmpty()
                     }
                     CompletedOpKey(

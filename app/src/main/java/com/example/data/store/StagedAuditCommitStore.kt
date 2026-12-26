@@ -16,6 +16,7 @@ enum class StagedEditOp {
     ADD_TO_PLAYLIST,
     REMOVE_FROM_PLAYLIST,
     ADD_TO_LIKED_SONGS,
+    REMOVE_FROM_LIKED_SONGS,
 }
 
 @JsonClass(generateAdapter = true)
@@ -30,6 +31,8 @@ data class StagedTrackOp(
 data class TrackIdMigrationSpec(
     val oldTrackId: String,
     val newTrack: NormalizedTrack,
+    val oldTrack: NormalizedTrack? = null,
+    val swapInLikedSongsIfPresent: Boolean = false,
 )
 
 @JsonClass(generateAdapter = true)

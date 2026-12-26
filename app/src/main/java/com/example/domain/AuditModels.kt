@@ -110,6 +110,7 @@ data class AuditCompleteness(
     val cumulative12: Boolean = false,
     val cumulative13Configured: Boolean = true,
     val cumulative13: Boolean = false,
+    val likedSongsSkipped: Boolean = false,
     val likedSongs: Boolean = false,
 ) {
     val isFullAudit: Boolean
@@ -119,7 +120,7 @@ data class AuditCompleteness(
             (activeTierCount < 4 || !tier4Configured || tier4) &&
             (!cumulative12Configured || cumulative12) &&
             (!cumulative13Configured || cumulative13) &&
-            likedSongs
+            (likedSongsSkipped || likedSongs)
 }
 
 @JsonClass(generateAdapter = true)

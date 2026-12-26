@@ -984,7 +984,7 @@ private fun StagedChangesCard(
             }
         }
 
-        if (plan.targetSummaries.isNotEmpty()) {
+        if (plan.targetSummaries.isNotEmpty() || plan.conditionalLikedSwaps.isNotEmpty()) {
             Spacer(modifier = Modifier.height(8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 for (target in plan.targetSummaries) {
@@ -996,6 +996,16 @@ private fun StagedChangesCard(
                         text = "${target.label}: $deltaParts",
                         style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (plan.conditionalLikedSwaps.isNotEmpty()) {
+                    val count = plan.conditionalLikedSwaps.size
+                    Text(
+                        text = "Liked Songs: auto-swap up to $count single${if (count == 1) "" else "s"} if saved",
+                        style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                        color = studio.sky,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1072,7 +1082,7 @@ private fun StagedChangesCard(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    val label = if (plan.totalNetOps == 0) {
+                    val label = if (!plan.hasAnyWork) {
                         "Clear Cancelled Queue (0 API Calls)"
                     } else {
                         "Commit to Spotify (~${plan.estimatedApiCalls} API Call${if (plan.estimatedApiCalls == 1) "" else "s"})"

@@ -592,6 +592,17 @@ class SettingsViewModel(
         }
     }
 
+    fun setSkipLikedSongsAudit(skip: Boolean) {
+        viewModelScope.launch {
+            container.settingsStore.setSkipLikedSongsAudit(skip)
+            if (skip) {
+                emitStatus("Liked Songs will be skipped during Audit scans.")
+            } else {
+                emitStatus("Liked Songs included in Audit scans.")
+            }
+        }
+    }
+
     fun clearCachedPlaylists() {
         viewModelScope.launch {
             container.cacheStore.clearAll()

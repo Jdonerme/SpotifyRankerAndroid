@@ -353,4 +353,114 @@ class SingleToAlbumUpgradeTest {
         assertEquals(1, action.trackMigrations.size)
         assertEquals("s_gloria", action.trackMigrations.first().oldTrackId)
     }
+
+    @Test
+    fun `StagedAuditCommitEngine plans conditional Liked Songs swaps with dedup and local exclusion`() {
+        val single = normalized(id = "s_gloria", name = "GLORIA", isrc = "HKG012200001")
+        val album = normalized(
+            id = "lp_gloria",
+            name = "GLORIA",
+            albumId = "rev_lp",
+            albumName = "啟示錄",
+            albumType = "album",
+            albumTotalTracks = 14,
+            isrc = "HKG012200001",
+        )
+        val localSingle = single.copy(
+            id = "local_1",
+            uri = "spotify:local:Artist:Album:GLORIA:240",
+            isLocal = true,
+        )
+
+        val actions = listOf(
+            StagedAuditAction(
+                id = "act_tier1",
+                summary = "Swap GLORIA in Tier 1 & Cumulative",
+                operations = listOf(
+                    StagedTrackOp(StagedEditOp.ADD_TO_PLAYLIST, "pl_t1", "Tier 1", album),
+                    StagedTrackOp(StagedEditOp.REMOVE_FROM_PLAYLIST, "pl_t1", "Tier 1", single),
+                    StagedTrackOp(StagedEditOp.ADD_TO_PLAYLIST, "pl_c12", "Tier 1+2", album),
+                    StagedTrackOp(StagedEditOp.REMOVE_FROM_PLAYLIST, "pl_c12", "Tier 1+2", single),
+                ),
+                trackMigrations = listOf(
+                    TrackIdMigrationSpec(
+                        oldTrackId = single.id,
+                        newTrack = album,
+                        oldTrack = single,
+                        swapInLikedSongsIfPresent = true,
+                    ),
+                ),
+            ),
+            // Duplicate swap for same single (e.g. staged from another tier) + local single swap
+            StagedAuditAction(
+                id = "act_dup",
+                summary = "Swap duplicate & local",
+                operations = emptyList(),
+                trackMigrations = listOf(
+                    TrackIdMigrationSpec(
+                        oldTrackId = single.id,
+                        newTrack = album,
+                        oldTrack = single,
+                        swapInLikedSongsIfPresent = true,
+                    ),
+                    TrackIdMigrationSpec(
+                        oldTrackId = localSingle.id,
+                        newTrack = album,
+                        oldTrack = localSingle,
+                        swapInLikedSongsIfPresent = true,
+                    ),
+                ),
+            ),
+        )
+
+        val plan = StagedAuditCommitEngine.buildCommitPlan(actions)
+        assertTrue(plan.hasAnyWork)
+        assertEquals(2, plan.playlistAdds.size)
+        assertEquals(2, plan.playlistRemoves.size)
+        // Deduplicated by oldTrackId and local single excluded
+        assertEquals(1, plan.conditionalLikedSwaps.size)
+        assertEquals(single.id, plan.conditionalLikedSwaps.first().oldTrackId)
+        assertEquals(album.id, plan.conditionalLikedSwaps.first().newTrack.id)
+        // 2 playlist adds + 2 playlist removes + 1 Liked contains check + up to 1 add + 1 remove = 7 estimated calls
+        assertEquals(7, plan.estimatedApiCalls)
+    }
+
+    @Test
+    fun `StagedAuditCommitEngine hasAnyWork is true when only conditional Liked swaps exist`() {
+        val single = normalized(id = "s_only", name = "Solo")
+        val album = normalized(id = "a_only", name = "Solo", albumType = "album", albumTotalTracks = 10)
+        val action = StagedAuditAction(
+            id = "act_liked_only",
+            summary = "Swap in Liked Songs only",
+            operations = emptyList(),
+            trackMigrations = listOf(
+                TrackIdMigrationSpec(
+                    oldTrackId = single.id,
+                    newTrack = album,
+                    oldTrack = single,
+                    swapInLikedSongsIfPresent = true,
+                ),
+            ),
+        )
+
+        val plan = StagedAuditCommitEngine.buildCommitPlan(listOf(action))
+        assertEquals(0, plan.totalNetOps)
+        assertTrue(plan.hasAnyWork)
+        assertEquals(1, plan.conditionalLikedSwaps.size)
+    }
+
+    @Test
+    fun `buildLikedSongsContainsUrl encodes comma-separated Spotify track URIs`() {
+        val client = com.example.data.api.SpotifyApiClient(
+            okHttpClient = okhttp3.OkHttpClient(),
+            moshi = com.squareup.moshi.Moshi.Builder().build(),
+        )
+        val url = client.buildLikedSongsContainsUrl(
+            listOf("spotify:track:aaa", "spotify:track:bbb"),
+        )
+        assertEquals(
+            "https://api.spotify.com/v1/me/library/contains?uris=spotify%3Atrack%3Aaaa,spotify%3Atrack%3Abbb",
+            url,
+        )
+    }
 }

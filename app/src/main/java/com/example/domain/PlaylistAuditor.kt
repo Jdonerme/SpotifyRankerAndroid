@@ -52,6 +52,7 @@ class PlaylistAuditor(
         tierCount: Int = 4,
         cacheModeEnabled: Boolean,
         mockDevModeEnabled: Boolean = false,
+        skipLikedSongsAudit: Boolean = false,
         onProgress: suspend (AuditProgress) -> Unit,
     ): AuditRunOutcome {
         val clean = config.sanitized()
@@ -82,7 +83,9 @@ class PlaylistAuditor(
             if (hasTier4) {
                 add(FetchSpec(PlaylistRole.TIER_4, clean.tier4Id))
             }
-            add(FetchSpec(PlaylistRole.LIKED_SONGS, null, isLiked = true))
+            if (!skipLikedSongsAudit) {
+                add(FetchSpec(PlaylistRole.LIKED_SONGS, null, isLiked = true))
+            }
         }
 
         val totalToFetch = specs.size
@@ -363,6 +366,7 @@ class PlaylistAuditor(
             fetchedSlots = fetchedSlots,
             cachedPlaylistCount = cachedPlaylistCount,
             livePlaylistCount = livePlaylistCount,
+            skipLikedSongsAudit = skipLikedSongsAudit,
         )
         return AuditRunOutcome(
             result = result,
@@ -377,6 +381,7 @@ class PlaylistAuditor(
         fetchedSlots: Map<PlaylistRole, FetchedSlot>,
         cachedPlaylistCount: Int,
         livePlaylistCount: Int,
+        skipLikedSongsAudit: Boolean = false,
     ): AuditResult {
         fun isComplete(role: PlaylistRole): Boolean {
             val s = fetchedSlots[role]?.status
@@ -398,7 +403,8 @@ class PlaylistAuditor(
             cumulative12 = cum12Configured && isComplete(PlaylistRole.CUMULATIVE_12),
             cumulative13Configured = cum13Configured,
             cumulative13 = cum13Configured && isComplete(PlaylistRole.CUMULATIVE_13),
-            likedSongs = isComplete(PlaylistRole.LIKED_SONGS),
+            likedSongsSkipped = skipLikedSongsAudit,
+            likedSongs = !skipLikedSongsAudit && isComplete(PlaylistRole.LIKED_SONGS),
         )
 
         val tier1Tracks = fetchedSlots[PlaylistRole.TIER_1]?.tracks.orEmpty()
@@ -649,6 +655,17 @@ class PlaylistAuditor(
                     pagesFetched = 0,
                     status = PlaylistFetchStatus.SKIPPED_UNCONFIGURED,
                     statusNote = "skipped",
+                )
+                role == PlaylistRole.LIKED_SONGS && skipLikedSongsAudit -> PlaylistManifestEntry(
+                    roleKey = role.key,
+                    roleName = role.displayRole,
+                    displayLabel = role.displayRole,
+                    ruleSummary = role.ruleSummary,
+                    playlistId = null,
+                    trackCount = 0,
+                    pagesFetched = 0,
+                    status = PlaylistFetchStatus.SKIPPED_UNCONFIGURED,
+                    statusNote = "skipped in settings",
                 )
                 slot != null -> {
                     if (slot.status == PlaylistFetchStatus.PARTIAL) {

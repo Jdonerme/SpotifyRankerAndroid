@@ -1,6 +1,7 @@
 package com.example.data.api
 
 import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
 import java.io.IOException
 import java.net.ConnectException
 import java.net.URLEncoder
@@ -90,6 +91,9 @@ class SpotifyApiClient(
     private val snapshotResponseAdapter = moshi.adapter(SpotifySnapshotResponseDto::class.java)
     private val tracksBatchAdapter = moshi.adapter(SpotifyTracksBatchResponseDto::class.java)
     private val searchTracksAdapter = moshi.adapter(SpotifySearchTracksResponseDto::class.java)
+    private val booleanListAdapter = moshi.adapter<List<Boolean>>(
+        Types.newParameterizedType(List::class.java, Boolean::class.javaObjectType),
+    )
 
     internal fun buildDeletePlaylistItemsUrl(playlistId: String): String =
         "$SPOTIFY_API_BASE/playlists/${encodePathSegment(playlistId)}/items"
@@ -100,6 +104,11 @@ class SpotifyApiClient(
     internal fun buildLikedSongsLibraryUrl(uris: List<String>): String {
         val encodedUris = uris.joinToString(",") { URLEncoder.encode(it, Charsets.UTF_8.name()) }
         return "$SPOTIFY_API_BASE/me/library?uris=$encodedUris"
+    }
+
+    internal fun buildLikedSongsContainsUrl(uris: List<String>): String {
+        val encodedUris = uris.joinToString(",") { URLEncoder.encode(it, Charsets.UTF_8.name()) }
+        return "$SPOTIFY_API_BASE/me/library/contains?uris=$encodedUris"
     }
 
     suspend fun fetchCurrentUserDisplayName(accessToken: String): String? {
@@ -560,6 +569,40 @@ class SpotifyApiClient(
             accessToken = accessToken,
             jsonBody = null,
         )
+    }
+
+    /**
+     * Checks whether the given Spotify track URIs are saved in the user's Liked Songs using the
+     * 2026 `GET /v1/me/library/contains?uris=...` endpoint (up to 40 URIs per request).
+     * Returns a map of URI -> isSaved.
+     */
+    suspend fun checkTracksInLikedSongsBatch(
+        accessToken: String,
+        uris: List<String>,
+        onRateLimitWait: RateLimitWaitListener? = null,
+    ): Map<String, Boolean> {
+        val validUris = uris
+            .filter { it.isNotBlank() && !it.startsWith("spotify:local:") }
+            .distinct()
+        if (validUris.isEmpty()) return emptyMap()
+
+        val result = LinkedHashMap<String, Boolean>(validUris.size)
+        val chunks = validUris.chunked(MAX_BATCH_LIKED_URIS)
+        chunks.forEachIndexed { idx, chunk ->
+            if (idx > 0) {
+                delay(PAGE_PACE_DELAY_MS)
+            }
+            val flags = fetchJson(
+                url = buildLikedSongsContainsUrl(chunk),
+                accessToken = accessToken,
+                onRateLimitWait = onRateLimitWait,
+                parse = { booleanListAdapter.fromJson(it) },
+            )
+            chunk.forEachIndexed { i, uri ->
+                result[uri] = flags.getOrNull(i) == true
+            }
+        }
+        return result
     }
 
     /**

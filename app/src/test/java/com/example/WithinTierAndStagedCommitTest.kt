@@ -240,4 +240,41 @@ class WithinTierAndStagedCommitTest {
         assertEquals(6, plan.estimatedApiCalls)
         assertEquals(3, plan.affectedTargetCount)
     }
+
+    @Test
+    fun stagedCommitPlan_handlesRemoveFromLikedSongsAndCancelsOppositeLikeOps() {
+        val songA = makeNormalizedTrack("like_cancel")
+        val songB = makeNormalizedTrack("like_remove")
+
+        val actions = listOf(
+            StagedAuditAction(
+                id = "1",
+                summary = "Save A",
+                operations = listOf(
+                    StagedTrackOp(StagedEditOp.ADD_TO_LIKED_SONGS, null, "Liked Songs", songA),
+                ),
+            ),
+            StagedAuditAction(
+                id = "2",
+                summary = "Unsave A",
+                operations = listOf(
+                    StagedTrackOp(StagedEditOp.REMOVE_FROM_LIKED_SONGS, null, "Liked Songs", songA),
+                ),
+            ),
+            StagedAuditAction(
+                id = "3",
+                summary = "Unsave B",
+                operations = listOf(
+                    StagedTrackOp(StagedEditOp.REMOVE_FROM_LIKED_SONGS, null, "Liked Songs", songB),
+                ),
+            ),
+        )
+
+        val plan = StagedAuditCommitEngine.buildCommitPlan(actions)
+        assertTrue(plan.likedSongsAdds.isEmpty())
+        assertEquals(listOf("like_remove"), plan.likedSongsRemoves.map { it.id })
+        assertEquals(1, plan.totalNetOps)
+        assertEquals(1, plan.estimatedApiCalls)
+        assertTrue(plan.hasAnyWork)
+    }
 }

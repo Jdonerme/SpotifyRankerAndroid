@@ -188,7 +188,7 @@ private fun AlbumUpgradesControlCard(
                     text = if (isMockMode) {
                         "Mock Mode · 0 Spotify API calls"
                     } else {
-                        "ISRC match first · title + duration fallback · Elo & history preserved"
+                        "ISRC first · swaps app playlists + Liked Songs · Elo kept"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

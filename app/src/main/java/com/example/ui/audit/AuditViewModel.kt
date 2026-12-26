@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.example.AppContainer
+import com.example.data.api.NormalizedTrack
 import com.example.data.api.SpotifyApiException
 import com.example.data.auth.SpotifyAuthState
 import com.example.data.store.AppSettings
@@ -27,6 +28,7 @@ import com.example.domain.ExtraTrackDiscrepancy
 import com.example.domain.LibrarySyncDiff
 import com.example.domain.MissingTrackDiscrepancy
 import com.example.domain.PlaylistAuditor
+import com.example.domain.PlaylistRole
 import com.example.domain.SingleToAlbumUpgradeEngine
 import com.example.domain.StagedAuditCommitEngine
 import com.example.domain.StagedCommitPlan
@@ -953,7 +955,7 @@ class AuditViewModel(
                     feedbackState.value = "No staged edits to commit." to false
                     return@launch
                 }
-                if (plan.totalNetOps == 0) {
+                if (!plan.hasAnyWork) {
                     container.stagedAuditCommitStore.clear()
                     feedbackState.value = "Staged edits cancelled each other out — queue cleared (0 Spotify API calls)." to false
                     return@launch
@@ -975,14 +977,29 @@ class AuditViewModel(
                                 StagedEditOp.ADD_TO_LIKED_SONGS -> {
                                     container.mockDataProvider.addTrackToLikedSongs(op.track)
                                 }
+                                StagedEditOp.REMOVE_FROM_LIKED_SONGS -> {
+                                    container.mockDataProvider.removeTrackFromLikedSongs(op.track)
+                                }
                             }
+                        }
+                    }
+                    var mockLikedSwaps = 0
+                    for (spec in plan.conditionalLikedSwaps) {
+                        val oldTrack = spec.oldTrack ?: continue
+                        if (container.mockDataProvider.isTrackInLikedSongs(spec.oldTrackId)) {
+                            container.mockDataProvider.addTrackToLikedSongs(spec.newTrack)
+                            container.mockDataProvider.removeTrackFromLikedSongs(oldTrack)
+                            mockLikedSwaps += 1
                         }
                     }
                     val allMigrations = actions.flatMap { it.trackMigrations }.distinctBy { it.oldTrackId }
                     val migratedCount = container.stagedAuditCommitEngine.applyTrackMigrations(allMigrations)
                     container.stagedAuditCommitStore.clear()
+                    val likedNote = if (mockLikedSwaps > 0) ", $mockLikedSwaps swapped in Liked Songs" else ""
                     val migrateNote = if (migratedCount > 0) {
-                        " ($migratedCount track(s) migrated with Elo & history preserved)"
+                        " ($migratedCount track(s) migrated with Elo & history preserved$likedNote)"
+                    } else if (mockLikedSwaps > 0) {
+                        " ($mockLikedSwaps swapped in Liked Songs)"
                     } else {
                         ""
                     }
@@ -997,8 +1014,15 @@ class AuditViewModel(
                 )
                 if (outcome.isFullSuccess) {
                     writeForbiddenFlag.value = false
+                    val likedNote = if (outcome.likedSongsSwappedCount > 0) {
+                        ", ${outcome.likedSongsSwappedCount} swapped in Liked Songs"
+                    } else {
+                        ""
+                    }
                     val migrateNote = if (outcome.migratedTrackCount > 0) {
-                        " (${outcome.migratedTrackCount} track(s) migrated with Elo & history preserved.)"
+                        " (${outcome.migratedTrackCount} track(s) migrated with Elo & history preserved$likedNote.)"
+                    } else if (outcome.likedSongsSwappedCount > 0) {
+                        " (${outcome.likedSongsSwappedCount} swapped in Liked Songs.)"
                     } else {
                         ""
                     }
@@ -1136,39 +1160,93 @@ class AuditViewModel(
     ) {
         if (isCommittingStaged.value || busyActionKey.value != null) return
         viewModelScope.launch {
+            val settings = container.settingsStore.current()
+            val appPlaylists = collectConfiguredAppPlaylists(settings)
+            val trackIdsByPlaylist = loadAppPlaylistTrackIds(appPlaylists, settings)
+
             val ops = mutableListOf<StagedTrackOp>()
             val migrations = mutableListOf<TrackIdMigrationSpec>()
-            val addedAlbumKeys = mutableSetOf<Pair<String, String>>()
+            val addedKeys = mutableSetOf<Pair<String, String>>()
+            val removedKeys = mutableSetOf<Pair<String, String>>()
+            val touchedPlaylistIds = linkedSetOf<String>()
 
-            for (candidate in candidates) {
-                val pid = candidate.tierPlaylistId?.takeIf { it.isNotBlank() }
-                if (pid != null) {
-                    val addKey = pid to candidate.albumTrack.id
-                    if (!candidate.isAlbumTrackAlreadyInPlaylist && addedAlbumKeys.add(addKey)) {
-                        container.cacheStore.appendTrack(container.cacheStore.playlistKey(pid), candidate.albumTrack)
-                        ops.add(
-                            StagedTrackOp(
-                                op = StagedEditOp.ADD_TO_PLAYLIST,
-                                targetPlaylistId = pid,
-                                targetLabel = candidate.tierLabel,
-                                track = candidate.albumTrack,
-                            ),
-                        )
+            suspend fun stagePlaylistSwap(
+                playlistId: String,
+                playlistLabel: String,
+                singleTrack: NormalizedTrack,
+                albumTrack: NormalizedTrack,
+                albumAlreadyPresent: Boolean,
+            ) {
+                val hasCacheEntry = container.cacheStore.get(container.cacheStore.playlistKey(playlistId)) != null
+                val addKey = playlistId to albumTrack.id
+                if (!albumAlreadyPresent && addedKeys.add(addKey)) {
+                    if (hasCacheEntry) {
+                        container.cacheStore.appendTrack(container.cacheStore.playlistKey(playlistId), albumTrack)
                     }
-                    container.cacheStore.removeTrack(container.cacheStore.playlistKey(pid), candidate.singleTrack)
                     ops.add(
                         StagedTrackOp(
-                            op = StagedEditOp.REMOVE_FROM_PLAYLIST,
-                            targetPlaylistId = pid,
-                            targetLabel = candidate.tierLabel,
-                            track = candidate.singleTrack,
+                            op = StagedEditOp.ADD_TO_PLAYLIST,
+                            targetPlaylistId = playlistId,
+                            targetLabel = playlistLabel,
+                            track = albumTrack,
                         ),
                     )
                 }
+                val removeKey = playlistId to singleTrack.id
+                if (removedKeys.add(removeKey)) {
+                    if (hasCacheEntry) {
+                        container.cacheStore.removeTrack(container.cacheStore.playlistKey(playlistId), singleTrack)
+                    }
+                    ops.add(
+                        StagedTrackOp(
+                            op = StagedEditOp.REMOVE_FROM_PLAYLIST,
+                            targetPlaylistId = playlistId,
+                            targetLabel = playlistLabel,
+                            track = singleTrack,
+                        ),
+                    )
+                }
+                touchedPlaylistIds.add(playlistId)
+            }
+
+            for (candidate in candidates) {
+                val primaryPid = candidate.tierPlaylistId?.takeIf { it.isNotBlank() }
+                if (primaryPid != null) {
+                    val existingIds = trackIdsByPlaylist[primaryPid].orEmpty()
+                    val alreadyHasAlbum = candidate.isAlbumTrackAlreadyInPlaylist ||
+                        candidate.albumTrack.id in existingIds
+                    stagePlaylistSwap(
+                        playlistId = primaryPid,
+                        playlistLabel = candidate.tierLabel,
+                        singleTrack = candidate.singleTrack,
+                        albumTrack = candidate.albumTrack,
+                        albumAlreadyPresent = alreadyHasAlbum,
+                    )
+                }
+
+                // Also swap across Cumulatives (1-2, 1-3) and every other configured app playlist
+                // (Modifiers, Discovery Gap, Effective Rotation, Favorites) where this single appears.
+                for ((pid, pLabel) in appPlaylists) {
+                    if (pid == primaryPid) continue
+                    val ids = trackIdsByPlaylist[pid].orEmpty()
+                    if (candidate.singleTrack.id in ids || candidate.singleTrack.uri in ids) {
+                        val alreadyHasAlbum = candidate.albumTrack.id in ids || candidate.albumTrack.uri in ids
+                        stagePlaylistSwap(
+                            playlistId = pid,
+                            playlistLabel = pLabel,
+                            singleTrack = candidate.singleTrack,
+                            albumTrack = candidate.albumTrack,
+                            albumAlreadyPresent = alreadyHasAlbum,
+                        )
+                    }
+                }
+
                 migrations.add(
                     TrackIdMigrationSpec(
                         oldTrackId = candidate.singleTrack.id,
                         newTrack = candidate.albumTrack,
+                        oldTrack = candidate.singleTrack,
+                        swapInLikedSongsIfPresent = true,
                     ),
                 )
             }
@@ -1184,8 +1262,84 @@ class AuditViewModel(
                 ),
             )
             val pendingCount = container.stagedAuditCommitStore.actions.value.size
-            feedbackState.value = "Staged: $label ($pendingCount pending) — Elo & history kept on commit." to false
+            val playlistCountNote = if (touchedPlaylistIds.size > 1) {
+                " across ${touchedPlaylistIds.size} playlists + Liked Songs"
+            } else {
+                " + Liked Songs"
+            }
+            feedbackState.value = "Staged: $label$playlistCountNote ($pendingCount pending) — Elo & history kept on commit." to false
         }
+    }
+
+    private fun collectConfiguredAppPlaylists(settings: AppSettings): List<Pair<String, String>> {
+        val clean = settings.playlistConfig.sanitized()
+        val ordered = LinkedHashMap<String, String>()
+        fun addIfPresent(id: String?, label: String) {
+            val trimmed = id?.trim().orEmpty()
+            if (trimmed.isNotEmpty() && trimmed !in ordered) {
+                ordered[trimmed] = label
+            }
+        }
+        if (settings.isSinglePlaylistMode) {
+            addIfPresent(settings.effectiveSinglePlaylistId, "Main Playlist")
+        } else {
+            addIfPresent(clean.tier1Id, PlaylistRole.TIER_1.displayRole)
+            if (settings.tierCount >= 2) addIfPresent(clean.tier2Id, PlaylistRole.TIER_2.displayRole)
+            if (settings.tierCount >= 3) addIfPresent(clean.tier3Id, PlaylistRole.TIER_3.displayRole)
+            if (settings.tierCount >= 4) addIfPresent(clean.tier4Id, PlaylistRole.TIER_4.displayRole)
+            if (settings.tierCount >= 2) addIfPresent(clean.cumulative12Id, PlaylistRole.CUMULATIVE_12.displayRole)
+            if (settings.tierCount >= 3) addIfPresent(clean.cumulative13Id, PlaylistRole.CUMULATIVE_13.displayRole)
+        }
+        settings.modifierRules.forEach { rule ->
+            addIfPresent(rule.playlistId, rule.name.ifBlank { "Modifier Playlist" })
+        }
+        addIfPresent(settings.listenMoreConfig.targetPlaylistId, "Discovery Gap")
+        addIfPresent(settings.effectiveRotationConfig.targetPlaylistId, "Effective Rotation")
+        addIfPresent(settings.favoriteEntitiesConfig.favoriteAlbumsPlaylistId, "Favorite Albums")
+        addIfPresent(settings.favoriteEntitiesConfig.favoriteArtistsPlaylistId, "Favorite Artists")
+        return ordered.entries.map { it.key to it.value }
+    }
+
+    private suspend fun loadAppPlaylistTrackIds(
+        playlists: List<Pair<String, String>>,
+        settings: AppSettings,
+    ): Map<String, Set<String>> {
+        val clean = settings.playlistConfig.sanitized()
+        val result = HashMap<String, Set<String>>(playlists.size)
+        for ((pid, _) in playlists) {
+            val tracks = if (settings.mockDevModeEnabled) {
+                val role = when (pid) {
+                    clean.tier1Id -> PlaylistRole.TIER_1
+                    clean.tier2Id -> PlaylistRole.TIER_2
+                    clean.tier3Id -> PlaylistRole.TIER_3
+                    clean.tier4Id -> PlaylistRole.TIER_4
+                    clean.cumulative12Id -> PlaylistRole.CUMULATIVE_12
+                    clean.cumulative13Id -> PlaylistRole.CUMULATIVE_13
+                    else -> null
+                }
+                if (role != null) {
+                    container.mockDataProvider.getAuditPlaylist(role).tracks
+                } else {
+                    emptyList()
+                }
+            } else {
+                val cached = container.cacheStore.get(container.cacheStore.playlistKey(pid))?.tracks.orEmpty()
+                if (cached.isNotEmpty()) {
+                    cached
+                } else {
+                    container.snapshotCache.getLatestCached(pid)?.tracks.orEmpty()
+                }
+            }
+            if (tracks.isNotEmpty()) {
+                val idSet = HashSet<String>(tracks.size * 2)
+                for (t in tracks) {
+                    if (t.id.isNotBlank()) idSet.add(t.id)
+                    if (t.uri.isNotBlank()) idSet.add(t.uri)
+                }
+                result[pid] = idSet
+            }
+        }
+        return result
     }
 
     fun undoLastStagedEdit() {

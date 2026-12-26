@@ -129,6 +129,14 @@ class OfflineMockDataProvider {
         }
     }
 
+    suspend fun removeTrackFromLikedSongs(track: NormalizedTrack) = mutex.withLock {
+        likedSongs.removeAll { it.id == track.id || it.uri == track.uri }
+    }
+
+    suspend fun isTrackInLikedSongs(trackId: String): Boolean = mutex.withLock {
+        likedSongs.any { it.id == trackId }
+    }
+
     suspend fun removeTrackFromPlaylist(
         playlistId: String,
         track: NormalizedTrack,
