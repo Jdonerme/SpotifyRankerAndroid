@@ -27,11 +27,18 @@ data class StagedTrackOp(
 )
 
 @JsonClass(generateAdapter = true)
+data class TrackIdMigrationSpec(
+    val oldTrackId: String,
+    val newTrack: NormalizedTrack,
+)
+
+@JsonClass(generateAdapter = true)
 data class StagedAuditAction(
     val id: String,
     val summary: String,
     val createdAtMs: Long = System.currentTimeMillis(),
     val operations: List<StagedTrackOp>,
+    val trackMigrations: List<TrackIdMigrationSpec> = emptyList(),
 )
 
 @JsonClass(generateAdapter = true)

@@ -453,12 +453,13 @@ class FavoriteEntitySeedingEngine(
             }
             val albumAggByKey = albumBuckets.mapValues { (key, tracks) ->
                 val sorted = tracks.sortedByDescending { it.elo }
-                val cleanTitles = tracks.mapNotNull { it.albumName?.let(FavoriteEntityNormalizer::stripEditionSuffixes) }
-                    .filter { it.isNotBlank() }
+                val cleanTitles = tracks.mapNotNull {
+                    FavoriteEntityNormalizer.effectiveAlbumName(it)?.let(FavoriteEntityNormalizer::stripEditionSuffixes)
+                }.filter { it.isNotBlank() }
                 val displayTitle = cleanTitles.minByOrNull { it.length }
-                    ?: sorted.first().albumName?.trim().orEmpty()
+                    ?: FavoriteEntityNormalizer.effectiveAlbumName(sorted.first()).orEmpty()
                 val albumArtist = FavoriteEntityNormalizer.resolveAlbumArtist(sorted.first())
-                val art = sorted.firstNotNullOfOrNull { it.albumArtUrl?.takeIf { u -> u.isNotBlank() } }
+                val art = sorted.firstNotNullOfOrNull { FavoriteEntityNormalizer.effectiveAlbumArtUrl(it) }
                 val metrics = EntityScoreCalculator.computeAlbumMetrics(tracks = sorted)
                 AlbumAggregate(
                     key = key,
@@ -761,12 +762,13 @@ class FavoriteEntitySeedingEngine(
             }
             val albumAggByKey = albumBuckets.mapValues { (key, tracks) ->
                 val sorted = tracks.sortedByDescending { it.elo }
-                val cleanTitles = tracks.mapNotNull { it.albumName?.let(FavoriteEntityNormalizer::stripEditionSuffixes) }
-                    .filter { it.isNotBlank() }
+                val cleanTitles = tracks.mapNotNull {
+                    FavoriteEntityNormalizer.effectiveAlbumName(it)?.let(FavoriteEntityNormalizer::stripEditionSuffixes)
+                }.filter { it.isNotBlank() }
                 val displayTitle = cleanTitles.minByOrNull { it.length }
-                    ?: sorted.first().albumName?.trim().orEmpty()
+                    ?: FavoriteEntityNormalizer.effectiveAlbumName(sorted.first()).orEmpty()
                 val albumArtist = FavoriteEntityNormalizer.resolveAlbumArtist(sorted.first())
-                val art = sorted.firstNotNullOfOrNull { it.albumArtUrl?.takeIf { u -> u.isNotBlank() } }
+                val art = sorted.firstNotNullOfOrNull { FavoriteEntityNormalizer.effectiveAlbumArtUrl(it) }
                 val metrics = EntityScoreCalculator.computeAlbumMetrics(tracks = sorted)
                 AlbumAggregate(
                     key = key,

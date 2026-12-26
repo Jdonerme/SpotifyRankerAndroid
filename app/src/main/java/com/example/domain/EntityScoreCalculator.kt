@@ -173,12 +173,13 @@ object EntityScoreCalculator {
     ): Int? {
         val editions = buildList {
             for (t in tracks) {
-                val total = t.albumTotalTracks?.takeIf { it > 0 } ?: continue
+                val total = FavoriteEntityNormalizer.effectiveAlbumTotalTracks(t) ?: continue
+                val effName = FavoriteEntityNormalizer.effectiveAlbumName(t)
                 add(
                     AlbumEditionCandidate(
                         totalTracks = total,
-                        isExpanded = FavoriteEntityNormalizer.isExpandedEditionTitle(t.albumName),
-                        isSingleOrEp = FavoriteEntityNormalizer.isSingleOrEpTitle(t.albumName),
+                        isExpanded = FavoriteEntityNormalizer.isExpandedEditionTitle(effName),
+                        isSingleOrEp = FavoriteEntityNormalizer.isSingleOrEpTitle(effName),
                     ),
                 )
             }

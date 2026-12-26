@@ -298,10 +298,34 @@ object FavoriteEntityNormalizer {
     }
 
     /**
+     * Effective album helpers prefer non-destructive `resolvedAlbum*` parent LP metadata
+     * (populated when a saved single matches a full studio album) and fall back to Spotify's
+     * saved album metadata.
+     */
+    fun effectiveAlbumId(track: TrackEloEntity): String? =
+        track.resolvedAlbumId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: track.albumId?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun effectiveAlbumName(track: TrackEloEntity): String? =
+        track.resolvedAlbumName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: track.albumName?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun effectiveAlbumTotalTracks(track: TrackEloEntity): Int? =
+        track.resolvedAlbumTotalTracks?.takeIf { it > 0 }
+            ?: track.albumTotalTracks?.takeIf { it > 0 }
+
+    fun effectiveAlbumArtUrl(track: TrackEloEntity): String? =
+        track.resolvedAlbumArtUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: track.albumArtUrl?.trim()?.takeIf { it.isNotEmpty() }
+
+    /**
      * Resolves the album artist used for grouping tracks into merged albums:
-     * prefers explicit `albumArtist`, then falls back to the first credited track artist.
+     * prefers `resolvedAlbumArtist` (parent LP override), then explicit `albumArtist`, then falls
+     * back to the first credited track artist.
      */
     fun resolveAlbumArtist(track: TrackEloEntity): String {
+        val resolved = track.resolvedAlbumArtist?.trim()?.takeIf { it.isNotEmpty() }
+        if (resolved != null) return resolved
         val explicit = track.albumArtist?.trim()?.takeIf { it.isNotEmpty() }
         if (explicit != null) return explicit
         return extractCreditedArtists(track).firstOrNull() ?: track.artist.trim()
@@ -314,7 +338,7 @@ object FavoriteEntityNormalizer {
     }
 
     fun canonicalAlbumKeyForTrack(track: TrackEloEntity): String? {
-        val albumName = track.albumName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val albumName = effectiveAlbumName(track) ?: return null
         return canonicalAlbumKey(resolveAlbumArtist(track), albumName)
     }
 

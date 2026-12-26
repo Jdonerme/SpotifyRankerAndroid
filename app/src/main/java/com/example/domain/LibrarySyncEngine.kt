@@ -785,6 +785,13 @@ class LibrarySyncEngine(
                 }
                 val migratedFrom = if (effectiveTrackId != matchedExisting.trackId) matchedExisting.trackId else null
 
+                val isSwappedToNewAlbum = track.albumId != null &&
+                    matchedExisting.albumId != null &&
+                    track.albumId != matchedExisting.albumId &&
+                    track.albumType.equals("album", ignoreCase = true)
+                val nextIsrc = track.isrc?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: matchedExisting.isrc
+                val nextAlbumType = track.albumType.trim().takeIf { it.isNotEmpty() } ?: matchedExisting.albumType
+                val nextDurationMs = track.durationMs?.takeIf { it > 0L } ?: matchedExisting.durationMs
                 val tierChanged = matchedExisting.currentTier != desired.tierNumber
                 val updated = matchedExisting.copy(
                     trackId = effectiveTrackId,
@@ -796,6 +803,14 @@ class LibrarySyncEngine(
                     albumArtist = resolvedAlbumArtist ?: matchedExisting.albumArtist,
                     albumId = track.albumId ?: matchedExisting.albumId,
                     albumTotalTracks = track.albumTotalTracks ?: matchedExisting.albumTotalTracks,
+                    isrc = nextIsrc,
+                    albumType = nextAlbumType,
+                    durationMs = nextDurationMs,
+                    resolvedAlbumId = if (isSwappedToNewAlbum) null else matchedExisting.resolvedAlbumId,
+                    resolvedAlbumName = if (isSwappedToNewAlbum) null else matchedExisting.resolvedAlbumName,
+                    resolvedAlbumArtist = if (isSwappedToNewAlbum) null else matchedExisting.resolvedAlbumArtist,
+                    resolvedAlbumTotalTracks = if (isSwappedToNewAlbum) null else matchedExisting.resolvedAlbumTotalTracks,
+                    resolvedAlbumArtUrl = if (isSwappedToNewAlbum) null else matchedExisting.resolvedAlbumArtUrl,
                     artistNamesSerialized = resolvedArtistsSerialized ?: matchedExisting.artistNamesSerialized,
                     currentTier = desired.tierNumber,
                     tier1Position = desired.tier1Position,
@@ -823,6 +838,10 @@ class LibrarySyncEngine(
                             matchedExisting.albumArtist != updated.albumArtist ||
                             matchedExisting.albumId != updated.albumId ||
                             matchedExisting.albumTotalTracks != updated.albumTotalTracks ||
+                            matchedExisting.isrc != updated.isrc ||
+                            matchedExisting.albumType != updated.albumType ||
+                            matchedExisting.durationMs != updated.durationMs ||
+                            matchedExisting.resolvedAlbumId != updated.resolvedAlbumId ||
                             matchedExisting.artistNamesSerialized != updated.artistNamesSerialized ||
                             matchedExisting.uri != updated.uri
                     if (metadataOrPosChanged) {
@@ -867,6 +886,9 @@ class LibrarySyncEngine(
                     albumArtist = resolvedAlbumArtist,
                     albumId = track.albumId,
                     albumTotalTracks = track.albumTotalTracks,
+                    isrc = track.isrc?.trim()?.uppercase()?.takeIf { it.isNotEmpty() },
+                    albumType = track.albumType.trim().takeIf { it.isNotEmpty() },
+                    durationMs = track.durationMs?.takeIf { it > 0L },
                     artistNamesSerialized = resolvedArtistsSerialized,
                     currentTier = desired.tierNumber,
                     tier1Position = desired.tier1Position,

@@ -7,6 +7,7 @@ import com.example.data.db.SpotifyRankerDatabase
 import com.example.data.drive.GoogleDriveApiClient
 import com.example.data.drive.GoogleDriveAuthManager
 import com.example.data.mock.OfflineMockDataProvider
+import com.example.data.store.AlbumUpgradeStore
 import com.example.data.store.AppSettingsStore
 import com.example.data.store.AuditResultStore
 import com.example.data.store.PlaylistCacheStore
@@ -23,6 +24,7 @@ import com.example.domain.ListeningHistorySyncer
 import com.example.domain.ModifierRuleEventHolder
 import com.example.domain.PlaylistAuditor
 import com.example.domain.RankerBackupManager
+import com.example.domain.SingleToAlbumUpgradeEngine
 import com.example.domain.StagedAuditCommitEngine
 import com.example.domain.SyncForegroundHelper
 import com.example.domain.Tier1ReorderEngine
@@ -82,6 +84,11 @@ class AppContainer(context: Context) {
         moshi = moshi,
     )
 
+    val albumUpgradeStore: AlbumUpgradeStore = AlbumUpgradeStore(
+        cacheFile = File(appContext.filesDir, "album_upgrade_cache.json"),
+        moshi = moshi,
+    )
+
     val apiClient: SpotifyApiClient = SpotifyApiClient(
         okHttpClient = okHttpClient,
         moshi = moshi,
@@ -100,6 +107,16 @@ class AppContainer(context: Context) {
         cacheStore = cacheStore,
         snapshotCache = snapshotCache,
         stagedStore = stagedAuditCommitStore,
+        rankerDao = rankerDao,
+        albumUpgradeStore = albumUpgradeStore,
+    )
+
+    val singleToAlbumUpgradeEngine: SingleToAlbumUpgradeEngine = SingleToAlbumUpgradeEngine(
+        apiClient = apiClient,
+        cacheStore = cacheStore,
+        snapshotCache = snapshotCache,
+        rankerDao = rankerDao,
+        albumUpgradeStore = albumUpgradeStore,
     )
 
     val playlistAuditor: PlaylistAuditor = PlaylistAuditor(

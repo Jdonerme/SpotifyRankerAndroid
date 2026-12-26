@@ -2,12 +2,16 @@ package com.example.domain
 
 import com.example.data.api.NormalizedTrack
 import com.example.data.api.SpotifyApiClient
+import com.example.data.db.RankerDao
+import com.example.data.store.AlbumUpgradeStore
 import com.example.data.store.PlaylistCacheStore
 import com.example.data.store.PlaylistSnapshotCache
 import com.example.data.store.StagedAuditAction
 import com.example.data.store.StagedAuditCommitStore
 import com.example.data.store.StagedEditOp
 import com.example.data.store.StagedTrackOp
+import com.example.data.store.TrackIdMigrationSpec
+import java.util.Locale
 import kotlin.math.ceil
 import kotlinx.coroutines.delay
 
@@ -47,6 +51,7 @@ data class StagedCommitOutcome(
     val committedTrackOps: Int,
     val apiCallsMade: Int,
     val remainingActionsCount: Int,
+    val migratedTrackCount: Int = 0,
     val errorMessage: String? = null,
     val errorStatus: Int? = null,
 ) {
@@ -67,6 +72,8 @@ class StagedAuditCommitEngine(
     private val cacheStore: PlaylistCacheStore,
     private val snapshotCache: PlaylistSnapshotCache,
     private val stagedStore: StagedAuditCommitStore,
+    private val rankerDao: RankerDao? = null,
+    private val albumUpgradeStore: AlbumUpgradeStore? = null,
 ) {
     suspend fun reverseActionInCache(action: StagedAuditAction) {
         // Reverse operations in reverse chronological order to restore local cache state
@@ -246,13 +253,24 @@ class StagedAuditCommitEngine(
                 snapshotCache.invalidate(batch.playlistId)
             }
 
+            val allMigrations = actions.flatMap { it.trackMigrations }
+                .distinctBy { it.oldTrackId }
+            val migratedCount = applyTrackMigrations(allMigrations)
+
             stagedStore.clear()
             return StagedCommitOutcome(
                 committedTrackOps = committedTrackOps,
                 apiCallsMade = callsMade,
                 remainingActionsCount = 0,
+                migratedTrackCount = migratedCount,
             )
         } catch (err: Exception) {
+            val completedActionMigrations = collectFullyCompletedMigrations(actions, completedKeys)
+            val migratedCount = if (completedActionMigrations.isNotEmpty()) {
+                runCatching { applyTrackMigrations(completedActionMigrations) }.getOrDefault(0)
+            } else {
+                0
+            }
             val remaining = pruneCompletedFromActions(actions, completedKeys)
             stagedStore.replaceAll(remaining)
             val status = (err as? com.example.data.api.SpotifyApiException)?.status
@@ -260,10 +278,133 @@ class StagedAuditCommitEngine(
                 committedTrackOps = committedTrackOps,
                 apiCallsMade = callsMade,
                 remainingActionsCount = remaining.size,
+                migratedTrackCount = migratedCount,
                 errorMessage = err.message ?: "Bulk commit failed.",
                 errorStatus = status,
             )
         }
+    }
+
+    /**
+     * Atomically migrates Elo, RD, play history, comparison logs, and tier metadata from
+     * single track IDs to their studio album replacements, clearing temporary `resolvedAlbum*`
+     * overrides and removing upgraded singles from [AlbumUpgradeStore].
+     */
+    suspend fun applyTrackMigrations(
+        migrations: List<TrackIdMigrationSpec>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Int {
+        val dao = rankerDao ?: return 0
+        if (migrations.isEmpty()) return 0
+
+        val uniqueMigrations = migrations
+            .filter { it.oldTrackId.isNotBlank() && it.newTrack.id.isNotBlank() && it.oldTrackId != it.newTrack.id }
+            .distinctBy { it.oldTrackId }
+        if (uniqueMigrations.isEmpty()) return 0
+
+        val migratedIds = mutableSetOf<String>()
+        for (spec in uniqueMigrations) {
+            val oldEntity = dao.getTrackById(spec.oldTrackId)
+            val targetExisting = dao.getTrackById(spec.newTrack.id)
+            val track = spec.newTrack
+            val resolvedAlbumArtist = FavoriteEntityNormalizer.resolveAlbumArtist(track).takeIf { it.isNotBlank() }
+            val resolvedArtistsSerialized = FavoriteEntityNormalizer.serializeArtistNames(
+                FavoriteEntityNormalizer.extractCreditedArtists(track),
+            )
+            val cleanIsrc = track.isrc?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
+            val cleanAlbumType = track.albumType.trim().takeIf { it.isNotEmpty() }
+            val cleanDurationMs = track.durationMs?.takeIf { it > 0L }
+
+            val mergedEntity = when {
+                oldEntity != null && targetExisting == null -> oldEntity.copy(
+                    trackId = track.id,
+                    uri = track.uri.ifBlank { oldEntity.uri },
+                    title = track.name.ifBlank { oldEntity.title },
+                    artist = track.artists.ifBlank { oldEntity.artist },
+                    albumArtUrl = track.albumImageUrl ?: oldEntity.albumArtUrl,
+                    albumName = track.albumName.takeIf { it.isNotBlank() } ?: oldEntity.albumName,
+                    albumArtist = resolvedAlbumArtist ?: oldEntity.albumArtist,
+                    albumId = track.albumId ?: oldEntity.albumId,
+                    albumTotalTracks = track.albumTotalTracks ?: oldEntity.albumTotalTracks,
+                    isrc = cleanIsrc ?: oldEntity.isrc,
+                    albumType = cleanAlbumType ?: oldEntity.albumType,
+                    durationMs = cleanDurationMs ?: oldEntity.durationMs,
+                    resolvedAlbumId = null,
+                    resolvedAlbumName = null,
+                    resolvedAlbumArtist = null,
+                    resolvedAlbumTotalTracks = null,
+                    resolvedAlbumArtUrl = null,
+                    artistNamesSerialized = resolvedArtistsSerialized ?: oldEntity.artistNamesSerialized,
+                    updatedAt = nowMs,
+                )
+                oldEntity != null && targetExisting != null -> {
+                    val primary = if (targetExisting.matchCount > oldEntity.matchCount) targetExisting else oldEntity
+                    val latestPlayedAt = listOfNotNull(oldEntity.lastPlayedAt, targetExisting.lastPlayedAt).maxOrNull()
+                    primary.copy(
+                        trackId = track.id,
+                        uri = track.uri.ifBlank { targetExisting.uri },
+                        title = track.name.ifBlank { targetExisting.title },
+                        artist = track.artists.ifBlank { targetExisting.artist },
+                        albumArtUrl = track.albumImageUrl ?: targetExisting.albumArtUrl ?: oldEntity.albumArtUrl,
+                        albumName = track.albumName.takeIf { it.isNotBlank() } ?: targetExisting.albumName,
+                        albumArtist = resolvedAlbumArtist ?: targetExisting.albumArtist,
+                        albumId = track.albumId ?: targetExisting.albumId,
+                        albumTotalTracks = track.albumTotalTracks ?: targetExisting.albumTotalTracks,
+                        isrc = cleanIsrc ?: targetExisting.isrc ?: oldEntity.isrc,
+                        albumType = cleanAlbumType ?: targetExisting.albumType,
+                        durationMs = cleanDurationMs ?: targetExisting.durationMs ?: oldEntity.durationMs,
+                        resolvedAlbumId = null,
+                        resolvedAlbumName = null,
+                        resolvedAlbumArtist = null,
+                        resolvedAlbumTotalTracks = null,
+                        resolvedAlbumArtUrl = null,
+                        artistNamesSerialized = resolvedArtistsSerialized ?: targetExisting.artistNamesSerialized,
+                        matchCount = oldEntity.matchCount + targetExisting.matchCount,
+                        playCount = oldEntity.playCount + targetExisting.playCount,
+                        lastPlayedAt = latestPlayedAt,
+                        ratingDeviation = minOf(oldEntity.ratingDeviation, targetExisting.ratingDeviation),
+                        updatedAt = nowMs,
+                    )
+                }
+                else -> null
+            }
+
+            if (mergedEntity != null) {
+                dao.applyLibrarySync(
+                    tracksToUpsert = listOf(mergedEntity),
+                    trackIdsToDelete = emptyList(),
+                    trackIdMigrations = mapOf(spec.oldTrackId to track.id),
+                )
+            }
+            migratedIds.add(spec.oldTrackId)
+        }
+
+        if (migratedIds.isNotEmpty()) {
+            albumUpgradeStore?.removeForTrackIds(migratedIds)
+        }
+        return migratedIds.size
+    }
+
+    private fun collectFullyCompletedMigrations(
+        actions: List<StagedAuditAction>,
+        completedKeys: Set<CompletedOpKey>,
+    ): List<TrackIdMigrationSpec> {
+        if (completedKeys.isEmpty()) return emptyList()
+        return actions.flatMap { action ->
+            if (action.trackMigrations.isEmpty()) return@flatMap emptyList()
+            val allOpsCompleted = action.operations.all { op ->
+                val targetKey = when (op.op) {
+                    StagedEditOp.ADD_TO_LIKED_SONGS -> LIKED_TARGET_KEY
+                    else -> op.targetPlaylistId.orEmpty()
+                }
+                CompletedOpKey(
+                    op = op.op,
+                    targetKey = targetKey,
+                    trackKey = trackIdentityKey(op.track),
+                ) in completedKeys
+            }
+            if (allOpsCompleted) action.trackMigrations else emptyList()
+        }.distinctBy { it.oldTrackId }
     }
 
     private data class CompletedOpKey(

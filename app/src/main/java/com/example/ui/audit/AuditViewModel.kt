@@ -11,9 +11,14 @@ import com.example.data.api.SpotifyApiException
 import com.example.data.auth.SpotifyAuthState
 import com.example.data.store.AppSettings
 import com.example.data.store.CacheSummary
+import com.example.data.store.SingleToAlbumCandidate
 import com.example.data.store.StagedAuditAction
 import com.example.data.store.StagedEditOp
 import com.example.data.store.StagedTrackOp
+import com.example.data.store.TrackIdMigrationSpec
+import com.example.domain.AlbumUpgradeGroup
+import com.example.domain.AlbumUpgradeScanProgress
+import com.example.domain.AlbumUpgradeScanSummary
 import com.example.domain.AuditProgress
 import com.example.domain.AuditResult
 import com.example.domain.AuditWorker
@@ -22,6 +27,7 @@ import com.example.domain.ExtraTrackDiscrepancy
 import com.example.domain.LibrarySyncDiff
 import com.example.domain.MissingTrackDiscrepancy
 import com.example.domain.PlaylistAuditor
+import com.example.domain.SingleToAlbumUpgradeEngine
 import com.example.domain.StagedAuditCommitEngine
 import com.example.domain.StagedCommitPlan
 import com.example.domain.StagedCommitProgress
@@ -30,8 +36,10 @@ import com.example.domain.VersionDuplicateGroup
 import com.example.domain.VersionDuplicateOccurrence
 import com.example.ui.components.LibrarySyncUiState
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -48,6 +56,40 @@ enum class AuditFilterTab(val label: String) {
     EXTRA("Extra"),
     DUPLICATES("Duplicates"),
     VERSION_DUPLICATES("Version Matches"),
+    ALBUM_UPGRADES("Album Upgrades"),
+}
+
+data class AlbumUpgradeUiState(
+    val isScanning: Boolean = false,
+    val progress: AlbumUpgradeScanProgress = AlbumUpgradeScanProgress(),
+    val candidates: List<SingleToAlbumCandidate> = emptyList(),
+    val checkedCount: Int = 0,
+    val dismissedCount: Int = 0,
+    val lastScanAtMs: Long? = null,
+    val showDismissed: Boolean = false,
+    val lastSummary: AlbumUpgradeScanSummary? = null,
+    val errorMessage: String? = null,
+) {
+    val activeCandidateCount: Int
+        get() = candidates.count { !it.isDismissed }
+
+    val uniqueActiveSingleCount: Int
+        get() = candidates.asSequence().filterNot { it.isDismissed }.map { it.singleTrack.id }.distinct().count()
+
+    fun visibleGroups(query: String, stagedSingleIds: Set<String>): List<AlbumUpgradeGroup> {
+        val q = query.trim().lowercase(java.util.Locale.US)
+        val filtered = candidates.filter { c ->
+            (showDismissed || !c.isDismissed) && (
+                q.isEmpty() ||
+                    c.singleTrack.name.lowercase(java.util.Locale.US).contains(q) ||
+                    c.singleTrack.artists.lowercase(java.util.Locale.US).contains(q) ||
+                    c.singleTrack.albumName.lowercase(java.util.Locale.US).contains(q) ||
+                    c.albumTrack.albumName.lowercase(java.util.Locale.US).contains(q) ||
+                    c.tierLabel.lowercase(java.util.Locale.US).contains(q)
+                )
+        }
+        return SingleToAlbumUpgradeEngine.groupCandidatesByAlbum(filtered)
+    }
 }
 
 data class AuditUiState(
@@ -85,6 +127,37 @@ class AuditViewModel(
     private val librarySyncRefreshTrigger = MutableStateFlow(0L)
     private val _librarySyncState = MutableStateFlow(LibrarySyncUiState())
     val librarySyncState: StateFlow<LibrarySyncUiState> = _librarySyncState.asStateFlow()
+
+    private val isScanningUpgrades = MutableStateFlow(false)
+    private val upgradeProgress = MutableStateFlow(AlbumUpgradeScanProgress())
+    private val showDismissedUpgrades = MutableStateFlow(false)
+    private val lastUpgradeSummary = MutableStateFlow<AlbumUpgradeScanSummary?>(null)
+    private val upgradeError = MutableStateFlow<String?>(null)
+    private var albumUpgradeScanJob: Job? = null
+
+    val albumUpgradeState: StateFlow<AlbumUpgradeUiState> = combine(
+        container.albumUpgradeStore.state,
+        isScanningUpgrades,
+        upgradeProgress,
+        showDismissedUpgrades,
+        combine(lastUpgradeSummary, upgradeError) { s, e -> s to e },
+    ) { cachePayload, scanning, prog, showDismissed, (summary, err) ->
+        AlbumUpgradeUiState(
+            isScanning = scanning,
+            progress = prog,
+            candidates = cachePayload.candidates,
+            checkedCount = cachePayload.checkedSingleIds.size,
+            dismissedCount = cachePayload.dismissedSingleIds.size,
+            lastScanAtMs = cachePayload.lastScanAtMs,
+            showDismissed = showDismissed,
+            lastSummary = summary,
+            errorMessage = err,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = AlbumUpgradeUiState(),
+    )
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val postAuditDriftDiff: StateFlow<LibrarySyncDiff?> = combine(
@@ -886,6 +959,37 @@ class AuditViewModel(
                     return@launch
                 }
 
+                if (settings.mockDevModeEnabled) {
+                    val actions = container.stagedAuditCommitStore.actions.value
+                    for (action in actions) {
+                        for (op in action.operations) {
+                            when (op.op) {
+                                StagedEditOp.ADD_TO_PLAYLIST -> {
+                                    val pid = op.targetPlaylistId ?: continue
+                                    container.mockDataProvider.addTrackToPlaylist(pid, op.track, settings.playlistConfig)
+                                }
+                                StagedEditOp.REMOVE_FROM_PLAYLIST -> {
+                                    val pid = op.targetPlaylistId ?: continue
+                                    container.mockDataProvider.removeTrackFromPlaylist(pid, op.track, settings.playlistConfig)
+                                }
+                                StagedEditOp.ADD_TO_LIKED_SONGS -> {
+                                    container.mockDataProvider.addTrackToLikedSongs(op.track)
+                                }
+                            }
+                        }
+                    }
+                    val allMigrations = actions.flatMap { it.trackMigrations }.distinctBy { it.oldTrackId }
+                    val migratedCount = container.stagedAuditCommitEngine.applyTrackMigrations(allMigrations)
+                    container.stagedAuditCommitStore.clear()
+                    val migrateNote = if (migratedCount > 0) {
+                        " ($migratedCount track(s) migrated with Elo & history preserved)"
+                    } else {
+                        ""
+                    }
+                    feedbackState.value = "Committed ${plan.totalNetOps} staged edit(s) in Mock Mode$migrateNote." to false
+                    return@launch
+                }
+
                 val token = container.authManager.getValidAccessToken(settings.clientId)
                 val outcome = container.stagedAuditCommitEngine.commitAllStaged(
                     accessToken = token,
@@ -893,8 +997,13 @@ class AuditViewModel(
                 )
                 if (outcome.isFullSuccess) {
                     writeForbiddenFlag.value = false
+                    val migrateNote = if (outcome.migratedTrackCount > 0) {
+                        " (${outcome.migratedTrackCount} track(s) migrated with Elo & history preserved.)"
+                    } else {
+                        ""
+                    }
                     feedbackState.value =
-                        "Committed ${outcome.committedTrackOps} track update(s) to Spotify in ${outcome.apiCallsMade} batched API call(s)." to false
+                        "Committed ${outcome.committedTrackOps} track update(s) to Spotify in ${outcome.apiCallsMade} batched API call(s).$migrateNote" to false
                 } else {
                     if (outcome.errorStatus == 403) {
                         writeForbiddenFlag.value = true
@@ -917,6 +1026,165 @@ class AuditViewModel(
                 isCommittingStaged.value = false
                 commitProgressState.value = StagedCommitProgress()
             }
+        }
+    }
+
+    // ---- Single-to-Album Upgrades ----
+
+    fun scanForAlbumUpgrades(forceRescan: Boolean) {
+        if (isScanningUpgrades.value) return
+        albumUpgradeScanJob = viewModelScope.launch {
+            isScanningUpgrades.value = true
+            upgradeError.value = null
+            upgradeProgress.value = AlbumUpgradeScanProgress(phaseLabel = "Starting album scan…")
+            try {
+                val settings = container.settingsStore.current()
+                val token = if (settings.mockDevModeEnabled) {
+                    null
+                } else {
+                    runCatching { container.authManager.getValidAccessToken(settings.clientId) }.getOrNull()
+                }
+                val summary = container.singleToAlbumUpgradeEngine.runScan(
+                    accessToken = token,
+                    settings = settings,
+                    forceRescan = forceRescan,
+                    onProgress = { prog -> upgradeProgress.value = prog },
+                )
+                lastUpgradeSummary.value = summary
+                val msg = buildString {
+                    append("Found ${summary.totalCandidates} single(s) with album versions")
+                    if (summary.apiCallsMade > 0) {
+                        append(" (${summary.apiCallsMade} Spotify search calls)")
+                    } else {
+                        append(" (0 API calls)")
+                    }
+                    if (summary.resolvedAlbumsUpdatedInDb > 0) {
+                        append(". Grouped ${summary.resolvedAlbumsUpdatedInDb} track(s) into their parent albums.")
+                    } else {
+                        append(".")
+                    }
+                }
+                feedbackState.value = msg to false
+            } catch (_: CancellationException) {
+                feedbackState.value = "Album scan paused — progress saved so you can resume anytime." to false
+            } catch (err: SpotifyApiException) {
+                if (err.status == 403) writeForbiddenFlag.value = true
+                upgradeError.value = err.message ?: "Spotify search failed during album scan."
+                feedbackState.value = upgradeError.value to true
+            } catch (err: Exception) {
+                upgradeError.value = err.message ?: "Album upgrade scan failed."
+                feedbackState.value = upgradeError.value to true
+            } finally {
+                isScanningUpgrades.value = false
+                upgradeProgress.value = AlbumUpgradeScanProgress()
+                albumUpgradeScanJob = null
+            }
+        }
+    }
+
+    fun cancelAlbumUpgradeScan() {
+        albumUpgradeScanJob?.cancel()
+    }
+
+    fun toggleShowDismissedAlbumUpgrades() {
+        showDismissedUpgrades.value = !showDismissedUpgrades.value
+    }
+
+    fun setAlbumUpgradeDismissed(singleTrackId: String, dismissed: Boolean) {
+        viewModelScope.launch {
+            container.albumUpgradeStore.setDismissed(singleTrackId, dismissed)
+        }
+    }
+
+    fun stageSingleToAlbumSwap(candidate: SingleToAlbumCandidate) {
+        stageAlbumUpgradeCandidates(
+            candidates = listOf(candidate),
+            label = "Swap \"${candidate.singleTrack.name}\" to ${candidate.albumTrack.albumName}",
+        )
+    }
+
+    fun stageAlbumGroupSwaps(group: AlbumUpgradeGroup) {
+        val stagedIds = currentStagedSingleIds()
+        val eligible = group.activeCandidates.filterNot { it.singleTrack.id in stagedIds }
+        if (eligible.isEmpty()) return
+        stageAlbumUpgradeCandidates(
+            candidates = eligible,
+            label = "Upgrade ${eligible.map { it.singleTrack.id }.distinct().size} single(s) to ${group.albumName}",
+        )
+    }
+
+    fun stageAllAlbumUpgrades() {
+        val stagedIds = currentStagedSingleIds()
+        val eligible = container.albumUpgradeStore.state.value.candidates
+            .filterNot { it.isDismissed || it.singleTrack.id in stagedIds }
+        if (eligible.isEmpty()) return
+        stageAlbumUpgradeCandidates(
+            candidates = eligible,
+            label = "Upgrade ${eligible.map { it.singleTrack.id }.distinct().size} single(s) to studio albums",
+        )
+    }
+
+    private fun currentStagedSingleIds(): Set<String> =
+        container.stagedAuditCommitStore.actions.value
+            .flatMap { it.trackMigrations }
+            .map { it.oldTrackId }
+            .toSet()
+
+    private fun stageAlbumUpgradeCandidates(
+        candidates: List<SingleToAlbumCandidate>,
+        label: String,
+    ) {
+        if (isCommittingStaged.value || busyActionKey.value != null) return
+        viewModelScope.launch {
+            val ops = mutableListOf<StagedTrackOp>()
+            val migrations = mutableListOf<TrackIdMigrationSpec>()
+            val addedAlbumKeys = mutableSetOf<Pair<String, String>>()
+
+            for (candidate in candidates) {
+                val pid = candidate.tierPlaylistId?.takeIf { it.isNotBlank() }
+                if (pid != null) {
+                    val addKey = pid to candidate.albumTrack.id
+                    if (!candidate.isAlbumTrackAlreadyInPlaylist && addedAlbumKeys.add(addKey)) {
+                        container.cacheStore.appendTrack(container.cacheStore.playlistKey(pid), candidate.albumTrack)
+                        ops.add(
+                            StagedTrackOp(
+                                op = StagedEditOp.ADD_TO_PLAYLIST,
+                                targetPlaylistId = pid,
+                                targetLabel = candidate.tierLabel,
+                                track = candidate.albumTrack,
+                            ),
+                        )
+                    }
+                    container.cacheStore.removeTrack(container.cacheStore.playlistKey(pid), candidate.singleTrack)
+                    ops.add(
+                        StagedTrackOp(
+                            op = StagedEditOp.REMOVE_FROM_PLAYLIST,
+                            targetPlaylistId = pid,
+                            targetLabel = candidate.tierLabel,
+                            track = candidate.singleTrack,
+                        ),
+                    )
+                }
+                migrations.add(
+                    TrackIdMigrationSpec(
+                        oldTrackId = candidate.singleTrack.id,
+                        newTrack = candidate.albumTrack,
+                    ),
+                )
+            }
+
+            if (ops.isEmpty() && migrations.isEmpty()) return@launch
+
+            container.stagedAuditCommitStore.enqueue(
+                StagedAuditAction(
+                    id = UUID.randomUUID().toString(),
+                    summary = label,
+                    operations = ops,
+                    trackMigrations = migrations.distinctBy { it.oldTrackId },
+                ),
+            )
+            val pendingCount = container.stagedAuditCommitStore.actions.value.size
+            feedbackState.value = "Staged: $label ($pendingCount pending) — Elo & history kept on commit." to false
         }
     }
 

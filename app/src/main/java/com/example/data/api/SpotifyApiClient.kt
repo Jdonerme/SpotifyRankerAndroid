@@ -89,6 +89,7 @@ class SpotifyApiClient(
     private val reorderItemsAdapter = moshi.adapter(SpotifyReorderItemsBodyDto::class.java)
     private val snapshotResponseAdapter = moshi.adapter(SpotifySnapshotResponseDto::class.java)
     private val tracksBatchAdapter = moshi.adapter(SpotifyTracksBatchResponseDto::class.java)
+    private val searchTracksAdapter = moshi.adapter(SpotifySearchTracksResponseDto::class.java)
 
     internal fun buildDeletePlaylistItemsUrl(playlistId: String): String =
         "$SPOTIFY_API_BASE/playlists/${encodePathSegment(playlistId)}/items"
@@ -206,6 +207,30 @@ class SpotifyApiClient(
             onBatchProgress?.invoke(idx + 1, batches.size, result.size)
         }
         return result
+    }
+
+    /**
+     * Searches Spotify tracks using `GET /v1/search?q=...&type=track&limit=10` (compatible with
+     * 2026 Development Mode's 10-result cap). Used by Single-to-Album Upgrade scanning for both
+     * `isrc:<CODE>` queries and normalized `track:"..." artist:"..."` fallback queries.
+     */
+    suspend fun searchTracks(
+        accessToken: String,
+        query: String,
+        limit: Int = MAX_SEARCH_LIMIT,
+        onRateLimitWait: RateLimitWaitListener? = null,
+    ): List<NormalizedTrack> {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) return emptyList()
+        val safeLimit = limit.coerceIn(1, MAX_SEARCH_LIMIT)
+        val encodedQuery = URLEncoder.encode(cleanQuery, Charsets.UTF_8.name())
+        val dto = fetchJson(
+            url = "$SPOTIFY_API_BASE/search?q=$encodedQuery&type=track&limit=$safeLimit",
+            accessToken = accessToken,
+            onRateLimitWait = onRateLimitWait,
+            parse = { searchTracksAdapter.fromJson(it) },
+        )
+        return dto.tracks?.items.orEmpty().mapNotNull { normalizeTrackDto(it) }
     }
 
     /**
@@ -1113,5 +1138,6 @@ class SpotifyApiClient(
         const val MAX_BATCH_TRACK_URIS = 100
         const val MAX_BATCH_LIKED_URIS = 40
         const val MAX_BATCH_TRACK_LOOKUP = 50
+        const val MAX_SEARCH_LIMIT = 10
     }
 }

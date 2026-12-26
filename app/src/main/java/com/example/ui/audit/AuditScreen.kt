@@ -90,6 +90,7 @@ fun AuditScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val albumUpgradeState by viewModel.albumUpgradeState.collectAsStateWithLifecycle()
     val postAuditDriftDiff by viewModel.postAuditDriftDiff.collectAsStateWithLifecycle()
     val librarySyncState by viewModel.librarySyncState.collectAsStateWithLifecycle()
     val studio = LocalStudioColors.current
@@ -187,6 +188,15 @@ fun AuditScreen(
                         it.track.albumName.lowercase(Locale.US).contains(query)
                 }
         }
+    }
+    val stagedSingleTrackIds = remember(state.stagedActions) {
+        state.stagedActions
+            .flatMap { it.trackMigrations }
+            .map { it.oldTrackId }
+            .toSet()
+    }
+    val albumUpgradeGroups = remember(albumUpgradeState, query, stagedSingleTrackIds) {
+        albumUpgradeState.visibleGroups(query, stagedSingleTrackIds)
     }
 
     Box(
@@ -430,6 +440,7 @@ fun AuditScreen(
                                 AuditFilterTab.EXTRA to result.extraInCumulative.size,
                                 AuditFilterTab.DUPLICATES to result.duplicateAcrossTiers.size,
                                 AuditFilterTab.VERSION_DUPLICATES to result.versionDuplicates.size,
+                                AuditFilterTab.ALBUM_UPGRADES to albumUpgradeState.uniqueActiveSingleCount,
                             )
                             for (tab in AuditFilterTab.entries) {
                                 val selected = state.selectedTab == tab
@@ -492,12 +503,30 @@ fun AuditScreen(
                     }
                 }
 
-                // Clean Empty States when exact count is 0 (and not viewing Version Matches with data)
+                // Clean Empty States when exact count is 0 (and not viewing Version Matches or Album Upgrades)
                 val showExactEmpty = state.selectedTab != AuditFilterTab.VERSION_DUPLICATES &&
+                    state.selectedTab != AuditFilterTab.ALBUM_UPGRADES &&
                     result.exactDiscrepancyCount == 0 &&
                     query.isEmpty()
 
-                if (showExactEmpty) {
+                if (state.selectedTab == AuditFilterTab.ALBUM_UPGRADES) {
+                    albumUpgradesSection(
+                        upgradeState = albumUpgradeState,
+                        groups = albumUpgradeGroups,
+                        stagedSingleTrackIds = stagedSingleTrackIds,
+                        isBusy = effectiveBusyActionKey != null,
+                        isMockMode = state.settings.mockDevModeEnabled,
+                        searchQuery = state.searchQuery,
+                        onScanIncremental = { viewModel.scanForAlbumUpgrades(forceRescan = false) },
+                        onForceRescanAll = { viewModel.scanForAlbumUpgrades(forceRescan = true) },
+                        onCancelScan = { viewModel.cancelAlbumUpgradeScan() },
+                        onToggleShowDismissed = { viewModel.toggleShowDismissedAlbumUpgrades() },
+                        onStageSwap = { viewModel.stageSingleToAlbumSwap(it) },
+                        onStageAlbum = { viewModel.stageAlbumGroupSwaps(it) },
+                        onStageAll = { viewModel.stageAllAlbumUpgrades() },
+                        onSetDismissed = { id, dismissed -> viewModel.setAlbumUpgradeDismissed(id, dismissed) },
+                    )
+                } else if (showExactEmpty) {
                     item(key = "clean_state") {
                         StudioCard(contentPadding = 20.dp) {
                             Column(
@@ -680,6 +709,22 @@ fun AuditScreen(
                         }
                     }
                 }
+                albumUpgradesSection(
+                    upgradeState = albumUpgradeState,
+                    groups = albumUpgradeGroups,
+                    stagedSingleTrackIds = stagedSingleTrackIds,
+                    isBusy = effectiveBusyActionKey != null,
+                    isMockMode = state.settings.mockDevModeEnabled,
+                    searchQuery = state.searchQuery,
+                    onScanIncremental = { viewModel.scanForAlbumUpgrades(forceRescan = false) },
+                    onForceRescanAll = { viewModel.scanForAlbumUpgrades(forceRescan = true) },
+                    onCancelScan = { viewModel.cancelAlbumUpgradeScan() },
+                    onToggleShowDismissed = { viewModel.toggleShowDismissedAlbumUpgrades() },
+                    onStageSwap = { viewModel.stageSingleToAlbumSwap(it) },
+                    onStageAlbum = { viewModel.stageAlbumGroupSwaps(it) },
+                    onStageAll = { viewModel.stageAllAlbumUpgrades() },
+                    onSetDismissed = { id, dismissed -> viewModel.setAlbumUpgradeDismissed(id, dismissed) },
+                )
             }
 
             item(key = "bottom_spacer") {

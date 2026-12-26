@@ -201,4 +201,12 @@ data class SpotifySnapshotResponseDto(
     @Json(name = "snapshot_id") val snapshotId: String? = null,
 )
 
+@JsonClass(generateAdapter = true)
+data class SpotifySearchTracksPageDto(
+    val items: List<SpotifyTrackDto>? = null,
+)
 
+@JsonClass(generateAdapter = true)
+data class SpotifySearchTracksResponseDto(
+    val tracks: SpotifySearchTracksPageDto? = null,
+)
