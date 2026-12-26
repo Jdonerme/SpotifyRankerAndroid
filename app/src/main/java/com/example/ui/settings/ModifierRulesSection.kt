@@ -78,6 +78,8 @@ fun ModifierRulesCard(
     hasSeededTracks: Boolean = true,
     isDbFrozen: Boolean = false,
     onTriggerRule: (EloModifierRule) -> Unit = {},
+    expanded: Boolean = false,
+    onToggleExpanded: () -> Unit = {},
 ) {
     val studio = LocalStudioColors.current
     val sortedRules = remember(rules) { EloModifierRule.sortByEloDelta(rules) }
@@ -157,13 +159,17 @@ fun ModifierRulesCard(
         )
     }
 
-    StudioCard {
-        Text(
-            text = "Elo Seeding Modifier Rules",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        Spacer(modifier = Modifier.height(2.dp))
+    CollapsibleSettingsCard(
+        title = "Elo Seeding Modifier Rules",
+        summary = when {
+            sortedRules.isEmpty() -> "No rules configured"
+            sortedRules.size == 1 -> "1 rule configured"
+            else -> "${sortedRules.size} rules configured"
+        },
+        expanded = expanded,
+        onToggleExpanded = onToggleExpanded,
+        testTag = "settings_section_header_modifier_rules",
+    ) {
         Text(
             text = "Optional playlists sorted by Elo adjustment (highest boost to largest penalty). Trigger any rule on demand to adjust matching songs without re-seeding globally.",
             style = MaterialTheme.typography.bodySmall,

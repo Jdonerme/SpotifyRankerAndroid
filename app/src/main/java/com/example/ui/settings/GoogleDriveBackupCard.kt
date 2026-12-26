@@ -72,6 +72,8 @@ fun GoogleDriveBackupCard(
     onBackupNow: () -> Unit,
     onOpenRestorePicker: () -> Unit,
     onSavePreferences: (autoBackup: Boolean, warnOnCellular: Boolean, largePromptMb: Int) -> Unit,
+    expanded: Boolean = false,
+    onToggleExpanded: () -> Unit = {},
 ) {
     val studio = LocalStudioColors.current
     var autoEnabled by remember { mutableStateOf(config.autoBackupEnabled) }
@@ -84,29 +86,30 @@ fun GoogleDriveBackupCard(
         largeMbInput = config.largeFilePromptMb.toString()
     }
 
-    StudioCard {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(
-                    imageVector = if (config.isConnected) Icons.Outlined.CloudDone else Icons.Outlined.CloudOff,
-                    contentDescription = "Google Drive backup status",
-                    tint = if (config.isConnected) studio.sky else studio.muted,
-                    modifier = Modifier.size(20.dp),
-                )
-                Text(
-                    text = "Google Drive Cloud Backups",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
+    val headerSummary = when {
+        config.isConnected && config.lastBackupAtMs != null ->
+            "Last backup ${formatTimestamp(config.lastBackupAtMs)}"
+        config.isConnected ->
+            config.connectedEmail ?: "Authorized · No backup yet"
+        else ->
+            "Auto-backup JSON to Google Drive"
+    }
+
+    CollapsibleSettingsCard(
+        title = "Google Drive Cloud Backups",
+        summary = headerSummary,
+        expanded = expanded,
+        onToggleExpanded = onToggleExpanded,
+        testTag = "settings_section_header_google_drive",
+        leadingContent = {
+            Icon(
+                imageVector = if (config.isConnected) Icons.Outlined.CloudDone else Icons.Outlined.CloudOff,
+                contentDescription = "Google Drive backup status",
+                tint = if (config.isConnected) studio.sky else studio.muted,
+                modifier = Modifier.size(20.dp),
+            )
+        },
+        trailingContent = {
             if (driveState.isWorking) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(18.dp),
@@ -129,9 +132,8 @@ fun GoogleDriveBackupCard(
                     )
                 }
             }
-        }
-
-        Spacer(modifier = Modifier.height(4.dp))
+        },
+    ) {
         Text(
             text = "Stores JSON backups in your visible Google Drive/${DriveBackupConfig.BACKUP_FOLDER_NAME} folder. Keeps all backups for 30 days, then only the 1st backup of each older month.",
             style = MaterialTheme.typography.bodySmall,

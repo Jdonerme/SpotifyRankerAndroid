@@ -59,6 +59,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -223,6 +225,23 @@ fun SettingsScreen(
     var showRedirectUriHelp by remember { mutableStateOf(false) }
     var copiedRedirect by remember { mutableStateOf(false) }
     var recentSavedSection by remember { mutableStateOf<String?>(null) }
+    val expandedSectionsSaver = remember {
+        listSaver<Set<String>, String>(
+            save = { it.toList() },
+            restore = { it.toSet() },
+        )
+    }
+    var expandedSections by rememberSaveable(stateSaver = expandedSectionsSaver) {
+        mutableStateOf(emptySet())
+    }
+    fun isExpanded(sectionKey: String): Boolean = sectionKey in expandedSections
+    fun toggleSection(sectionKey: String) {
+        expandedSections = if (sectionKey in expandedSections) {
+            expandedSections - sectionKey
+        } else {
+            expandedSections + sectionKey
+        }
+    }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(state.statusFeedback?.id) {
@@ -462,8 +481,41 @@ fun SettingsScreen(
             // 1. Offline / Mock Dev Mode Card
             item(key = "mock_dev_mode_card") {
                 val isMock = state.settings.mockDevModeEnabled
-                StudioCard(
+                val isFrozen = state.settings.freezeLocalDb
+                val mockSummary = when {
+                    isMock && isFrozen -> "Mock mode On · Local DB frozen"
+                    isMock -> "Mock mode On · 0 API calls"
+                    isFrozen -> "Live mode · Local DB frozen"
+                    else -> "Off · Local DB unlocked"
+                }
+                CollapsibleSettingsCard(
+                    title = "Offline / Mock Dev Mode",
+                    summary = mockSummary,
+                    titleColor = if (isMock) studio.amber else MaterialTheme.colorScheme.onSurface,
                     borderColor = if (isMock) studio.amber.copy(alpha = 0.55f) else studio.border,
+                    expanded = isExpanded("mock_dev_mode"),
+                    onToggleExpanded = { toggleSection("mock_dev_mode") },
+                    testTag = "settings_section_header_mock_dev_mode",
+                    trailingContent = if (isMock || isFrozen) {
+                        {
+                            Surface(
+                                color = studio.amber.copy(alpha = 0.16f),
+                                shape = MaterialTheme.shapes.small,
+                            ) {
+                                Text(
+                                    text = if (isMock) "Mock" else "Frozen",
+                                    style = MonoTabularStyle.copy(
+                                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = studio.amber,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -550,13 +602,34 @@ fun SettingsScreen(
 
             // 2. Spotify OAuth PKCE Card
             item(key = "spotify_auth") {
-                StudioCard {
-                    Text(
-                        text = "Spotify OAuth (PKCE)",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
+                val authSummary = if (state.authState.isConnected) {
+                    "Connected${state.authState.userDisplayName?.let { " as $it" }.orEmpty()}"
+                } else {
+                    "Not connected · Enter Client ID"
+                }
+                CollapsibleSettingsCard(
+                    title = "Spotify OAuth (PKCE)",
+                    summary = authSummary,
+                    expanded = isExpanded("spotify_auth"),
+                    onToggleExpanded = { toggleSection("spotify_auth") },
+                    testTag = "settings_section_header_spotify_auth",
+                    trailingContent = {
+                        Surface(
+                            color = if (state.authState.isConnected) studio.emeraldContainer else studio.surfaceElevated,
+                            shape = MaterialTheme.shapes.small,
+                        ) {
+                            Text(
+                                text = if (state.authState.isConnected) "Connected" else "Off",
+                                style = MonoTabularStyle.copy(
+                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = if (state.authState.isConnected) studio.emerald else studio.muted,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    },
+                ) {
                     Text(
                         text = if (state.authState.isConnected) {
                             "Connected${state.authState.userDisplayName?.let { " as $it" }.orEmpty()}"
@@ -722,13 +795,17 @@ fun SettingsScreen(
 
             // 2b. Leaderboard Display & Rating Legend Card
             item(key = "leaderboard_display_card") {
-                StudioCard {
-                    Text(
-                        text = "Leaderboard Display & Stats",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
+                CollapsibleSettingsCard(
+                    title = "Leaderboard Display & Stats",
+                    summary = if (state.settings.showSecondaryStats) {
+                        "Secondary stats On · Rating legend"
+                    } else {
+                        "Secondary stats Off · Rating legend"
+                    },
+                    expanded = isExpanded("leaderboard_display"),
+                    onToggleExpanded = { toggleSection("leaderboard_display") },
+                    testTag = "settings_section_header_leaderboard_display",
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -800,15 +877,18 @@ fun SettingsScreen(
 
             // 3. Unified N-Tier Playlist Setup (1–4 Tiers; 1 Tier auto-switches to Single-Playlist Mode)
             item(key = "playlist_tiers_card") {
-                StudioCard(
+                CollapsibleSettingsCard(
+                    title = "Playlist Tiers & IDs",
+                    summary = if (isSinglePlaylist) {
+                        "Single-Playlist Mode"
+                    } else {
+                        "$tierCount Tiers configured"
+                    },
                     borderColor = if (isSinglePlaylist) studio.sky.copy(alpha = 0.55f) else studio.border,
+                    expanded = isExpanded("playlist_tiers"),
+                    onToggleExpanded = { toggleSection("playlist_tiers") },
+                    testTag = "settings_section_header_playlist_tiers",
                 ) {
-                    Text(
-                        text = "Playlist Tiers & IDs",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "Choose how many ranked tier playlists you use (1–4). Selecting 1 Tier automatically switches to Single-Playlist Mode.",
                         style = MaterialTheme.typography.bodySmall,
@@ -1006,13 +1086,14 @@ fun SettingsScreen(
 
             // 3b. Favorite Albums & Favorite Artists Configuration Card
             item(key = "favorite_entities_card") {
-                StudioCard {
-                    Text(
-                        text = "Favorite Albums & Artists",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
+                val favCfg = state.settings.favoriteEntitiesConfig
+                CollapsibleSettingsCard(
+                    title = "Favorite Albums & Artists",
+                    summary = "Min ${favCfg.minSongsForAlbum} album / ${favCfg.minSongsForArtist} artist songs · ±${favCfg.suggestionHysteresisElo.roundToInt()} Elo",
+                    expanded = isExpanded("favorite_entities"),
+                    onToggleExpanded = { toggleSection("favorite_entities") },
+                    testTag = "settings_section_header_favorite_entities",
+                ) {
                     Text(
                         text = "Optional target Spotify playlists for Add/Remove suggestions and in-place LIS Elo Auto-Sort (groups tracks by Album/Artist Elo while preserving date added). Leave blank to rank library candidates locally.",
                         style = MaterialTheme.typography.bodySmall,
@@ -1155,19 +1236,22 @@ fun SettingsScreen(
                             pendingModifierRuleForPermission = rule
                             launchPendingModifierRule()
                         },
+                        expanded = isExpanded("modifier_rules"),
+                        onToggleExpanded = { toggleSection("modifier_rules") },
                     )
                 }
             }
 
             // 5. Ranking & Tier Sync Tuning Card (Zero Truncated Labels, Clear Units & Descriptions)
             item(key = "phase3_tuning_card") {
-                StudioCard {
-                    Text(
-                        text = "Ranking & Tier Sync Tuning",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
+                val p3Cfg = state.settings.phase3Config
+                CollapsibleSettingsCard(
+                    title = "Ranking & Tier Sync Tuning",
+                    summary = "Boost ${p3Cfg.momentumWeightW1.roundToInt()} · Fatigue ${p3Cfg.earFatigueWindowDays}d · ±${p3Cfg.hysteresisBufferElo.roundToInt()} Elo",
+                    expanded = isExpanded("phase3_tuning"),
+                    onToggleExpanded = { toggleSection("phase3_tuning") },
+                    testTag = "settings_section_header_phase3_tuning",
+                ) {
                     Text(
                         text = "Tune how recent plays boost Effective Sort Score, how overplayed songs are protected from ear-fatigue losses, and when tier moves are suggested.",
                         style = MaterialTheme.typography.bodySmall,
@@ -1410,13 +1494,13 @@ fun SettingsScreen(
             // 5b. Effective Score Rotation Playlist Card (Multi-Tier Mode)
             if (!isSinglePlaylist) {
                 item(key = "effective_rotation_card") {
-                    StudioCard {
-                        Text(
-                            text = "Effective Score Rotation Playlist",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
+                    CollapsibleSettingsCard(
+                        title = "Effective Score Rotation Playlist",
+                        summary = "Top ${state.settings.effectiveRotationConfig.topN} songs across all tiers",
+                        expanded = isExpanded("effective_rotation"),
+                        onToggleExpanded = { toggleSection("effective_rotation") },
+                        testTag = "settings_section_header_effective_rotation",
+                    ) {
                         Text(
                             text = "Auto-manages a dedicated playlist with your Top N songs across all tiers ranked by Effective Score. Canonical Tier 1 stays strictly sorted by Pure Elo.",
                             style = MaterialTheme.typography.bodySmall,
@@ -1491,13 +1575,14 @@ fun SettingsScreen(
 
             // 6. Discovery Queue (Suggestions Tab) Card
             item(key = "listen_more_rules_card") {
-                StudioCard {
-                    Text(
-                        text = "Discovery Queue (Suggestions Tab)",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
+                val lmCfg = state.settings.listenMoreConfig
+                CollapsibleSettingsCard(
+                    title = "Discovery Queue (Suggestions Tab)",
+                    summary = "Max ${lmCfg.targetQueueSize} · ≥${lmCfg.minEloThreshold.roundToInt()} Elo · ${lmCfg.neglectedDays}d window",
+                    expanded = isExpanded("listen_more_rules"),
+                    onToggleExpanded = { toggleSection("listen_more_rules") },
+                    testTag = "settings_section_header_listen_more_rules",
+                ) {
                     Text(
                         text = "Finds high-rated songs with the biggest Discovery Gap between your rating and recent listening, and syncs your picks into an existing Spotify playlist (does not create a new playlist).",
                         style = MaterialTheme.typography.bodySmall,
@@ -1598,13 +1683,17 @@ fun SettingsScreen(
 
             // 7. Background Play Tracking Cadence
             item(key = "background_sync_card") {
-                StudioCard {
-                    Text(
-                        text = "Background Play Sync Cadence",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
+                val syncLabel = AppSettings.BACKGROUND_SYNC_OPTIONS
+                    .firstOrNull { it.first == state.settings.backgroundSyncMinutes }
+                    ?.second
+                    ?: "Off"
+                CollapsibleSettingsCard(
+                    title = "Background Play Sync Cadence",
+                    summary = "Currently: $syncLabel",
+                    expanded = isExpanded("background_sync"),
+                    onToggleExpanded = { toggleSection("background_sync") },
+                    testTag = "settings_section_header_background_sync",
+                ) {
                     Text(
                         text = "Polls Spotify's last 50 played tracks automatically via battery-friendly WorkManager (30m, 1h, 6h, 1d, or Off — zero special OS permissions).",
                         style = MaterialTheme.typography.bodySmall,
@@ -1636,13 +1725,13 @@ fun SettingsScreen(
 
             // 8. Elo Database & JSON Backup (SAF) Card
             item(key = "elo_backup_card") {
-                StudioCard {
-                    Text(
-                        text = "Elo Database & JSON Backup",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
+                CollapsibleSettingsCard(
+                    title = "Elo Database & JSON Backup",
+                    summary = "${state.trackCount} tracks · Seed, Export, or Import",
+                    expanded = isExpanded("elo_backup"),
+                    onToggleExpanded = { toggleSection("elo_backup") },
+                    testTag = "settings_section_header_elo_backup",
+                ) {
                     Text(
                         text = "${state.trackCount} tracks in Room DB · schemaVersion 2 · RD tracked",
                         style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
@@ -1729,12 +1818,21 @@ fun SettingsScreen(
                     onSavePreferences = { autoBackup, warnCellular, largeMb ->
                         viewModel.saveDriveBackupPreferences(autoBackup, warnCellular, largeMb)
                     },
+                    expanded = isExpanded("google_drive"),
+                    onToggleExpanded = { toggleSection("google_drive") },
                 )
             }
 
             // 9. Developer Cache Mode Card (non-configurable internal snapshot_id cache hidden)
             item(key = "dev_cache_card") {
-                StudioCard {
+                val cacheStateLabel = if (state.settings.cacheModeEnabled) "On" else "Off"
+                CollapsibleSettingsCard(
+                    title = "Developer Cache Mode",
+                    summary = "$cacheStateLabel · ${state.cacheSummary.playlistCount} playlists cached",
+                    expanded = isExpanded("dev_cache"),
+                    onToggleExpanded = { toggleSection("dev_cache") },
+                    testTag = "settings_section_header_dev_cache",
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1742,8 +1840,8 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Developer Cache Mode",
-                                style = MaterialTheme.typography.titleMedium,
+                                text = "Enable Cache Mode",
+                                style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Spacer(modifier = Modifier.height(2.dp))
