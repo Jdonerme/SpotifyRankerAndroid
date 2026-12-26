@@ -252,27 +252,32 @@ fun SessionsScreen(
             if (!state.statusMessage.isNullOrBlank()) {
                 item(key = "status_banner") {
                     val isErr = state.isStatusError
-                    StudioCard(
-                        containerColor = if (isErr) MaterialTheme.colorScheme.errorContainer else studio.emeraldContainer,
-                        borderColor = (if (isErr) MaterialTheme.colorScheme.error else studio.emerald).copy(alpha = 0.4f),
-                        contentPadding = 12.dp,
+                    com.example.ui.components.SwipeToDismissContainer(
+                        dismissKey = state.statusMessage,
+                        onDismiss = { viewModel.dismissStatus() },
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        StudioCard(
+                            containerColor = if (isErr) MaterialTheme.colorScheme.errorContainer else studio.emeraldContainer,
+                            borderColor = (if (isErr) MaterialTheme.colorScheme.error else studio.emerald).copy(alpha = 0.4f),
+                            contentPadding = 12.dp,
                         ) {
-                            Text(
-                                text = state.statusMessage.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (isErr) MaterialTheme.colorScheme.onErrorContainer else studio.emerald,
-                                modifier = Modifier.weight(1f),
-                            )
-                            IconButton(onClick = { viewModel.dismissStatus() }) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Dismiss message",
-                                    modifier = Modifier.size(18.dp),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = state.statusMessage.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isErr) MaterialTheme.colorScheme.onErrorContainer else studio.emerald,
+                                    modifier = Modifier.weight(1f),
                                 )
+                                IconButton(onClick = { viewModel.dismissStatus() }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Dismiss message",
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                             }
                         }
                     }

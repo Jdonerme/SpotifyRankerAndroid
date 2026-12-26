@@ -1087,12 +1087,17 @@ fun RankingsScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp)
                 .testTag("rankings_feedback_snackbar"),
         ) { data ->
-            Snackbar(
-                snackbarData = data,
-                containerColor = studio.surfaceElevated,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                actionColor = studio.emerald,
-            )
+            com.example.ui.components.SwipeToDismissContainer(
+                dismissKey = data,
+                onDismiss = { data.dismiss() },
+            ) {
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = studio.surfaceElevated,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    actionColor = studio.emerald,
+                )
+            }
         }
     }
 }

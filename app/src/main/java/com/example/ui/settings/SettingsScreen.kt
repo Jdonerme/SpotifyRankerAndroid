@@ -2015,24 +2015,29 @@ fun SettingsScreen(
                 .testTag("settings_feedback_snackbar"),
         ) { data ->
             val isErr = state.isStatusError
-            Snackbar(
-                snackbarData = data,
-                containerColor = if (isErr) {
-                    MaterialTheme.colorScheme.errorContainer
-                } else {
-                    studio.emeraldContainer
-                },
-                contentColor = if (isErr) {
-                    MaterialTheme.colorScheme.onErrorContainer
-                } else {
-                    studio.emerald
-                },
-                actionColor = if (isErr) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    studio.emerald
-                },
-            )
+            com.example.ui.components.SwipeToDismissContainer(
+                dismissKey = data,
+                onDismiss = { data.dismiss() },
+            ) {
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = if (isErr) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        studio.emeraldContainer
+                    },
+                    contentColor = if (isErr) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        studio.emerald
+                    },
+                    actionColor = if (isErr) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        studio.emerald
+                    },
+                )
+            }
         }
     }
 }
