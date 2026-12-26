@@ -3,6 +3,7 @@ package com.example.domain
 import com.example.data.db.ComparisonLogEntity
 import com.example.data.db.TrackEloEntity
 import kotlin.math.abs
+import kotlin.random.Random
 
 enum class MatchupBucket(val label: String) {
     IN_SESSION_CLOSE("In-Session Close"),
@@ -36,7 +37,7 @@ data class PairwiseMatchup(
  *    - Tier 3: Progressive in-session widening (<= 250 -> <= 400 -> any) + widened anchor fallback
  * 2. Free-Play "Quick Compare" Generator (Unlimited, 0 API calls):
  *    - Enforces 70 / 20 / 10 global mix (70% High-Uncertainty Local, 20% Cross-Cluster Bridges
- *      across +-200..400 Elo to eliminate locally sorted streaks, 10% Local Anchor Calibration).
+ *      across 120..220 Elo to eliminate locally sorted streaks, 10% Local Anchor Calibration).
  *    - Enforces a 15-comparison per-track cooldown so no song reappears until at least 15 other
  *      comparisons have passed (gracefully maximizing spacing on small playlists).
  *    - 10% Anchor Calibration picks a least-recently-shown calibrated anchor within +-200 Elo of
@@ -48,10 +49,13 @@ object PairwiseMatchmaker {
     const val ANCHOR_ELO_WINDOW = 200.0
     const val WIDENED_WINDOW_1_ELO = 250.0
     const val WIDENED_WINDOW_2_ELO = 400.0
-    const val BRIDGE_MIN_ELO = 200.0
-    const val BRIDGE_MAX_ELO = 400.0
+    const val BRIDGE_MIN_ELO = 120.0
+    const val BRIDGE_MAX_ELO = 220.0
+    const val BRIDGE_TARGET_ELO = 160.0
     const val COOLDOWN_DAYS_MS = 7L * 24L * 60L * 60L * 1000L
     const val TRACK_COOLDOWN_COMPARISONS = 15
+    const val UNDER_RANKED_MATCH_THRESHOLD = 5
+    const val RANDOM_CANDIDATE_BAND_SIZE = 6
     const val ANCHOR_CALIBRATED_MAX_RD = 145.0
     const val ANCHOR_CALIBRATED_MIN_MATCHES = 5
     const val MIN_SESSION_BURST_COMPARISONS = 6
@@ -128,6 +132,9 @@ object PairwiseMatchmaker {
         track.ratingDeviation <= ANCHOR_CALIBRATED_MAX_RD ||
             track.matchCount >= ANCHOR_CALIBRATED_MIN_MATCHES
 
+    private fun isUnderRanked(track: TrackEloEntity): Boolean =
+        track.matchCount < UNDER_RANKED_MATCH_THRESHOLD
+
     /**
      * Generates a blended matchup burst for a listening session (minimum 6 for short sessions,
      * scaling to at least 1 comparison per distinct session track) while respecting the
@@ -199,7 +206,7 @@ object PairwiseMatchmaker {
         }
 
         // Step 1: Close In-Session Pairs (<= 150 Elo), max ~half the burst so anchors get room too.
-        // Prioritize covering uncovered session tracks first so every track gets a turn.
+        // Prioritize uncovered and under-ranked (< 5 matches) session tracks first.
         val maxCloseInSession = (desiredCount / 2).coerceAtLeast(2)
         val remainingClose = inSessionPairs
             .filter { (a, b) -> abs(a.elo - b.elo) <= CLOSE_WINDOW_ELO }
@@ -215,6 +222,8 @@ object PairwiseMatchmaker {
                         isOnTrackCooldown(a.trackId) || isOnTrackCooldown(b.trackId)
                     }.thenBy { (a, b) ->
                         canonicalPairKey(a.trackId, b.trackId) in cooldown
+                    }.thenByDescending { (a, b) ->
+                        (if (isUnderRanked(a)) 1 else 0) + (if (isUnderRanked(b)) 1 else 0)
                     }.thenByDescending { (a, b) ->
                         minOf(trackAge(a.trackId), trackAge(b.trackId))
                     }.thenByDescending { (a, b) ->
@@ -249,6 +258,7 @@ object PairwiseMatchmaker {
             .filter { it.trackId !in pairedSessionIds }
             .sortedWith(
                 compareBy<TrackEloEntity> { isOnTrackCooldown(it.trackId) }
+                    .thenBy { !isUnderRanked(it) }
                     .thenByDescending { trackAge(it.trackId) }
                     .thenByDescending { it.ratingDeviation },
             )
@@ -410,6 +420,7 @@ object PairwiseMatchmaker {
         overplayThreshold: Int = 5,
         sameTierOnly: Boolean = false,
         trackCooldownComparisons: Int = TRACK_COOLDOWN_COMPARISONS,
+        random: Random = Random.Default,
     ): PairwiseMatchup? {
         val pool = allTracks
             .distinctBy { it.trackId }
@@ -428,6 +439,7 @@ object PairwiseMatchmaker {
             sameTierOnly = sameTierOnly || tierFilter != null,
             trackRecency = trackRecency,
             trackCooldownComparisons = trackCooldownComparisons,
+            random = random,
         )
     }
 
@@ -435,13 +447,18 @@ object PairwiseMatchmaker {
      * Optimized Quick Compare selector operating directly on a pre-filtered pool, prebuilt pair
      * cooldown set, and per-track recency map.
      *
+     * - Prioritizes under-ranked tracks (`matchCount < 5`) before repeatedly testing calibrated
+     *   anchors, preferring to match them against each other on close/mid-range slots.
      * - Enforces a per-track cooldown ([trackCooldownComparisons], default 15) so a song cannot
      *   reappear until at least 15 other comparisons have passed (falling back gracefully on small
      *   playlists by prioritizing the longest-resting tracks).
+     * - Uses a tighter mid-range band (120–220 Elo, centered at 160 Elo) for `CROSS_CLUSTER_BRIDGE`
+     *   and `WITHIN_TIER_SPREAD` slots so upsets occur naturally instead of lopsided 280+ blowouts.
+     * - Adds light randomness across the top eligible candidates (respecting cooldowns and fatigue)
+     *   so matchups stay fresh instead of repeating deterministically.
      * - For the 10% [MatchupBucket.ANCHOR_CALIBRATION] slot, selects a least-recently-shown
      *   calibrated anchor within ±200 Elo of the candidate track rather than locking onto the
      *   globally #1 or highest-matchCount song.
-     * - Deprioritizes tracks played more than `overplayThreshold` times in the Ear Fatigue window.
      */
     fun pickNextQuickCompareFromPool(
         pool: List<TrackEloEntity>,
@@ -453,6 +470,7 @@ object PairwiseMatchmaker {
         sameTierOnly: Boolean = false,
         trackRecency: Map<String, Int> = emptyMap(),
         trackCooldownComparisons: Int = TRACK_COOLDOWN_COMPARISONS,
+        random: Random = Random.Default,
     ): PairwiseMatchup? {
         if (pool.size < 2) return null
 
@@ -491,6 +509,8 @@ object PairwiseMatchmaker {
                 .filter { !isTrackCoolingDown(it) }
                 .sortedWith(
                     compareBy<TrackEloEntity> { isFatigued(it) }
+                        .thenBy { !isUnderRanked(it) }
+                        .thenBy { if (isUnderRanked(it)) it.matchCount else 0 }
                         .thenByDescending { it.ratingDeviation }
                         .thenByDescending { lastSeenAge(it) }
                         .thenBy { it.matchCount }
@@ -498,12 +518,14 @@ object PairwiseMatchmaker {
                 )
         }
 
-        // Small-playlist graceful fallback order: prioritize tracks shown longest ago so songs
-        // never repeat back-to-back even when pool size < 2 * (cooldown + 1).
+        // Small-playlist graceful fallback order: prioritize tracks shown longest ago and
+        // under-ranked (< 5 matches) tracks so songs climb toward calibration without back-to-back repeats.
         val relaxedRecencyOrdered: List<TrackEloEntity> by lazy {
             effectivePool.sortedWith(
                 compareBy<TrackEloEntity> { isFatigued(it) }
                     .thenByDescending { lastSeenAge(it) }
+                    .thenBy { !isUnderRanked(it) }
+                    .thenBy { if (isUnderRanked(it)) it.matchCount else 0 }
                     .thenByDescending { it.ratingDeviation }
                     .thenBy { it.matchCount }
                     .thenBy { it.trackId },
@@ -517,19 +539,36 @@ object PairwiseMatchmaker {
 
             val nonFatiguedCount = ordered.count { !isFatigued(it) }
             val bandPoolSize = if (nonFatiguedCount >= 2) nonFatiguedCount else ordered.size
-            val topRd = ordered.first().ratingDeviation
-            val highRdCount = ordered.take(bandPoolSize).count { it.ratingDeviation >= topRd - 30.0 }
-            val highRdBandSize = highRdCount.coerceIn(1, bandPoolSize.coerceAtMost(64))
-            val rotation = if (highRdBandSize > 1) (slotIndex * 3) % highRdBandSize else 0
+            val hasUnderRanked = isUnderRanked(ordered.first())
+            val priorityBandCount = if (hasUnderRanked) {
+                ordered.take(bandPoolSize).count { isUnderRanked(it) }
+            } else {
+                val topRd = ordered.first().ratingDeviation
+                ordered.take(bandPoolSize).count { it.ratingDeviation >= topRd - 30.0 }
+            }
+            val bandSize = priorityBandCount.coerceIn(1, bandPoolSize.coerceAtMost(64))
+            val rotatedBand = ordered.take(bandSize).shuffled(random)
 
             return sequence {
-                for (offset in 0 until highRdBandSize) {
-                    yield(ordered[(rotation + offset) % highRdBandSize])
+                for (item in rotatedBand) {
+                    yield(item)
                 }
-                for (idx in highRdBandSize until ordered.size) {
+                for (idx in bandSize until ordered.size) {
                     yield(ordered[idx])
                 }
             }
+        }
+
+        fun pickFromTopBand(
+            candidates: List<TrackEloEntity>,
+            comparator: Comparator<TrackEloEntity>,
+            bandLimit: Int = RANDOM_CANDIDATE_BAND_SIZE,
+        ): TrackEloEntity? {
+            if (candidates.isEmpty()) return null
+            if (candidates.size == 1) return candidates[0]
+            val sorted = candidates.sortedWith(comparator)
+            val limit = minOf(bandLimit, sorted.size)
+            return sorted[random.nextInt(limit)]
         }
 
         fun isFresh(
@@ -557,27 +596,33 @@ object PairwiseMatchmaker {
             return when (bucket) {
                 MatchupBucket.HIGH_RD_LOCAL -> {
                     for (primary in primaries) {
-                        val opponentComparator = compareBy<TrackEloEntity> { isFatigued(it) }
-                            .thenBy { !enforceTrackCooldown && isTrackCoolingDown(it) }
-                            .thenBy { abs(it.elo - primary.elo) > CLOSE_WINDOW_ELO }
-                            .thenBy { if (enforceTrackCooldown) abs(it.elo - primary.elo) else 0.0 }
-                            .thenByDescending { if (!enforceTrackCooldown) lastSeenAge(it) else 0 }
+                        val closeCandidates = effectivePool.filter {
+                            isFresh(
+                                a = primary,
+                                b = it,
+                                enforce7DayPairCooldown = enforce7DayPairCooldown,
+                                enforceSessionPairUnique = enforceSessionPairUnique,
+                                enforceTrackCooldown = enforceTrackCooldown,
+                            )
+                        }
+                        if (closeCandidates.isEmpty()) continue
+                        val inCloseWindow = closeCandidates.filter { abs(it.elo - primary.elo) <= CLOSE_WINDOW_ELO }
+                        val poolToRank = if (inCloseWindow.isNotEmpty()) inCloseWindow else closeCandidates
+
+                        val nonFatiguedPool = poolToRank.filter { !isFatigued(it) }.ifEmpty { poolToRank }
+                        val prioritizedPool = if (isUnderRanked(primary)) {
+                            nonFatiguedPool.filter { isUnderRanked(it) }.ifEmpty { nonFatiguedPool }
+                        } else {
+                            nonFatiguedPool
+                        }
+
+                        val opponentComparator = compareBy<TrackEloEntity> { !enforceTrackCooldown && isTrackCoolingDown(it) }
                             .thenBy { abs(it.elo - primary.elo) }
+                            .thenByDescending { if (!enforceTrackCooldown) lastSeenAge(it) else 0 }
                             .thenByDescending { it.ratingDeviation }
                             .thenByDescending { lastSeenAge(it) }
 
-                        val opponent = effectivePool
-                            .asSequence()
-                            .filter {
-                                isFresh(
-                                    a = primary,
-                                    b = it,
-                                    enforce7DayPairCooldown = enforce7DayPairCooldown,
-                                    enforceSessionPairUnique = enforceSessionPairUnique,
-                                    enforceTrackCooldown = enforceTrackCooldown,
-                                )
-                            }
-                            .minWithOrNull(opponentComparator)
+                        val opponent = pickFromTopBand(prioritizedPool, opponentComparator)
                         if (opponent != null) {
                             return PairwiseMatchup(primary, opponent, MatchupBucket.HIGH_RD_LOCAL)
                         }
@@ -587,50 +632,64 @@ object PairwiseMatchmaker {
 
                 MatchupBucket.CROSS_CLUSTER_BRIDGE, MatchupBucket.WITHIN_TIER_SPREAD -> {
                     for (primary in primaries) {
-                        val bridgeComparator = compareBy<TrackEloEntity> { isFatigued(it) }
-                            .thenByDescending { it.currentTier != primary.currentTier }
-                            .thenByDescending { if (!enforceTrackCooldown) lastSeenAge(it) else 0 }
+                        val eligible = effectivePool.filter {
+                            isFresh(
+                                a = primary,
+                                b = it,
+                                enforce7DayPairCooldown = enforce7DayPairCooldown,
+                                enforceSessionPairUnique = enforceSessionPairUnique,
+                                enforceTrackCooldown = enforceTrackCooldown,
+                            )
+                        }
+                        if (eligible.isEmpty()) continue
+
+                        // Prefer mid-range 120–220 Elo (sweet spot ~160 Elo) so upsets happen meaningfully.
+                        val midRangeComparator = compareBy<TrackEloEntity> { !enforceTrackCooldown && isTrackCoolingDown(it) }
+                            .thenByDescending { if (!isSingleTierPool) it.currentTier != primary.currentTier else false }
+                            .thenBy { abs(abs(it.elo - primary.elo) - BRIDGE_TARGET_ELO) }
                             .thenByDescending { it.ratingDeviation }
-                            .thenBy { abs(abs(it.elo - primary.elo) - 280.0) }
                             .thenByDescending { lastSeenAge(it) }
 
-                        val inBridgeRange = effectivePool
-                            .asSequence()
-                            .filter {
-                                isFresh(
-                                    a = primary,
-                                    b = it,
-                                    enforce7DayPairCooldown = enforce7DayPairCooldown,
-                                    enforceSessionPairUnique = enforceSessionPairUnique,
-                                    enforceTrackCooldown = enforceTrackCooldown,
-                                )
+                        val inMidRange = eligible.filter { abs(it.elo - primary.elo) in BRIDGE_MIN_ELO..BRIDGE_MAX_ELO }
+                        if (inMidRange.isNotEmpty()) {
+                            val nonFatiguedMid = inMidRange.filter { !isFatigued(it) }.ifEmpty { inMidRange }
+                            val prioritizedMid = if (isUnderRanked(primary)) {
+                                nonFatiguedMid.filter { isUnderRanked(it) }.ifEmpty { nonFatiguedMid }
+                            } else {
+                                nonFatiguedMid
                             }
-                            .filter { abs(it.elo - primary.elo) in BRIDGE_MIN_ELO..BRIDGE_MAX_ELO }
-                            .minWithOrNull(bridgeComparator)
-                        if (inBridgeRange != null) {
-                            return PairwiseMatchup(primary, inBridgeRange, bucket)
+                            val opponent = pickFromTopBand(prioritizedMid, midRangeComparator)
+                            if (opponent != null) {
+                                return PairwiseMatchup(primary, opponent, bucket)
+                            }
                         }
                     }
-                    // Fallback when filtered to a single narrow tier: pick largest available Elo gap
+                    // Fallback for narrow tiers: pick closest to the mid-range floor (120 Elo) instead of
+                    // the widest possible top-vs-bottom gap so matchups stay competitive.
                     for (primary in primaries) {
-                        val widestComparator = compareBy<TrackEloEntity> { isFatigued(it) }
+                        val eligible = effectivePool.filter {
+                            isFresh(
+                                a = primary,
+                                b = it,
+                                enforce7DayPairCooldown = enforce7DayPairCooldown,
+                                enforceSessionPairUnique = enforceSessionPairUnique,
+                                enforceTrackCooldown = enforceTrackCooldown,
+                            )
+                        }
+                        if (eligible.isEmpty()) continue
+                        val nonFatiguedEligible = eligible.filter { !isFatigued(it) }.ifEmpty { eligible }
+                        val prioritizedEligible = if (isUnderRanked(primary)) {
+                            nonFatiguedEligible.filter { isUnderRanked(it) }.ifEmpty { nonFatiguedEligible }
+                        } else {
+                            nonFatiguedEligible
+                        }
+                        val fallbackComparator = compareBy<TrackEloEntity> { !enforceTrackCooldown && isTrackCoolingDown(it) }
                             .thenByDescending { if (!enforceTrackCooldown) lastSeenAge(it) else 0 }
-                            .thenByDescending { abs(it.elo - primary.elo) }
+                            .thenBy { abs(abs(it.elo - primary.elo) - BRIDGE_MIN_ELO) }
                             .thenByDescending { lastSeenAge(it) }
-                        val widest = effectivePool
-                            .asSequence()
-                            .filter {
-                                isFresh(
-                                    a = primary,
-                                    b = it,
-                                    enforce7DayPairCooldown = enforce7DayPairCooldown,
-                                    enforceSessionPairUnique = enforceSessionPairUnique,
-                                    enforceTrackCooldown = enforceTrackCooldown,
-                                )
-                            }
-                            .minWithOrNull(widestComparator)
-                        if (widest != null) {
-                            return PairwiseMatchup(primary, widest, bucket)
+                        val opponent = pickFromTopBand(prioritizedEligible, fallbackComparator)
+                        if (opponent != null) {
+                            return PairwiseMatchup(primary, opponent, bucket)
                         }
                     }
                     null
