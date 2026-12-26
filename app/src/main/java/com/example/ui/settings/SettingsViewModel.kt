@@ -30,6 +30,8 @@ import com.example.domain.ModifierRuleApplySummary
 import com.example.domain.ModifierRuleProgress
 import com.example.domain.ModifierRuleWorker
 import com.example.domain.ModifierRuleWorkerOutcome
+import com.example.domain.OfflineNotificationLoggerState
+import com.example.domain.SpotifyNotificationListenerService
 import com.example.domain.StagedDriveBackup
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
@@ -77,6 +79,7 @@ data class SettingsUiState(
     val pendingImportPreview: BackupPreview? = null,
     val statusFeedback: SettingsStatusFeedback? = null,
     val driveState: DriveBackupUiState = DriveBackupUiState(),
+    val offlineLoggerState: OfflineNotificationLoggerState = OfflineNotificationLoggerState(),
 ) {
     val statusMessage: String?
         get() = statusFeedback?.message
@@ -186,6 +189,7 @@ class SettingsViewModel(
         val settings: AppSettings,
         val cache: CacheSummary,
         val tracks: Int,
+        val offlineLogger: OfflineNotificationLoggerState,
     )
 
     private data class ActivityState(
@@ -199,8 +203,9 @@ class SettingsViewModel(
         container.settingsStore.settingsFlow,
         container.cacheStore.summary,
         container.rankerDao.observeTrackCount(),
-    ) { auth, settings, cache, tracks ->
-        CoreSettings(auth, settings, cache, tracks)
+        SpotifyNotificationListenerService.state,
+    ) { auth, settings, cache, tracks, offlineLogger ->
+        CoreSettings(auth, settings, cache, tracks, offlineLogger)
     }
 
     private val activityFlow = combine(
@@ -229,6 +234,7 @@ class SettingsViewModel(
             pendingImportPreview = preview,
             statusFeedback = feedback,
             driveState = drive,
+            offlineLoggerState = core.offlineLogger,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -485,6 +491,20 @@ class SettingsViewModel(
             } else {
                 emitStatus("Background play sync scheduled every ${AppSettings.formatSyncInterval(normalized)}.")
             }
+        }
+    }
+
+    fun setOfflineNotificationLoggerEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsStore.setOfflineNotificationLoggerEnabled(enabled)
+            emitStatus(
+                if (enabled) {
+                    "Offline play logging enabled. Make sure Notification Access is granted below."
+                } else {
+                    "Offline play logging paused."
+                },
+                sectionKey = "background_sync",
+            )
         }
     }
 

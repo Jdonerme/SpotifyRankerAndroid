@@ -211,6 +211,86 @@ class ListeningHistorySyncer(
         )
     }
 
+    /**
+     * Records a single locally observed play (e.g., from Spotify Device Broadcast Status while
+     * offline). Deduplicates against existing events within ±[DEDUP_WINDOW_MS] (45s), updates
+     * `playCount` and `lastPlayedAt` without touching Elo/RD, and folds into pending sessions.
+     *
+     * Returns `true` if a new PlayEvent was persisted, or `false` if skipped (unseeded or duplicate).
+     */
+    suspend fun recordLocalPlayEvent(
+        trackId: String,
+        playedAtMs: Long,
+        source: String = PlayEventEntity.SOURCE_SPOTIFY_BROADCAST,
+        nowMs: Long = playedAtMs,
+    ): Boolean {
+        val track = rankerDao.getAllTracksOnce().firstOrNull { it.trackId == trackId } ?: return false
+        val existingEvents = rankerDao.getAllPlayEventsOnce()
+        val alreadyLogged = existingEvents.any { ev ->
+            ev.trackId == trackId && abs(ev.playedAt - playedAtMs) <= DEDUP_WINDOW_MS
+        }
+        if (alreadyLogged) return false
+
+        val existingPending = rankerDao.getAllSessionsOnce()
+            .filter { it.status == RankingSessionEntity.STATUS_PENDING }
+
+        val grouped = groupPlaysIntoSessions(
+            newPlays = listOf(trackId to playedAtMs),
+            existingPendingSessions = existingPending,
+            existingEvents = existingEvents,
+            source = source,
+        )
+
+        val hasSessionMutations = grouped.sessionsToUpsert.isNotEmpty() ||
+            grouped.eventsToInsert.isNotEmpty() ||
+            grouped.sessionIdsToDelete.isNotEmpty()
+        if (hasSessionMutations) {
+            rankerDao.applySessionSyncAndCoalesce(
+                sessionsToUpsert = grouped.sessionsToUpsert,
+                eventsToInsert = grouped.eventsToInsert,
+                sessionReassignments = grouped.sessionReassignments,
+                sessionIdsToDelete = grouped.sessionIdsToDelete,
+            )
+        }
+
+        rankerDao.upsertTracks(
+            listOf(
+                track.copy(
+                    playCount = track.playCount + 1,
+                    lastPlayedAt = maxOf(track.lastPlayedAt ?: 0L, playedAtMs),
+                ),
+            ),
+        )
+
+        prunePastSessions(nowMs = nowMs)
+        return true
+    }
+
+    /**
+     * Updates a previously recorded local play's `playedAt` timestamp to the track's actual
+     * finish/transition time so it lines up within seconds of Spotify's `/recently-played`
+     * `played_at` timestamp (preventing double-counting when syncing hours later).
+     */
+    suspend fun updateLocalPlayTimestamp(
+        trackId: String,
+        source: String,
+        oldPlayedAtMs: Long,
+        newPlayedAtMs: Long,
+    ): Boolean {
+        if (newPlayedAtMs <= oldPlayedAtMs) return false
+        val updatedRows = rankerDao.updatePlayEventTimestampByMatch(
+            trackId = trackId,
+            source = source,
+            oldPlayedAt = oldPlayedAtMs,
+            newPlayedAt = newPlayedAtMs,
+        )
+        if (updatedRows > 0) {
+            rankerDao.updateTrackLastPlayedAtIfNewer(trackId = trackId, playedAt = newPlayedAtMs)
+            return true
+        }
+        return false
+    }
+
     companion object {
         const val SESSION_GAP_MS = 45L * 60L * 1000L // 45 minutes
         const val DEDUP_WINDOW_MS = 45L * 1000L // +-45 seconds
@@ -279,6 +359,7 @@ class ListeningHistorySyncer(
             existingEvents: List<PlayEventEntity>,
             minBatchTracks: Int = MIN_BATCH_TRACKS,
             maxBatchTracks: Int = MAX_BATCH_TRACKS,
+            source: String = PlayEventEntity.SOURCE_SPOTIFY_API,
         ): GroupedSessionResult {
             val effectiveMin = minBatchTracks.coerceAtLeast(1)
             val effectiveMax = maxBatchTracks.coerceAtLeast(effectiveMin)
@@ -368,7 +449,7 @@ class ListeningHistorySyncer(
                                 trackId = trackId,
                                 playedAt = playedAt,
                                 sessionId = working.entity.sessionId,
-                                source = PlayEventEntity.SOURCE_SPOTIFY_API,
+                                source = source,
                                 isRanked = false,
                             ),
                         )

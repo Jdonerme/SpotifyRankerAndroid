@@ -55,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +73,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.auth.SpotifyAuthManager
 import com.example.data.store.AppSettings
@@ -85,6 +89,7 @@ import com.example.data.store.isValidSpotifyClientId
 import com.example.data.store.sanitizeClientId
 import androidx.compose.foundation.layout.heightIn
 import com.example.domain.EffectiveScoreEngine
+import com.example.domain.SpotifyNotificationListenerService
 import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatTimestamp
@@ -108,6 +113,19 @@ fun SettingsScreen(
     val studio = LocalStudioColors.current
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasNotificationAccess by remember {
+        mutableStateOf(SpotifyNotificationListenerService.isNotificationAccessEnabled(context))
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotificationAccess = SpotifyNotificationListenerService.isNotificationAccessEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val tierCount = state.settings.tierCount.coerceIn(1, 4)
     val isSinglePlaylist = state.settings.isSinglePlaylistMode
@@ -1681,21 +1699,27 @@ fun SettingsScreen(
                 }
             }
 
-            // 7. Background Play Tracking Cadence
+            // 7. Background Play Tracking Cadence & Offline Notification Listener
             item(key = "background_sync_card") {
                 val syncLabel = AppSettings.BACKGROUND_SYNC_OPTIONS
                     .firstOrNull { it.first == state.settings.backgroundSyncMinutes }
                     ?.second
                     ?: "Off"
+                val offlineEnabled = state.settings.offlineNotificationLoggerEnabled
+                val summaryText = when {
+                    offlineEnabled && hasNotificationAccess -> "Sync: $syncLabel · Offline listener active"
+                    offlineEnabled && !hasNotificationAccess -> "Sync: $syncLabel · Needs access"
+                    else -> "Currently: $syncLabel"
+                }
                 CollapsibleSettingsCard(
                     title = "Background Play Sync Cadence",
-                    summary = "Currently: $syncLabel",
+                    summary = summaryText,
                     expanded = isExpanded("background_sync"),
                     onToggleExpanded = { toggleSection("background_sync") },
                     testTag = "settings_section_header_background_sync",
                 ) {
                     Text(
-                        text = "Polls Spotify's last 50 played tracks automatically via battery-friendly WorkManager (30m, 1h, 6h, 1d, or Off — zero special OS permissions).",
+                        text = "Polls Spotify's last 50 played tracks automatically via battery-friendly WorkManager (30m, 1h, 6h, 1d, or Off).",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1720,6 +1744,89 @@ fun SettingsScreen(
                             )
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+                    HorizontalDivider(color = studio.border)
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Offline Play Logging (Notification Access)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Event-driven listener for Spotify's MediaSession (ignores all other apps, zero polling). Logs plays offline after 30s (or 50% of short tracks) and updates each play's timestamp when the track ends so online sync deduplicates cleanly within ±45s.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = offlineEnabled,
+                            onCheckedChange = { viewModel.setOfflineNotificationLoggerEnabled(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = studio.emerald,
+                                checkedTrackColor = studio.emeraldContainer,
+                            ),
+                            modifier = Modifier.testTag("offline_notification_logger_switch"),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { SpotifyNotificationListenerService.openNotificationAccessSettings(context) },
+                            border = BorderStroke(
+                                1.dp,
+                                if (hasNotificationAccess) studio.emerald.copy(alpha = 0.6f) else studio.amber,
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("open_notification_access_button"),
+                        ) {
+                            Text(
+                                text = if (hasNotificationAccess) "Manage Access" else "Grant Notification Access",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (hasNotificationAccess) studio.emerald else studio.amber,
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    val statusLine = when {
+                        !hasNotificationAccess ->
+                            "Android Notification Access is off. Tap \"Grant Notification Access\" and enable Spotify Ranker Offline Plays."
+                        !offlineEnabled ->
+                            "Notification Access is granted, but offline logging is paused by the switch above."
+                        !state.settings.lastOfflinePlayTitle.isNullOrBlank() ->
+                            "Active · Last offline play: ${state.settings.lastOfflinePlayTitle}"
+                        state.offlineLoggerState.isTrackingSpotifySession ->
+                            "Active · Connected to Spotify playback session (${state.offlineLoggerState.sessionPlaysLogged} logged)."
+                        state.offlineLoggerState.isServiceConnected ->
+                            "Active · Listening for Spotify playback (${state.offlineLoggerState.sessionPlaysLogged} logged)."
+                        else ->
+                            "Access granted · Waiting for Android to connect listener…"
+                    }
+                    Text(
+                        text = statusLine,
+                        style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                        color = if (hasNotificationAccess && offlineEnabled) {
+                            studio.emerald
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.testTag("offline_notification_logger_status"),
+                    )
                 }
             }
 

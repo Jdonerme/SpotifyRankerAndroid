@@ -54,4 +54,5 @@
     <string name="settings_modifiers_section">Elo Modifier Playlists</string>
     <string name="settings_database_section">Elo Database &amp; JSON Backup</string>
     <string name="settings_cache_section">Developer Cache Mode</string>
+    <string name="notification_listener_label">Spotify Ranker Offline Plays</string>
 </resources>

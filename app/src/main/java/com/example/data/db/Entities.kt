@@ -61,6 +61,7 @@ data class PlayEventEntity(
 ) {
     companion object {
         const val SOURCE_SPOTIFY_API = "SPOTIFY_API"
+        const val SOURCE_SPOTIFY_BROADCAST = "SPOTIFY_BROADCAST"
         const val SOURCE_NOTIFICATION_LISTENER = "NOTIFICATION_LISTENER"
     }
 }

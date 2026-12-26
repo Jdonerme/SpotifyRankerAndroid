@@ -165,6 +165,25 @@ interface RankerDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlayEvents(events: List<PlayEventEntity>)
 
+    @Query(
+        "UPDATE play_event SET playedAt = :newPlayedAt " +
+            "WHERE trackId = :trackId AND source = :source AND playedAt = :oldPlayedAt",
+    )
+    suspend fun updatePlayEventTimestampByMatch(
+        trackId: String,
+        source: String,
+        oldPlayedAt: Long,
+        newPlayedAt: Long,
+    ): Int
+
+    @Query(
+        "UPDATE track_elo SET lastPlayedAt = CASE " +
+            "WHEN lastPlayedAt IS NULL OR lastPlayedAt < :playedAt THEN :playedAt " +
+            "ELSE lastPlayedAt END " +
+            "WHERE trackId = :trackId",
+    )
+    suspend fun updateTrackLastPlayedAtIfNewer(trackId: String, playedAt: Long)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSession(session: RankingSessionEntity)
 

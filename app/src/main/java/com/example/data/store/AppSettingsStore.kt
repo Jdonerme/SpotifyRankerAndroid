@@ -41,6 +41,9 @@ data class AppSettings(
     val showSecondaryStats: Boolean = false,
     val recentlyPlayedAfterCursorMs: Long? = null,
     val lastHistorySyncMs: Long? = null,
+    val offlineNotificationLoggerEnabled: Boolean = true,
+    val lastOfflinePlayLoggedMs: Long? = null,
+    val lastOfflinePlayTitle: String? = null,
 ) {
     /** Selecting 1 playlist tier automatically operates in Single-Playlist Mode. */
     val isSinglePlaylistMode: Boolean
@@ -167,6 +170,10 @@ class AppSettingsStore(
 
         val RECENTLY_PLAYED_AFTER_CURSOR = longPreferencesKey("recently_played_after_cursor")
         val LAST_HISTORY_SYNC_MS = longPreferencesKey("last_history_sync_ms")
+
+        val OFFLINE_NOTIFICATION_LOGGER_ENABLED = booleanPreferencesKey("offline_notification_logger_enabled")
+        val LAST_OFFLINE_PLAY_LOGGED_MS = longPreferencesKey("last_offline_play_logged_ms")
+        val LAST_OFFLINE_PLAY_TITLE = stringPreferencesKey("last_offline_play_title")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -284,6 +291,9 @@ class AppSettingsStore(
             showSecondaryStats = prefs[Keys.SHOW_SECONDARY_STATS] ?: false,
             recentlyPlayedAfterCursorMs = prefs[Keys.RECENTLY_PLAYED_AFTER_CURSOR],
             lastHistorySyncMs = prefs[Keys.LAST_HISTORY_SYNC_MS],
+            offlineNotificationLoggerEnabled = prefs[Keys.OFFLINE_NOTIFICATION_LOGGER_ENABLED] ?: true,
+            lastOfflinePlayLoggedMs = prefs[Keys.LAST_OFFLINE_PLAY_LOGGED_MS],
+            lastOfflinePlayTitle = prefs[Keys.LAST_OFFLINE_PLAY_TITLE],
         )
     }
 
@@ -445,6 +455,19 @@ class AppSettingsStore(
                 it[Keys.RECENTLY_PLAYED_AFTER_CURSOR] = afterCursorMs
             }
             it[Keys.LAST_HISTORY_SYNC_MS] = syncedAtMs
+        }
+    }
+
+    suspend fun setOfflineNotificationLoggerEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit {
+            it[Keys.OFFLINE_NOTIFICATION_LOGGER_ENABLED] = enabled
+        }
+    }
+
+    suspend fun recordOfflinePlayLogged(loggedAtMs: Long, trackLabel: String) {
+        context.settingsDataStore.edit {
+            it[Keys.LAST_OFFLINE_PLAY_LOGGED_MS] = loggedAtMs
+            it[Keys.LAST_OFFLINE_PLAY_TITLE] = trackLabel
         }
     }
 
