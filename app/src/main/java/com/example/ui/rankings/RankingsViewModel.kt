@@ -15,6 +15,7 @@ import com.example.domain.BinarySearchRankResult
 import com.example.domain.BinarySearchSessionState
 import com.example.domain.BinarySearchVote
 import com.example.domain.DragRankEloEngine
+import com.example.domain.EditModeReorderSession
 import com.example.domain.EffectiveRotationExecutionResult
 import com.example.domain.EffectiveRotationPlan
 import com.example.domain.EffectiveRotationProgress
@@ -22,6 +23,7 @@ import com.example.domain.EffectiveScoreBreakdown
 import com.example.domain.EffectiveScoreEngine
 import com.example.domain.LibrarySyncWorker
 import com.example.domain.LibrarySyncWorkerOutcome
+import com.example.domain.StagedSongMoveSummary
 import com.example.domain.ListenMoreCandidate
 import com.example.domain.ListenMoreGraduation
 import com.example.domain.ListenMorePlan
@@ -172,6 +174,13 @@ data class RankingsTransientNotice(
     val showUndoAction: Boolean = false,
 )
 
+enum class EditExitAction {
+    NONE,
+    VIEW_ONLY,
+    EFFECTIVE_SCORE,
+    SWITCH_TO_CATEGORY,
+}
+
 data class DragLeaderboardUiState(
     val isEditMode: Boolean = false,
     val isCommitting: Boolean = false,
@@ -180,7 +189,21 @@ data class DragLeaderboardUiState(
     val recentDeltaByTrackId: Map<String, Double> = emptyMap(),
     val pendingScrollToTrackId: String? = null,
     val transientNotice: RankingsTransientNotice? = null,
-)
+    val stagedSession: EditModeReorderSession? = null,
+    val showSaveConfirmDialog: Boolean = false,
+    val pendingExitAction: EditExitAction = EditExitAction.NONE,
+    val pendingCategoryTarget: String? = null,
+    val completedCategoryTarget: String? = null,
+) {
+    val stagedMoveSummaries: List<StagedSongMoveSummary>
+        get() = EditModeReorderSession.buildMoveSummaries(stagedSession)
+
+    val hasPendingEdits: Boolean
+        get() = stagedMoveSummaries.isNotEmpty()
+
+    val canUndo: Boolean
+        get() = (isEditMode && stagedSession?.canUndoLastDrag == true) || lastUndoSnapshot != null
+}
 
 data class BinarySearchRankUiState(
     val session: BinarySearchSessionState? = null,
@@ -222,6 +245,9 @@ data class RankingsUiState(
 class RankingsViewModel(
     private val container: AppContainer,
 ) : ViewModel() {
+
+    @Volatile
+    private var latestAllTracksPureElo: List<TrackEloEntity> = emptyList()
 
     private val selectedTier = MutableStateFlow(TierFilter.ALL)
     private val sortMode = MutableStateFlow(RankingsSortMode.PURE_ELO)
@@ -446,9 +472,18 @@ class RankingsViewModel(
         var t3 = 0
         var t4 = 0
 
+        latestAllTracksPureElo = base.tracks
+
+        // Overlay staged Edit Order changes so the user sees exact live preview ranks while editing
+        val effectiveTracks = if (dragUi.isEditMode && dragUi.stagedSession != null) {
+            EditModeReorderSession.applyOverlay(base.tracks, dragUi.stagedSession.overlaidById)
+        } else {
+            base.tracks
+        }
+
         // Compute dynamic effective breakdown for every track (pure Elo untouched!)
-        val scored = ArrayList<Pair<TrackEloEntity, EffectiveScoreBreakdown>>(base.tracks.size)
-        for (entity in base.tracks) {
+        val scored = ArrayList<Pair<TrackEloEntity, EffectiveScoreBreakdown>>(effectiveTracks.size)
+        for (entity in effectiveTracks) {
             when (entity.currentTier) {
                 1 -> t1++
                 2 -> t2++
@@ -564,8 +599,17 @@ class RankingsViewModel(
     }
 
     fun selectSortMode(mode: RankingsSortMode) {
-        if (mode == RankingsSortMode.EFFECTIVE_SCORE && dragLeaderboardState.value.isEditMode) {
-            dragLeaderboardState.value = dragLeaderboardState.value.copy(isEditMode = false)
+        val currentDrag = dragLeaderboardState.value
+        if (mode == RankingsSortMode.EFFECTIVE_SCORE && currentDrag.isEditMode) {
+            if (currentDrag.hasPendingEdits) {
+                dragLeaderboardState.value = currentDrag.copy(
+                    showSaveConfirmDialog = true,
+                    pendingExitAction = EditExitAction.EFFECTIVE_SCORE,
+                    pendingCategoryTarget = null,
+                )
+                return
+            }
+            dragLeaderboardState.value = currentDrag.copy(isEditMode = false, stagedSession = null)
             emitTransientNotice("Switched to View Only — Effective Score is computed from Pure Elo + plays.")
         }
         sortMode.value = mode
@@ -586,7 +630,63 @@ class RankingsViewModel(
             emitTransientNotice("Switched to Pure Elo so you can drag-rank tracks.")
             return
         }
-        dragLeaderboardState.value = dragLeaderboardState.value.copy(isEditMode = enabled)
+        if (!enabled) {
+            val current = dragLeaderboardState.value
+            if (current.hasPendingEdits) {
+                dragLeaderboardState.value = current.copy(
+                    showSaveConfirmDialog = true,
+                    pendingExitAction = EditExitAction.VIEW_ONLY,
+                    pendingCategoryTarget = null,
+                )
+                return
+            }
+            dragLeaderboardState.value = current.copy(
+                isEditMode = false,
+                stagedSession = null,
+                recentDeltaByTrackId = emptyMap(),
+                showSaveConfirmDialog = false,
+                pendingExitAction = EditExitAction.NONE,
+                pendingCategoryTarget = null,
+            )
+            return
+        }
+        dragLeaderboardState.value = dragLeaderboardState.value.copy(isEditMode = true)
+    }
+
+    fun requestOpenSaveConfirm(pendingCategoryName: String? = null) {
+        val current = dragLeaderboardState.value
+        if (!current.hasPendingEdits) {
+            dragLeaderboardState.value = current.copy(
+                isEditMode = false,
+                stagedSession = null,
+                recentDeltaByTrackId = emptyMap(),
+                completedCategoryTarget = pendingCategoryName,
+            )
+            return
+        }
+        dragLeaderboardState.value = current.copy(
+            showSaveConfirmDialog = true,
+            pendingExitAction = if (pendingCategoryName != null) {
+                EditExitAction.SWITCH_TO_CATEGORY
+            } else {
+                EditExitAction.VIEW_ONLY
+            },
+            pendingCategoryTarget = pendingCategoryName,
+        )
+    }
+
+    fun dismissSaveConfirmAndKeepEditing() {
+        dragLeaderboardState.value = dragLeaderboardState.value.copy(
+            showSaveConfirmDialog = false,
+            pendingExitAction = EditExitAction.NONE,
+            pendingCategoryTarget = null,
+        )
+    }
+
+    fun consumeCompletedCategoryTarget() {
+        if (dragLeaderboardState.value.completedCategoryTarget != null) {
+            dragLeaderboardState.value = dragLeaderboardState.value.copy(completedCategoryTarget = null)
+        }
     }
 
     fun locateTrackInFullList(trackId: String) {
@@ -620,7 +720,7 @@ class RankingsViewModel(
         dragLeaderboardState.value = dragLeaderboardState.value.copy(transientNotice = null)
     }
 
-    fun commitDragReorder(
+    fun stageDragReorder(
         visibleSnapshot: List<RankedTrackRow>,
         fromIndex: Int,
         toIndex: Int,
@@ -636,58 +736,170 @@ class RankingsViewModel(
             emitTransientNotice("Locked to Pure Elo for Edit Order — please drag again.")
             return
         }
-        val entities = visibleSnapshot.map { it.entity }
-        val result = DragRankEloEngine.computeDragReorder(
-            visibleTracks = entities,
+
+        val current = dragLeaderboardState.value
+        val visibleEntities = visibleSnapshot.map { it.entity }
+        val allTracksSource = current.stagedSession?.let {
+            EditModeReorderSession.applyOverlay(it.baselineTracks, it.overlaidById)
+        } ?: latestAllTracksPureElo.ifEmpty { uiState.value.displayedTracks.map { it.entity } }
+
+        val updatedSession = EditModeReorderSession.applyDrag(
+            existingSession = current.stagedSession,
+            allDbTracksPureElo = allTracksSource,
+            visibleTracks = visibleEntities,
             fromIndex = fromIndex,
             toIndex = toIndex,
         ) ?: return
 
+        val summaries = EditModeReorderSession.buildMoveSummaries(updatedSession)
+        val previewDeltas = summaries.associate { it.trackId to it.eloDelta }
+        val movedId = visibleEntities.getOrNull(fromIndex)?.trackId
+
+        dragLeaderboardState.value = current.copy(
+            stagedSession = updatedSession,
+            highlightedTrackId = movedId,
+            recentDeltaByTrackId = previewDeltas,
+        )
+    }
+
+    /**
+     * Stages drag-and-drop moves cleanly in memory when in Edit Order mode so users can review
+     * and confirm Save / Back to Editing / Discard before writing to Room.
+     */
+    fun commitDragReorder(
+        visibleSnapshot: List<RankedTrackRow>,
+        fromIndex: Int,
+        toIndex: Int,
+    ) {
+        stageDragReorder(visibleSnapshot, fromIndex, toIndex)
+    }
+
+    fun confirmSaveStagedEdits() {
+        val current = dragLeaderboardState.value
+        if (current.isCommitting) return
+        val session = current.stagedSession
+        val payload = EditModeReorderSession.buildCommitPayload(session)
+        val exitAction = current.pendingExitAction
+        val categoryTarget = current.pendingCategoryTarget
+
+        if (payload == null) {
+            dragLeaderboardState.value = current.copy(
+                stagedSession = null,
+                showSaveConfirmDialog = false,
+                isEditMode = false,
+                recentDeltaByTrackId = emptyMap(),
+                pendingExitAction = EditExitAction.NONE,
+                pendingCategoryTarget = null,
+                completedCategoryTarget = if (exitAction == EditExitAction.SWITCH_TO_CATEGORY) categoryTarget else null,
+            )
+            if (exitAction == EditExitAction.EFFECTIVE_SCORE) {
+                sortMode.value = RankingsSortMode.EFFECTIVE_SCORE
+            }
+            return
+        }
+
         viewModelScope.launch {
-            dragLeaderboardState.value = dragLeaderboardState.value.copy(isCommitting = true)
+            dragLeaderboardState.value = current.copy(isCommitting = true)
             try {
                 val insertedLogIds = withContext(Dispatchers.IO) {
                     container.rankerDao.applyDragReorder(
-                        updatedTracks = result.updatedTracks,
-                        logs = result.logs,
+                        updatedTracks = payload.updatedTracks,
+                        logs = payload.logs,
                     )
                 }
-                val movedTrack = result.movedTrackAfter
-                val deltaRounded = result.movedDeltaElo.roundToInt()
-                val signedText = if (deltaRounded >= 0) "+$deltaRounded" else "$deltaRounded"
                 val undoSnapshot = DragUndoSnapshot(
-                    movedTrackId = movedTrack.trackId,
-                    movedTrackTitle = movedTrack.title,
-                    previousTracks = result.previousTracks,
+                    movedTrackId = payload.primaryMovedTrackId,
+                    movedTrackTitle = if (payload.summaries.size == 1) {
+                        payload.primaryMovedTitle
+                    } else {
+                        "${payload.summaries.size} edited songs"
+                    },
+                    previousTracks = payload.previousTracks,
                     insertedLogIds = insertedLogIds,
-                    movedDeltaElo = result.movedDeltaElo,
+                    movedDeltaElo = payload.primaryMovedDeltaElo,
                 )
-                val nudgeSuffix = if (result.nudgedPassedCount > 0) {
-                    " · nudged ${result.nudgedPassedCount}"
+                val summaryMsg = if (payload.summaries.size == 1) {
+                    val m = payload.summaries.first()
+                    val deltaRounded = m.eloDelta.roundToInt()
+                    val signedText = if (deltaRounded >= 0) "+$deltaRounded" else "$deltaRounded"
+                    "Saved \"${m.title}\" (#${m.beforeRank} → #${m.afterRank}, $signedText Elo)"
                 } else {
-                    ""
+                    "Saved ${payload.summaries.size} dragged song moves."
+                }
+                if (exitAction == EditExitAction.EFFECTIVE_SCORE) {
+                    sortMode.value = RankingsSortMode.EFFECTIVE_SCORE
                 }
                 dragLeaderboardState.value = dragLeaderboardState.value.copy(
                     isCommitting = false,
+                    isEditMode = false,
+                    stagedSession = null,
+                    showSaveConfirmDialog = false,
+                    pendingExitAction = EditExitAction.NONE,
+                    pendingCategoryTarget = null,
+                    completedCategoryTarget = if (exitAction == EditExitAction.SWITCH_TO_CATEGORY) categoryTarget else null,
                     lastUndoSnapshot = undoSnapshot,
-                    highlightedTrackId = movedTrack.trackId,
-                    recentDeltaByTrackId = mapOf(movedTrack.trackId to result.movedDeltaElo),
+                    highlightedTrackId = payload.primaryMovedTrackId,
+                    recentDeltaByTrackId = payload.summaries.associate { it.trackId to it.eloDelta },
                     transientNotice = RankingsTransientNotice(
                         id = noticeIdGen.incrementAndGet(),
-                        message = "Moved \"${movedTrack.title}\" ($signedText Elo$nudgeSuffix)",
+                        message = summaryMsg,
                         showUndoAction = true,
                     ),
                 )
             } catch (err: Exception) {
                 dragLeaderboardState.value = dragLeaderboardState.value.copy(isCommitting = false)
-                emitTransientNotice(err.message ?: "Failed to save drag-to-rank update.")
+                emitTransientNotice(err.message ?: "Failed to save ranking changes.")
             }
         }
     }
 
+    fun discardStagedEditsAndExit() {
+        val current = dragLeaderboardState.value
+        if (current.isCommitting) return
+        val exitAction = current.pendingExitAction
+        val categoryTarget = current.pendingCategoryTarget
+        if (exitAction == EditExitAction.EFFECTIVE_SCORE) {
+            sortMode.value = RankingsSortMode.EFFECTIVE_SCORE
+        }
+        dragLeaderboardState.value = current.copy(
+            isEditMode = false,
+            stagedSession = null,
+            showSaveConfirmDialog = false,
+            recentDeltaByTrackId = emptyMap(),
+            highlightedTrackId = null,
+            pendingExitAction = EditExitAction.NONE,
+            pendingCategoryTarget = null,
+            completedCategoryTarget = if (exitAction == EditExitAction.SWITCH_TO_CATEGORY) categoryTarget else null,
+            transientNotice = RankingsTransientNotice(
+                id = noticeIdGen.incrementAndGet(),
+                message = "Discarded unsaved ranking edits.",
+                showUndoAction = false,
+            ),
+        )
+    }
+
     fun undoLastDragReorder() {
-        val snapshot = dragLeaderboardState.value.lastUndoSnapshot ?: return
-        if (dragLeaderboardState.value.isCommitting) return
+        val current = dragLeaderboardState.value
+        if (current.isCommitting) return
+        // While editing with staged moves, Undo pops the latest drag in memory (0 DB writes)
+        if (current.isEditMode && current.stagedSession != null) {
+            val popped = EditModeReorderSession.undoLastDrag(current.stagedSession)
+            val nextDeltas = EditModeReorderSession.buildMoveSummaries(popped)
+                .associate { it.trackId to it.eloDelta }
+            dragLeaderboardState.value = current.copy(
+                stagedSession = popped,
+                recentDeltaByTrackId = nextDeltas,
+                highlightedTrackId = null,
+                transientNotice = RankingsTransientNotice(
+                    id = noticeIdGen.incrementAndGet(),
+                    message = "Undid last staged drag.",
+                    showUndoAction = false,
+                ),
+            )
+            return
+        }
+
+        val snapshot = current.lastUndoSnapshot ?: return
         viewModelScope.launch {
             dragLeaderboardState.value = dragLeaderboardState.value.copy(isCommitting = true)
             try {

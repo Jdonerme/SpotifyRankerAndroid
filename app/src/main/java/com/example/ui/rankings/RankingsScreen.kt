@@ -1,5 +1,6 @@
 package com.example.ui.rankings
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -334,13 +335,37 @@ fun RankingsScreen(
         lazyListState = lazyListState,
         keyOf = { it.entity.trackId },
         onCommit = { snapshot, fromIndex, toIndex ->
-            viewModel.commitDragReorder(snapshot, fromIndex, toIndex)
+            viewModel.stageDragReorder(snapshot, fromIndex, toIndex)
         },
     )
 
     val isEditMode = state.dragState.isEditMode && state.sortMode == RankingsSortMode.PURE_ELO && !isDbFrozen
     val isFiltered = state.searchQuery.isNotBlank() || state.selectedTier != TierFilter.ALL
     val renderedTracks = dragController.activeRows(state.displayedTracks)
+
+    BackHandler(enabled = selectedCategory == RankingCategoryTab.SONGS && isEditMode && state.dragState.hasPendingEdits) {
+        viewModel.requestOpenSaveConfirm()
+    }
+
+    LaunchedEffect(state.dragState.completedCategoryTarget) {
+        val targetName = state.dragState.completedCategoryTarget ?: return@LaunchedEffect
+        val targetTab = RankingCategoryTab.entries.firstOrNull { it.name == targetName }
+        if (targetTab != null) {
+            selectedCategory = targetTab
+            favoriteEntitiesViewModel.closeLeaderboardSubView()
+        }
+        viewModel.consumeCompletedCategoryTarget()
+    }
+
+    if (state.dragState.showSaveConfirmDialog) {
+        EditOrderConfirmDialog(
+            moves = state.dragState.stagedMoveSummaries,
+            isCommitting = state.dragState.isCommitting,
+            onSave = { viewModel.confirmSaveStagedEdits() },
+            onBackToEditing = { viewModel.dismissSaveConfirmAndKeepEditing() },
+            onDiscard = { viewModel.discardStagedEditsAndExit() },
+        )
+    }
 
     detailTrackRow?.let { selectedRow ->
         TrackDetailBottomSheet(
@@ -390,9 +415,10 @@ fun RankingsScreen(
         }
     }
 
-    // Auto-fade highlight & delta pill after drop or Locate jump
-    LaunchedEffect(state.dragState.highlightedTrackId) {
+    // Auto-fade highlight & delta pill after drop or Locate jump (keep preview delta pills visible while editing)
+    LaunchedEffect(state.dragState.highlightedTrackId, state.dragState.isEditMode) {
         val highlighted = state.dragState.highlightedTrackId ?: return@LaunchedEffect
+        if (state.dragState.isEditMode) return@LaunchedEffect
         delay(2600L)
         viewModel.clearRowHighlight(highlighted)
     }
@@ -630,9 +656,13 @@ fun RankingsScreen(
             item(key = "category_subtabs") {
                 RankingCategorySubTabBar(
                     selected = selectedCategory,
-                    onSelect = {
-                        selectedCategory = it
-                        favoriteEntitiesViewModel.closeLeaderboardSubView()
+                    onSelect = { target ->
+                        if (target != RankingCategoryTab.SONGS && isEditMode && state.dragState.hasPendingEdits) {
+                            viewModel.requestOpenSaveConfirm(pendingCategoryName = target.name)
+                        } else {
+                            selectedCategory = target
+                            favoriteEntitiesViewModel.closeLeaderboardSubView()
+                        }
                     },
                     testTagPrefix = "leaderboard_subtab",
                 )
@@ -948,14 +978,16 @@ fun RankingsScreen(
                                 }
                             }
                         }
-                        // View-Only / Edit Order safety lock + inline Undo button
+                        // View-Only / Edit Order safety lock + inline Save & Undo buttons
                         LeaderboardEditModeBar(
                             isEditMode = isEditMode,
                             isDbFrozen = isDbFrozen,
-                            canUndo = state.dragState.lastUndoSnapshot != null,
+                            canUndo = state.dragState.canUndo,
                             isFiltered = isFiltered,
                             onToggleEditMode = { viewModel.setEditModeEnabled(it) },
                             onUndo = { viewModel.undoLastDragReorder() },
+                            pendingChangeCount = state.dragState.stagedMoveSummaries.size,
+                            onSaveEdits = { viewModel.requestOpenSaveConfirm() },
                         )
 
                         // Phase 3 Sort Mode Toggle (Pure Elo vs Dynamic Effective Score)

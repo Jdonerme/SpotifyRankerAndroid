@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.MyLocation
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.Button
@@ -372,6 +373,8 @@ fun LeaderboardEditModeBar(
     onUndo: () -> Unit,
     editHintText: String? = null,
     testTagPrefix: String = "leaderboard",
+    pendingChangeCount: Int = 0,
+    onSaveEdits: (() -> Unit)? = null,
 ) {
     val studio = LocalStudioColors.current
 
@@ -473,6 +476,28 @@ fun LeaderboardEditModeBar(
                 }
             }
 
+            if (isEditMode && pendingChangeCount > 0 && onSaveEdits != null) {
+                Button(
+                    onClick = onSaveEdits,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = studio.emerald,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("${testTagPrefix}_save_edits_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "Save pending rank changes",
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Save ($pendingChangeCount)", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
             if (canUndo) {
                 OutlinedButton(
                     onClick = onUndo,
@@ -506,10 +531,13 @@ fun LeaderboardEditModeBar(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    text = editHintText ?: if (isFiltered) {
-                        "Edit Order active (Pure Elo) · Drag handles to reorder within filtered matches, or tap Locate to jump to the full Leaderboard."
-                    } else {
-                        "Edit Order active (Pure Elo) · Drag handles to place an item between neighbors. Hold near the top or bottom edge to auto-scroll."
+                    text = editHintText ?: when {
+                        pendingChangeCount > 0 ->
+                            "$pendingChangeCount unsaved ${if (pendingChangeCount == 1) "move" else "moves"} · Drag more songs, or tap Save / View Only to confirm."
+                        isFiltered ->
+                            "Edit Order active (Pure Elo) · Drag handles to reorder within filtered matches. Changes save when you confirm."
+                        else ->
+                            "Edit Order active (Pure Elo) · Drag handles to reorder. Changes are staged until you confirm Save."
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = studio.emerald,
