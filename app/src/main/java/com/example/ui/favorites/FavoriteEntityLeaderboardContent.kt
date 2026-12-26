@@ -1135,10 +1135,8 @@ private fun FavoriteEntityDetailBottomSheet(
 
             val metrics = row.scoreMetrics
             if (isAlbum) {
-                val presenceValue = if (metrics.totalAlbumTracks != null && metrics.roundedPresencePercent != null) {
-                    "${metrics.rankedSongCount}/${metrics.totalAlbumTracks} (${metrics.roundedPresencePercent}%)"
-                } else if (metrics.hasLibrarySongs) {
-                    "${metrics.rankedSongCount} songs"
+                val presenceValue = if (metrics.hasLibrarySongs) {
+                    metrics.formatAlbumPresenceLabel()
                 } else {
                     "—"
                 }
@@ -1166,7 +1164,7 @@ private fun FavoriteEntityDetailBottomSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     DetailMetricTile(
-                        label = "Avg Song Elo",
+                        label = if (metrics.bonusTrackCount > 0) "Core Avg Elo" else "Avg Song Elo",
                         value = if (metrics.hasLibrarySongs) "${metrics.roundedAvgSongElo}" else "—",
                         accentColor = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f),

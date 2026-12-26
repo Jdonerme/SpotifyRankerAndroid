@@ -18,6 +18,7 @@ data class EntityScoreMetrics(
     val rankedSongCount: Int,
     val totalAlbumTracks: Int? = null,
     val presencePercent: Double? = null,
+    val bonusTrackCount: Int = 0,
     val smoothedAvgElo: Double? = null,
     val depthBonus: Double? = null,
 ) {
@@ -34,13 +35,18 @@ data class EntityScoreMetrics(
         get() = presencePercent?.roundToInt()?.coerceIn(0, 100)
 
     /**
-     * Compact fraction + percentage label for Album UI surfaces, e.g. "8/10 (80%)" or "4 songs".
+     * Compact fraction + percentage label for Album UI surfaces, e.g. "8/10 (80%)",
+     * "10/10 (100%) +7 bonus", or "4 songs".
      */
     fun formatAlbumPresenceLabel(): String {
         val total = totalAlbumTracks
         val pct = roundedPresencePercent
         return if (total != null && total > 0 && pct != null) {
-            "$rankedSongCount/$total ($pct%)"
+            if (bonusTrackCount > 0) {
+                "$total/$total (100%) +$bonusTrackCount bonus"
+            } else {
+                "$rankedSongCount/$total ($pct%)"
+            }
         } else if (rankedSongCount > 0) {
             "$rankedSongCount ${if (rankedSongCount == 1) "song" else "songs"}"
         } else {
@@ -55,7 +61,11 @@ data class EntityScoreMetrics(
         FavoriteEntityType.ALBUM -> {
             val pct = roundedPresencePercent
             if (pct != null) {
-                "Album Score $roundedScore · $pct%"
+                if (bonusTrackCount > 0) {
+                    "Album Score $roundedScore · 100% +$bonusTrackCount"
+                } else {
+                    "Album Score $roundedScore · $pct%"
+                }
             } else {
                 "Album Score $roundedScore"
             }
@@ -83,19 +93,23 @@ data class EntityScoreMetrics(
 /**
  * Pure, deterministic calculator for Album Score and Artist Score.
  *
- * - **Album Score** (Baseline-Scaled Presence):
- *   Scales the album's Elo lift above the 1000 Tier-4 baseline by its library presence ratio,
- *   using a gentle 6-track EP confidence floor so 2–4 track singles/EPs do not dominate full LPs:
- *     `effRatio = (rankedSongs / max(totalAlbumTracks, 6)).coerceIn(0.0, 1.0)`
- *     `albumScore = 1000 + effRatio * (avgSongElo - 1000)`
+ * - **Album Score** (Canonical Core + Bonus-Safe Presence):
+ *   Deduplicates cross-edition duplicate songs by normalized title, resolves the canonical core LP
+ *   track count (preferring the smallest non-deluxe LP edition even when saved bonus tracks exceed
+ *   it, with a 14-track standard-LP cap when every saved track comes from an expanded/deluxe
+ *   edition), applies a 6-track EP floor, and averages the top `coreTotal` tracks when bonus
+ *   tracks exceed the core track count so demos/B-sides never drag down a 100% album:
+ *     `effRatio = (uniqueSongs / max(coreTotal, 6)).coerceIn(0.0, 1.0)`
+ *     `albumScore = 1000 + effRatio * (coreAvgSongElo - 1000)`
  *
  * - **Artist Score** (Bayesian Quality + Quality-Weighted Logarithmic Depth):
- *   Applies Bayesian smoothing toward a neutral 1300 prior (`m = 3` songs) to damp 2-song flukes,
- *   then adds a diminishing-returns catalog depth bonus scaled by smoothed quality above baseline
- *   so large mediocre catalogs never outrank elite catalogs:
- *     `smoothedAvg = (sumSongElo + 3 * 1300) / (k + 3)`
+ *   Applies Bayesian smoothing toward a neutral 1300 prior (`m = 4` songs) to damp small-catalog
+ *   outliers, then adds a diminishing-returns catalog depth bonus scaled by smoothed quality above
+ *   baseline so deep catalogs with strong songs and lower-tier deep cuts are rewarded without
+ *   letting mediocre volume outrank elite catalogs:
+ *     `smoothedAvg = (sumSongElo + 4 * 1300) / (k + 4)`
  *     `qualityFactor = ((smoothedAvg - 1000) / 600).coerceIn(0.25, 1.15)`
- *     `depthBonus = min(150, 45 * ln(1 + k)) * qualityFactor`
+ *     `depthBonus = min(220, 58 * ln(1 + k)) * qualityFactor`
  *     `artistScore = (smoothedAvg + depthBonus).coerceIn(1000, 2000)`
  */
 object EntityScoreCalculator {
@@ -105,33 +119,91 @@ object EntityScoreCalculator {
 
     const val ALBUM_EP_FLOOR_TRACKS = 6
     const val ALBUM_FALLBACK_DENOMINATOR = 10
+    const val ALBUM_DELUXE_CORE_CAP_TRACKS = 14
 
-    const val ARTIST_PRIOR_WEIGHT = 3.0
+    const val ARTIST_PRIOR_WEIGHT = 4.0
     const val ARTIST_PRIOR_ELO = 1300.0
-    const val ARTIST_DEPTH_K = 45.0
-    const val ARTIST_MAX_DEPTH_BONUS = 150.0
+    const val ARTIST_DEPTH_K = 58.0
+    const val ARTIST_MAX_DEPTH_BONUS = 220.0
+
+    private data class AlbumEditionCandidate(
+        val totalTracks: Int,
+        val isExpanded: Boolean,
+        val isSingleOrEp: Boolean,
+    )
 
     /**
-     * Resolves the canonical `totalAlbumTracks` for an edition-merged album bucket.
+     * Deduplicates tracks within an edition-merged album bucket by normalized song title,
+     * keeping the highest-Elo copy if the same song was saved on both Standard and Deluxe.
+     */
+    fun deduplicateAlbumTracks(tracks: List<TrackEloEntity>): List<TrackEloEntity> {
+        if (tracks.size <= 1) return tracks
+        val bestByTitle = LinkedHashMap<String, TrackEloEntity>(tracks.size)
+        for (track in tracks) {
+            val titleKey = FavoriteEntityNormalizer.normalizeTrackTitleKey(track.title)
+            val existing = bestByTitle[titleKey]
+            if (existing == null ||
+                track.elo > existing.elo ||
+                (track.elo == existing.elo && track.matchCount > existing.matchCount)
+            ) {
+                bestByTitle[titleKey] = track
+            }
+        }
+        return bestByTitle.values.toList()
+    }
+
+    /**
+     * Resolves the canonical core LP `totalAlbumTracks` for an edition-merged album bucket.
      *
-     * Because Standard and Deluxe/Remaster variants merge under one base album key, picking the
-     * minimum valid `totalTracks >= rankedSongCount` avoids penalizing a 10-track standard LP
-     * when one saved track happens to come from a 32-track Super Deluxe reissue.
+     * Rules:
+     * 1. Inspect all editions present in the bucket (ignoring `< 6`-track singles or explicitly
+     *    tagged Single/EP releases whenever an LP-sized edition exists).
+     * 2. Prefer the smallest non-expanded LP edition — even when `savedTracks > standardTotal`
+     *    (e.g., 10 Standard tracks + 7 Deluxe bonus tracks still resolves to core `10`, never `36`).
+     * 3. If every LP edition in the bucket is explicitly tagged Deluxe/Expanded/Anniversary/etc.,
+     *    cap the core denominator at [ALBUM_DELUXE_CORE_CAP_TRACKS] (14) so deluxe-only listeners
+     *    aren't penalized by bloated 36-track reissues while genuine untagged double LPs keep their
+     *    true track count.
      */
     fun resolveTotalAlbumTracks(
         tracks: List<TrackEloEntity>,
         fallbackTotalTracks: Int? = null,
     ): Int? {
-        val rankedCount = tracks.size
-        val candidates = buildList {
+        val editions = buildList {
             for (t in tracks) {
-                t.albumTotalTracks?.takeIf { it > 0 }?.let { add(it) }
+                val total = t.albumTotalTracks?.takeIf { it > 0 } ?: continue
+                add(
+                    AlbumEditionCandidate(
+                        totalTracks = total,
+                        isExpanded = FavoriteEntityNormalizer.isExpandedEditionTitle(t.albumName),
+                        isSingleOrEp = FavoriteEntityNormalizer.isSingleOrEpTitle(t.albumName),
+                    ),
+                )
             }
-            fallbackTotalTracks?.takeIf { it > 0 }?.let { add(it) }
+            if (isEmpty()) {
+                fallbackTotalTracks?.takeIf { it > 0 }?.let { total ->
+                    add(
+                        AlbumEditionCandidate(
+                            totalTracks = total,
+                            isExpanded = false,
+                            isSingleOrEp = false,
+                        ),
+                    )
+                }
+            }
         }
-        if (candidates.isEmpty()) return null
-        return candidates.filter { it >= rankedCount }.minOrNull()
-            ?: candidates.max()
+        if (editions.isEmpty()) return null
+
+        val lpEditions = editions.filter { it.totalTracks >= ALBUM_EP_FLOOR_TRACKS && !it.isSingleOrEp }
+        if (lpEditions.isNotEmpty()) {
+            val standardLps = lpEditions.filter { !it.isExpanded }
+            if (standardLps.isNotEmpty()) {
+                return standardLps.minOf { it.totalTracks }
+            }
+            val minDeluxeTotal = lpEditions.minOf { it.totalTracks }
+            return min(minDeluxeTotal, ALBUM_DELUXE_CORE_CAP_TRACKS)
+        }
+        return editions.maxOf { it.totalTracks }
     }
 
     fun computeAlbumMetrics(
@@ -147,9 +219,15 @@ object EntityScoreCalculator {
                 rankedSongCount = 0,
                 totalAlbumTracks = validTotal,
                 presencePercent = if (validTotal != null) 0.0 else null,
+                bonusTrackCount = 0,
             )
         }
 
+        val bonusCount = if (validTotal != null && rankedSongCount > validTotal) {
+            rankedSongCount - validTotal
+        } else {
+            0
+        }
         val rawPresenceRatio = validTotal?.let {
             (rankedSongCount.toDouble() / it.toDouble()).coerceIn(0.0, 1.0)
         }
@@ -173,6 +251,7 @@ object EntityScoreCalculator {
             rankedSongCount = rankedSongCount,
             totalAlbumTracks = validTotal,
             presencePercent = rawPresenceRatio?.times(100.0),
+            bonusTrackCount = bonusCount,
         )
     }
 
@@ -180,19 +259,29 @@ object EntityScoreCalculator {
         tracks: List<TrackEloEntity>,
         fallbackTotalTracks: Int? = null,
     ): EntityScoreMetrics {
-        val resolvedTotal = resolveTotalAlbumTracks(tracks, fallbackTotalTracks)
+        val resolvedCoreTotal = resolveTotalAlbumTracks(tracks, fallbackTotalTracks)
         if (tracks.isEmpty()) {
             return computeAlbumMetrics(
                 rankedSongCount = 0,
                 avgSongElo = 0.0,
-                totalAlbumTracks = resolvedTotal,
+                totalAlbumTracks = resolvedCoreTotal,
             )
         }
-        val avg = tracks.map { it.elo }.average()
+        val uniqueTracks = deduplicateAlbumTracks(tracks)
+        val uniqueCount = uniqueTracks.size
+        // When saved bonus/deluxe tracks exceed the canonical core track count, average the top
+        // `coreTotal` tracks so demos/B-sides never drag down a 100% album while elite bonus tracks
+        // can still lift it.
+        val qualityTracks = if (resolvedCoreTotal != null && uniqueCount > resolvedCoreTotal) {
+            uniqueTracks.sortedByDescending { it.elo }.take(resolvedCoreTotal)
+        } else {
+            uniqueTracks
+        }
+        val avg = qualityTracks.map { it.elo }.average()
         return computeAlbumMetrics(
-            rankedSongCount = tracks.size,
+            rankedSongCount = uniqueCount,
             avgSongElo = avg,
-            totalAlbumTracks = resolvedTotal,
+            totalAlbumTracks = resolvedCoreTotal,
         )
     }
 

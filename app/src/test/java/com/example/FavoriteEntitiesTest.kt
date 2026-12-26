@@ -454,19 +454,103 @@ class FavoriteEntitiesTest {
     }
 
     @Test
+    fun albumScoreCanonicalCoreProtectsBonusTracksHandlesSplitEditionsDedupAndDeluxeOnly() {
+        // 1. Pinkerton case: 10/10 Standard (@1750) + 7 lower-Elo Deluxe B-sides/demos (@1450)
+        // Must stay 10/10 (100%) +7 bonus and NOT drop avgSongElo below the top 10 core tracks!
+        val pinkertonStandard = (1..10).map { i ->
+            makeTrack("std_$i", "Core Song $i", listOf("Weezer"), "Pinkerton", elo = 1750.0, albumTotalTracks = 10)
+        }
+        val pinkertonDeluxeBonus = (1..7).map { i ->
+            makeTrack("dlx_$i", "Bonus Demo $i", listOf("Weezer"), "Pinkerton (Deluxe Edition)", elo = 1450.0, albumTotalTracks = 36)
+        }
+        val pinkertonMetrics = EntityScoreCalculator.computeAlbumMetrics(pinkertonStandard + pinkertonDeluxeBonus)
+        assertEquals(10, pinkertonMetrics.totalAlbumTracks)
+        assertEquals(17, pinkertonMetrics.rankedSongCount)
+        assertEquals(7, pinkertonMetrics.bonusTrackCount)
+        assertEquals(100.0, pinkertonMetrics.presencePercent!!, 0.01)
+        assertEquals(1750.0, pinkertonMetrics.avgSongElo, 0.01)
+        assertEquals(1750.0, pinkertonMetrics.score, 0.01)
+        assertEquals("10/10 (100%) +7 bonus", pinkertonMetrics.formatAlbumPresenceLabel())
+
+        // Adding an elite bonus track (1850) lifts the top-10 core avg instead of being ignored
+        val withEliteBonus = EntityScoreCalculator.computeAlbumMetrics(
+            pinkertonStandard + pinkertonDeluxeBonus + makeTrack(
+                "dlx_gem",
+                "Devotion",
+                listOf("Weezer"),
+                "Pinkerton (Deluxe Edition)",
+                elo = 1850.0,
+                albumTotalTracks = 36,
+            ),
+        )
+        assertEquals(1760.0, withEliteBonus.avgSongElo, 0.01)
+        assertEquals(1760.0, withEliteBonus.score, 0.01)
+
+        // 2. Split-edition case: 6 from Standard (10) + 4 different songs from Deluxe (36) -> 10/10 (100%)
+        val splitTracks = (1..6).map { i ->
+            makeTrack("s_$i", "Song $i", listOf("Weezer"), "Pinkerton", elo = 1700.0, albumTotalTracks = 10)
+        } + (7..10).map { i ->
+            makeTrack("d_$i", "Song $i", listOf("Weezer"), "Pinkerton (Deluxe Edition)", elo = 1700.0, albumTotalTracks = 36)
+        }
+        val splitMetrics = EntityScoreCalculator.computeAlbumMetrics(splitTracks)
+        assertEquals(10, splitMetrics.totalAlbumTracks)
+        assertEquals(10, splitMetrics.rankedSongCount)
+        assertEquals(0, splitMetrics.bonusTrackCount)
+        assertEquals(100.0, splitMetrics.presencePercent!!, 0.01)
+        assertEquals(1700.0, splitMetrics.score, 0.01)
+
+        // 3. Duplicate song saved on both Standard & Deluxe counts once (keeps higher Elo)
+        val duplicatedTracks = (1..5).map { i ->
+            makeTrack("std_dup_$i", "Song $i", listOf("Weezer"), "Pinkerton", elo = 1600.0, albumTotalTracks = 10)
+        } + (1..5).map { i ->
+            makeTrack("dlx_dup_$i", "Song $i (2010 Remaster)", listOf("Weezer"), "Pinkerton (Deluxe Edition)", elo = 1700.0, albumTotalTracks = 36)
+        }
+        val dedupMetrics = EntityScoreCalculator.computeAlbumMetrics(duplicatedTracks)
+        assertEquals(10, dedupMetrics.totalAlbumTracks)
+        assertEquals(5, dedupMetrics.rankedSongCount)
+        assertEquals(50.0, dedupMetrics.presencePercent!!, 0.01)
+        assertEquals(1700.0, dedupMetrics.avgSongElo, 0.01)
+
+        // 4. Deluxe-only library (17/36 all from Deluxe, 0 from Standard) caps core at 14 -> 100% +3 bonus
+        val deluxeOnly17 = (1..17).map { i ->
+            makeTrack("only_dlx_$i", "Track $i", listOf("Weezer"), "Pinkerton (Deluxe Edition)", elo = 1720.0, albumTotalTracks = 36)
+        }
+        val deluxeOnlyMetrics = EntityScoreCalculator.computeAlbumMetrics(deluxeOnly17)
+        assertEquals(14, deluxeOnlyMetrics.totalAlbumTracks)
+        assertEquals(17, deluxeOnlyMetrics.rankedSongCount)
+        assertEquals(3, deluxeOnlyMetrics.bonusTrackCount)
+        assertEquals(100.0, deluxeOnlyMetrics.presencePercent!!, 0.01)
+        assertEquals("14/14 (100%) +3 bonus", deluxeOnlyMetrics.formatAlbumPresenceLabel())
+
+        // Genuine untagged 26-track double album keeps its true 26-track denominator
+        val doubleLpTracks = (1..13).map { i ->
+            makeTrack("wall_$i", "Brick $i", listOf("Pink Floyd"), "The Wall", elo = 1700.0, albumTotalTracks = 26)
+        }
+        val doubleLpMetrics = EntityScoreCalculator.computeAlbumMetrics(doubleLpTracks)
+        assertEquals(26, doubleLpMetrics.totalAlbumTracks)
+        assertEquals(50.0, doubleLpMetrics.presencePercent!!, 0.01)
+    }
+
+    @Test
     fun artistScoreRewardsQualityAndCatalogDepthWithoutLettingMediocreVolumeWin() {
         val staple = EntityScoreCalculator.computeArtistMetrics(rankedSongCount = 18, avgSongElo = 1700.0)
         val focusedFav = EntityScoreCalculator.computeArtistMetrics(rankedSongCount = 8, avgSongElo = 1750.0)
+        val deepMixedTiers = EntityScoreCalculator.computeArtistMetrics(rankedSongCount = 30, avgSongElo = 1550.0)
+        val smallElite = EntityScoreCalculator.computeArtistMetrics(rankedSongCount = 5, avgSongElo = 1750.0)
         val emerging = EntityScoreCalculator.computeArtistMetrics(rankedSongCount = 3, avgSongElo = 1800.0)
         val prolificMid = EntityScoreCalculator.computeArtistMetrics(rankedSongCount = 30, avgSongElo = 1220.0)
 
         assertTrue("Staple artist (${staple.score}) should outrank focused favorite (${focusedFav.score})", staple.score > focusedFav.score)
-        assertTrue("Focused favorite (${focusedFav.score}) should outrank 3-song emerging (${emerging.score})", focusedFav.score > emerging.score)
+        assertTrue("Focused favorite (${focusedFav.score}) should outrank deep mixed-tier (${deepMixedTiers.score})", focusedFav.score > deepMixedTiers.score)
+        assertTrue("30-song deep catalog (${deepMixedTiers.score}) should outrank 5-song elite (${smallElite.score})", deepMixedTiers.score > smallElite.score)
+        assertTrue("5-song elite (${smallElite.score}) should outrank 3-song emerging (${emerging.score})", smallElite.score > emerging.score)
         assertTrue("3-song elite (${emerging.score}) should outrank 30-song mediocre (${prolificMid.score})", emerging.score > prolificMid.score)
-        assertEquals(1785, staple.roundedScore)
-        assertEquals(1731, focusedFav.roundedScore)
-        assertEquals(1607, emerging.roundedScore)
-        assertEquals(1284, prolificMid.roundedScore)
+        assertEquals(1806, staple.roundedScore)
+        assertEquals(1727, focusedFav.roundedScore)
+        assertEquals(1693, deepMixedTiers.roundedScore)
+        assertEquals(1645, smallElite.roundedScore)
+        assertEquals(1583, emerging.roundedScore)
+        assertEquals(1306, prolificMid.roundedScore)
     }
 
     @Test

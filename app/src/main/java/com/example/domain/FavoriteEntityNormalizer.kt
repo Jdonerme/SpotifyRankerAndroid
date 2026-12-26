@@ -67,6 +67,25 @@ object FavoriteEntityNormalizer {
         "ep",
     )
 
+    private val EXPANDED_EDITION_KEYWORDS = listOf(
+        "deluxe",
+        "super deluxe",
+        "expanded",
+        "anniversary",
+        "collector",
+        "bonus",
+        "complete",
+        "legacy edition",
+        "tour edition",
+        "special edition",
+        "platinum",
+        "reissue",
+        "extended",
+        "ultimate",
+        "archive",
+        "box set",
+    )
+
     private val TRAILING_BRACKET_REGEX = Regex("""\s*[\(\[]([^\(\)\[\]]+)[\)\]]\s*$""")
     private val TRAILING_DASH_SUFFIX_REGEX = Regex("""\s+[-–—]\s+([^-–—]+)$""")
     private val NON_ALNUM_REGEX = Regex("""[^a-z0-9]+""")
@@ -180,6 +199,78 @@ object FavoriteEntityNormalizer {
             lower == kw ||
                 lower.contains(kw)
         }
+    }
+
+    private fun extractTrailingEditionTags(rawTitle: String?): List<String> {
+        var current = rawTitle?.trim().orEmpty()
+        if (current.isEmpty()) return emptyList()
+        val tags = mutableListOf<String>()
+        var changed = true
+        var guard = 0
+        while (changed && guard < 6) {
+            changed = false
+            guard++
+
+            val bracketMatch = TRAILING_BRACKET_REGEX.find(current)
+            if (bracketMatch != null) {
+                val inner = bracketMatch.groupValues[1].trim()
+                if (looksLikeEditionTag(inner)) {
+                    val stripped = current.removeRange(bracketMatch.range).trim()
+                    if (stripped.isNotEmpty()) {
+                        tags.add(inner.lowercase(Locale.US))
+                        current = stripped
+                        changed = true
+                        continue
+                    }
+                }
+            }
+
+            val dashMatch = TRAILING_DASH_SUFFIX_REGEX.find(current)
+            if (dashMatch != null) {
+                val suffix = dashMatch.groupValues[1].trim()
+                if (looksLikeEditionTag(suffix)) {
+                    val stripped = current.removeRange(dashMatch.range).trim()
+                    if (stripped.isNotEmpty()) {
+                        tags.add(suffix.lowercase(Locale.US))
+                        current = stripped
+                        changed = true
+                    }
+                }
+            }
+        }
+        return tags
+    }
+
+    /**
+     * Returns true when the raw album title carries an expanded/deluxe edition tag (e.g.
+     * "(Deluxe Edition)", "(10th Anniversary Edition)", "[Super Deluxe]"). Plain remasters or
+     * explicit/clean releases return false because they preserve the standard LP track count.
+     */
+    fun isExpandedEditionTitle(rawAlbumTitle: String?): Boolean {
+        val tags = extractTrailingEditionTags(rawAlbumTitle)
+        if (tags.isEmpty()) return false
+        return tags.any { tag ->
+            EXPANDED_EDITION_KEYWORDS.any { kw -> tag == kw || tag.contains(kw) }
+        }
+    }
+
+    /**
+     * Returns true when the raw album title explicitly carries a trailing "- Single" / "(EP)" tag.
+     */
+    fun isSingleOrEpTitle(rawAlbumTitle: String?): Boolean {
+        val tags = extractTrailingEditionTags(rawAlbumTitle)
+        if (tags.isEmpty()) return false
+        return tags.any { tag -> tag == "single" || tag == "ep" }
+    }
+
+    /**
+     * Normalizes a track title for cross-edition deduplication (e.g., merging Standard and
+     * Remastered/Deluxe copies of the same studio track while keeping Live/Demo/Acoustic distinct).
+     */
+    fun normalizeTrackTitleKey(rawTitle: String): String {
+        val clean = stripEditionSuffixes(rawTitle)
+        val norm = normalizeToken(clean.ifEmpty { rawTitle })
+        return norm.ifEmpty { rawTitle.trim().lowercase(Locale.US) }
     }
 
     fun normalizeToken(raw: String): String {
