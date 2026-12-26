@@ -472,6 +472,7 @@ fun RankingsScreen(
                     state = favoriteState,
                     searchQuery = favoriteSearchQuery,
                     onSelectFilter = { favoriteEntitiesViewModel.selectLeaderboardFilter(it) },
+                    onSelectSortMode = { favoriteEntitiesViewModel.selectLeaderboardSortMode(it) },
                     onSearchChange = { favoriteEntitiesViewModel.updateLeaderboardSearch(it) },
                     onToggleEditMode = { favoriteEntitiesViewModel.setEditMode(it) },
                     onMoveEntity = { rows, from, to ->
@@ -954,37 +955,23 @@ fun RankingsScreen(
                         )
 
                         // Phase 3 Sort Mode Toggle (Pure Elo vs Dynamic Effective Score)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            for (mode in RankingsSortMode.entries) {
+                        LeaderboardSortModeRow(
+                            options = RankingsSortMode.entries.map { mode ->
                                 val label = if (mode == RankingsSortMode.EFFECTIVE_SCORE) {
                                     val p3 = state.settings.phase3Config
                                     "Effective Score (${p3.recentBoostWindowDays}d)"
                                 } else {
                                     mode.label
                                 }
-                                FilterChip(
-                                    selected = state.sortMode == mode,
-                                    onClick = { viewModel.selectSortMode(mode) },
-                                    label = {
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = studio.skyContainer,
-                                        selectedLabelColor = studio.sky,
-                                    ),
-                                    modifier = Modifier.testTag("rankings_sort_${mode.name.lowercase()}"),
+                                LeaderboardSortOption(
+                                    value = mode,
+                                    label = label,
+                                    testTag = "rankings_sort_${mode.name.lowercase()}",
                                 )
-                            }
-                        }
+                            },
+                            selected = state.sortMode,
+                            onSelect = { viewModel.selectSortMode(it) },
+                        )
                     }
                 }
 

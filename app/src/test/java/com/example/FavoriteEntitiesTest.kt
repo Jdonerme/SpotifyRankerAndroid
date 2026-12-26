@@ -17,6 +17,8 @@ import com.example.domain.FavoriteEntitySyncEngine
 import com.example.domain.FavoriteSuggestionAction
 import com.example.domain.IndexedPlaylistItem
 import com.example.domain.Tier1ReorderEngine
+import com.example.ui.favorites.EntityLeaderboardSortMode
+import com.example.ui.favorites.FavoriteEntitiesUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -525,5 +527,99 @@ class FavoriteEntitiesTest {
         assertTrue(twoHitCandidate.elo < bottomPlaylistAlbum.elo - 250.0)
         assertEquals(10, fullCandidate.totalAlbumTracks)
         assertEquals(10, twoHitCandidate.totalAlbumTracks)
+    }
+
+    @Test
+    fun leaderboardSortModeSwitchesBetweenPureEloAndEntityScoreForAlbumsAndArtists() {
+        val highEloTwoHitAlbum = FavoriteEntityElo(
+            entityKey = "album_high_elo",
+            entityType = FavoriteEntityType.ALBUM.dbValue,
+            displayName = "High Elo Two-Hit",
+            subtitle = "Band A",
+            inPlaylist = true,
+            elo = 1850.0,
+            baseElo = 1850.0,
+            rankedSongCount = 2,
+            totalAlbumTracks = 10,
+            avgSongElo = 1750.0,
+            updatedAt = 1L,
+        )
+        val highScoreClassicAlbum = FavoriteEntityElo(
+            entityKey = "album_high_score",
+            entityType = FavoriteEntityType.ALBUM.dbValue,
+            displayName = "Classic Full LP",
+            subtitle = "Band B",
+            inPlaylist = false,
+            elo = 1600.0,
+            baseElo = 1600.0,
+            rankedSongCount = 10,
+            totalAlbumTracks = 10,
+            avgSongElo = 1780.0,
+            updatedAt = 1L,
+        )
+        val zeroSongLegacyAlbum = FavoriteEntityElo(
+            entityKey = "album_zero_songs",
+            entityType = FavoriteEntityType.ALBUM.dbValue,
+            displayName = "Legacy External LP",
+            subtitle = "Band C",
+            inPlaylist = true,
+            elo = 1720.0,
+            baseElo = 1720.0,
+            rankedSongCount = 0,
+            totalAlbumTracks = 10,
+            avgSongElo = 1500.0,
+            updatedAt = 1L,
+        )
+
+        val highEloArtist = FavoriteEntityElo(
+            entityKey = "artist_high_elo",
+            entityType = FavoriteEntityType.ARTIST.dbValue,
+            displayName = "Legacy Favorite",
+            inPlaylist = true,
+            elo = 1820.0,
+            baseElo = 1820.0,
+            rankedSongCount = 4,
+            avgSongElo = 1580.0,
+            updatedAt = 1L,
+        )
+        val highScoreArtist = FavoriteEntityElo(
+            entityKey = "artist_high_score",
+            entityType = FavoriteEntityType.ARTIST.dbValue,
+            displayName = "Deep Catalog Star",
+            inPlaylist = false,
+            elo = 1640.0,
+            baseElo = 1640.0,
+            rankedSongCount = 20,
+            avgSongElo = 1740.0,
+            updatedAt = 1L,
+        )
+
+        val pureState = FavoriteEntitiesUiState(
+            albums = listOf(highScoreClassicAlbum, zeroSongLegacyAlbum, highEloTwoHitAlbum),
+            artists = listOf(highScoreArtist, highEloArtist),
+            leaderboardSortMode = EntityLeaderboardSortMode.PURE_ELO,
+        )
+        val pureAlbums = pureState.filteredLeaderboardRows(FavoriteEntityType.ALBUM)
+        assertEquals(
+            listOf("album_high_elo", "album_zero_songs", "album_high_score"),
+            pureAlbums.map { it.entity.entityKey },
+        )
+        assertEquals(listOf(1, 2, 3), pureAlbums.map { it.globalRank })
+
+        val scoreState = pureState.copy(leaderboardSortMode = EntityLeaderboardSortMode.ENTITY_SCORE)
+        val scoreAlbums = scoreState.filteredLeaderboardRows(FavoriteEntityType.ALBUM)
+        assertEquals(
+            listOf("album_high_score", "album_high_elo", "album_zero_songs"),
+            scoreAlbums.map { it.entity.entityKey },
+        )
+        assertEquals(listOf(1, 2, 3), scoreAlbums.map { it.globalRank })
+
+        val pureArtists = pureState.filteredLeaderboardRows(FavoriteEntityType.ARTIST)
+        assertEquals(listOf("artist_high_elo", "artist_high_score"), pureArtists.map { it.entity.entityKey })
+
+        val scoreArtists = scoreState.filteredLeaderboardRows(FavoriteEntityType.ARTIST)
+        assertEquals(listOf("artist_high_score", "artist_high_elo"), scoreArtists.map { it.entity.entityKey })
+        assertEquals("Album Score", EntityLeaderboardSortMode.ENTITY_SCORE.labelFor(FavoriteEntityType.ALBUM))
+        assertEquals("Artist Score", EntityLeaderboardSortMode.ENTITY_SCORE.labelFor(FavoriteEntityType.ARTIST))
     }
 }

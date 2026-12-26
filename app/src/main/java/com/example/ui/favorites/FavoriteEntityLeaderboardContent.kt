@@ -95,6 +95,8 @@ import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
 import com.example.ui.rankings.DetailMetricTile
 import com.example.ui.rankings.LeaderboardEditModeBar
+import com.example.ui.rankings.LeaderboardSortModeRow
+import com.example.ui.rankings.LeaderboardSortOption
 import com.example.ui.rankings.SecondaryStatPill
 import com.example.ui.rankings.rememberLeaderboardDragController
 import com.example.ui.theme.LocalStudioColors
@@ -116,6 +118,7 @@ fun FavoriteEntityLeaderboardContent(
     state: FavoriteEntitiesUiState,
     searchQuery: String,
     onSelectFilter: (EntityLeaderboardFilter) -> Unit,
+    onSelectSortMode: (EntityLeaderboardSortMode) -> Unit,
     onSearchChange: (String) -> Unit,
     onToggleEditMode: (Boolean) -> Unit,
     onMoveEntity: (List<RankedEntityRow>, Int, Int) -> Unit,
@@ -140,6 +143,7 @@ fun FavoriteEntityLeaderboardContent(
     val rows = remember(
         allEntities,
         state.leaderboardFilter,
+        state.leaderboardSortMode,
         searchQuery,
         state.albumTopSongsByKey,
         state.artistTopSongsByKey,
@@ -151,7 +155,9 @@ fun FavoriteEntityLeaderboardContent(
     val suggestionsCount = state.visibleSuggestionsFor(entityType).size
     val canUndoThisType = state.lastDragUndo?.entityType == entityType
     val config = state.settings.favoriteEntitiesConfig.sanitized()
-    val isEditMode = state.isEditMode && !isDbFrozen
+    val isEditMode = state.isEditMode &&
+        state.leaderboardSortMode == EntityLeaderboardSortMode.PURE_ELO &&
+        !isDbFrozen
     val isFiltered = searchQuery.isNotBlank() || state.leaderboardFilter != EntityLeaderboardFilter.ALL
     val canRankEntity = !isDbFrozen && allEntities.size >= 2
 
@@ -513,6 +519,18 @@ fun FavoriteEntityLeaderboardContent(
                         },
                         testTagPrefix = "entity_${entityType.name.lowercase()}",
                     )
+
+                    LeaderboardSortModeRow(
+                        options = EntityLeaderboardSortMode.entries.map { mode ->
+                            LeaderboardSortOption(
+                                value = mode,
+                                label = mode.labelFor(entityType),
+                                testTag = "entity_${entityType.name.lowercase()}_sort_${mode.name.lowercase()}",
+                            )
+                        },
+                        selected = state.leaderboardSortMode,
+                        onSelect = onSelectSortMode,
+                    )
                 }
             }
 
@@ -537,6 +555,7 @@ fun FavoriteEntityLeaderboardContent(
                     val isRowHighlighted = state.highlightedEntityKey == entityKey
                     DraggableFavoriteEntityRow(
                         row = row,
+                        sortMode = state.leaderboardSortMode,
                         isEditMode = isEditMode,
                         showSecondaryStats = showSecondaryStats,
                         showLocateAction = isFiltered,
@@ -577,6 +596,7 @@ fun FavoriteEntityLeaderboardContent(
 @Composable
 private fun DraggableFavoriteEntityRow(
     row: RankedEntityRow,
+    sortMode: EntityLeaderboardSortMode,
     isEditMode: Boolean,
     showSecondaryStats: Boolean,
     showLocateAction: Boolean,
@@ -601,6 +621,7 @@ private fun DraggableFavoriteEntityRow(
     val haptic = LocalHapticFeedback.current
     val entity = row.entity
     val isAlbum = entity.type == FavoriteEntityType.ALBUM
+    val showEntityScore = sortMode == EntityLeaderboardSortMode.ENTITY_SCORE
     val artShape = if (isAlbum) RoundedCornerShape(8.dp) else RoundedCornerShape(14.dp)
     val badgeBg = if (entity.inPlaylist) studio.emeraldContainer else studio.skyContainer
     val badgeFg = if (entity.inPlaylist) studio.emerald else studio.sky
@@ -758,23 +779,38 @@ private fun DraggableFavoriteEntityRow(
                         )
                     }
 
-                    Surface(
-                        shape = MaterialTheme.shapes.extraSmall,
-                        color = badgeBg,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        val label = if (entity.inPlaylist) {
-                            val pos = entity.playlistPosition?.let { " #${it + 1}" } ?: ""
-                            "Playlist$pos"
-                        } else {
-                            "Candidate"
+                        Surface(
+                            shape = MaterialTheme.shapes.extraSmall,
+                            color = badgeBg,
+                        ) {
+                            val label = if (entity.inPlaylist) {
+                                val pos = entity.playlistPosition?.let { " #${it + 1}" } ?: ""
+                                "Playlist$pos"
+                            } else {
+                                "Candidate"
+                            }
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = badgeFg,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                maxLines = 1,
+                            )
                         }
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = badgeFg,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                            maxLines = 1,
-                        )
+                        if (!showSecondaryStats && showEntityScore) {
+                            Text(
+                                text = "Elo ${entity.elo.roundToInt()}",
+                                style = MonoTabularStyle.copy(
+                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                ),
+                                color = studio.muted,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
 
@@ -798,13 +834,28 @@ private fun DraggableFavoriteEntityRow(
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    val primaryScoreText = if (showEntityScore) {
+                        if (row.scoreMetrics.hasLibrarySongs) {
+                            "${row.scoreMetrics.roundedScore}"
+                        } else {
+                            "—"
+                        }
+                    } else {
+                        "${entity.elo.roundToInt()}"
+                    }
+                    val primaryScoreColor = when {
+                        isDragging || isHighlighted -> studio.emerald
+                        showEntityScore && row.scoreMetrics.hasLibrarySongs -> studio.sky
+                        showEntityScore -> MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> MaterialTheme.colorScheme.onSurface
+                    }
                     Text(
-                        text = "${entity.elo.roundToInt()}",
+                        text = primaryScoreText,
                         style = MonoTabularStyle.copy(
                             fontSize = MaterialTheme.typography.titleMedium.fontSize,
                             fontWeight = FontWeight.Bold,
                         ),
-                        color = if (isDragging || isHighlighted) studio.emerald else MaterialTheme.colorScheme.onSurface,
+                        color = primaryScoreColor,
                         maxLines = 1,
                     )
                     if (recentDeltaElo != null && abs(recentDeltaElo) >= 0.5) {
@@ -928,7 +979,9 @@ private fun DraggableFavoriteEntityRow(
                             end = if (!isEditMode) 8.dp else 0.dp,
                         ),
                 ) {
-                    if (metrics.hasLibrarySongs) {
+                    if (showEntityScore) {
+                        SecondaryStatPill("Pure Elo ${entity.elo.roundToInt()}")
+                    } else if (metrics.hasLibrarySongs) {
                         Surface(
                             shape = MaterialTheme.shapes.extraSmall,
                             color = studio.skyContainer,

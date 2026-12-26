@@ -50,6 +50,16 @@ enum class EntityLeaderboardFilter(val label: String) {
     CANDIDATES("Candidates"),
 }
 
+enum class EntityLeaderboardSortMode {
+    PURE_ELO,
+    ENTITY_SCORE;
+
+    fun labelFor(type: FavoriteEntityType): String = when (this) {
+        PURE_ELO -> "Pure Elo"
+        ENTITY_SCORE -> if (type == FavoriteEntityType.ALBUM) "Album Score" else "Artist Score"
+    }
+}
+
 enum class FavoriteLeaderboardSubView {
     LIST,
     SUGGESTIONS,
@@ -149,6 +159,7 @@ data class FavoriteEntitiesUiState(
     val artistCompareScope: EntityCompareScope = EntityCompareScope.ALL_ELIGIBLE,
     val arena: EntityArenaState = EntityArenaState(),
     val leaderboardFilter: EntityLeaderboardFilter = EntityLeaderboardFilter.ALL,
+    val leaderboardSortMode: EntityLeaderboardSortMode = EntityLeaderboardSortMode.PURE_ELO,
     val leaderboardSearch: String = "",
     val leaderboardSubView: FavoriteLeaderboardSubView = FavoriteLeaderboardSubView.LIST,
     val isEditMode: Boolean = false,
@@ -185,24 +196,9 @@ data class FavoriteEntitiesUiState(
         type: FavoriteEntityType,
         queryOverride: String = leaderboardSearch,
     ): List<RankedEntityRow> {
-        // Ensure strict raw-Elo ordering (matching Room ORDER BY elo DESC)
-        val list = entitiesFor(type).sortedByDescending { it.elo }
         val topMap = if (type == FavoriteEntityType.ALBUM) albumTopSongsByKey else artistTopSongsByKey
         val metricsMap = metricsFor(type)
-        val q = queryOverride.trim().lowercase(Locale.US)
-        return list.mapIndexedNotNull { idx, item ->
-            val passesFilter = when (leaderboardFilter) {
-                EntityLeaderboardFilter.ALL -> true
-                EntityLeaderboardFilter.IN_PLAYLIST -> item.inPlaylist
-                EntityLeaderboardFilter.CANDIDATES -> !item.inPlaylist
-            }
-            if (!passesFilter) return@mapIndexedNotNull null
-            if (q.isNotEmpty()) {
-                val match = item.displayName.lowercase(Locale.US).contains(q) ||
-                    item.subtitle.lowercase(Locale.US).contains(q) ||
-                    (item.representativeTrackTitle?.lowercase(Locale.US)?.contains(q) == true)
-                if (!match) return@mapIndexedNotNull null
-            }
+        val rawWithMetrics = entitiesFor(type).map { item ->
             val fallbackMetrics = if (type == FavoriteEntityType.ALBUM) {
                 EntityScoreCalculator.computeAlbumMetrics(
                     rankedSongCount = item.rankedSongCount,
@@ -215,11 +211,39 @@ data class FavoriteEntitiesUiState(
                     avgSongElo = item.avgSongElo,
                 )
             }
+            item to (metricsMap[item.entityKey] ?: fallbackMetrics)
+        }
+        val sorted = when (leaderboardSortMode) {
+            EntityLeaderboardSortMode.PURE_ELO -> rawWithMetrics.sortedWith(
+                compareByDescending<Pair<FavoriteEntityElo, EntityScoreMetrics>> { it.first.elo }
+                    .thenBy { it.first.displayName.lowercase(Locale.US) },
+            )
+            EntityLeaderboardSortMode.ENTITY_SCORE -> rawWithMetrics.sortedWith(
+                compareByDescending<Pair<FavoriteEntityElo, EntityScoreMetrics>> { it.second.hasLibrarySongs }
+                    .thenByDescending { it.second.score }
+                    .thenByDescending { it.first.elo }
+                    .thenBy { it.first.displayName.lowercase(Locale.US) },
+            )
+        }
+        val q = queryOverride.trim().lowercase(Locale.US)
+        return sorted.mapIndexedNotNull { idx, (item, metrics) ->
+            val passesFilter = when (leaderboardFilter) {
+                EntityLeaderboardFilter.ALL -> true
+                EntityLeaderboardFilter.IN_PLAYLIST -> item.inPlaylist
+                EntityLeaderboardFilter.CANDIDATES -> !item.inPlaylist
+            }
+            if (!passesFilter) return@mapIndexedNotNull null
+            if (q.isNotEmpty()) {
+                val match = item.displayName.lowercase(Locale.US).contains(q) ||
+                    item.subtitle.lowercase(Locale.US).contains(q) ||
+                    (item.representativeTrackTitle?.lowercase(Locale.US)?.contains(q) == true)
+                if (!match) return@mapIndexedNotNull null
+            }
             RankedEntityRow(
                 globalRank = idx + 1,
                 entity = item,
                 topSongTitles = topMap[item.entityKey].orEmpty(),
-                scoreMetrics = metricsMap[item.entityKey] ?: fallbackMetrics,
+                scoreMetrics = metrics,
             )
         }
     }
@@ -234,6 +258,7 @@ class FavoriteEntitiesViewModel(
     private val artistCompareScope = MutableStateFlow(EntityCompareScope.ALL_ELIGIBLE)
     private val arenaState = MutableStateFlow(EntityArenaState())
     private val leaderboardFilter = MutableStateFlow(EntityLeaderboardFilter.ALL)
+    private val leaderboardSortMode = MutableStateFlow(EntityLeaderboardSortMode.PURE_ELO)
     private val _leaderboardSearch = MutableStateFlow("")
     val leaderboardSearchState: StateFlow<String> = _leaderboardSearch.asStateFlow()
     private val leaderboardSubView = MutableStateFlow(FavoriteLeaderboardSubView.LIST)
@@ -279,6 +304,7 @@ class FavoriteEntitiesViewModel(
         val artistScope: EntityCompareScope,
         val arena: EntityArenaState,
         val filter: EntityLeaderboardFilter,
+        val sortMode: EntityLeaderboardSortMode,
         val highlight: EntityHighlightState,
     )
 
@@ -321,14 +347,21 @@ class FavoriteEntitiesViewModel(
         CountsAndStaged(albumComps, artistComps, stagedAdds)
     }
 
+    private val filterAndSortFlow = combine(
+        leaderboardFilter,
+        leaderboardSortMode,
+    ) { filter, sortMode ->
+        filter to sortMode
+    }
+
     private val uiControlsFlow = combine(
         albumCompareScope,
         artistCompareScope,
         arenaState,
-        leaderboardFilter,
+        filterAndSortFlow,
         highlightState,
-    ) { albScope, artScope, arena, filter, highlight ->
-        UiControlBundle(albScope, artScope, arena, filter, highlight)
+    ) { albScope, artScope, arena, (filter, sortMode), highlight ->
+        UiControlBundle(albScope, artScope, arena, filter, sortMode, highlight)
     }
 
     private val secondaryFlow = combine(
@@ -441,6 +474,7 @@ class FavoriteEntitiesViewModel(
             artistCompareScope = ctrl.artistScope,
             arena = enrichedArena,
             leaderboardFilter = ctrl.filter,
+            leaderboardSortMode = ctrl.sortMode,
             leaderboardSearch = _leaderboardSearch.value,
             leaderboardSubView = sec.subView,
             isEditMode = sec.editMode,
@@ -767,6 +801,13 @@ class FavoriteEntitiesViewModel(
         leaderboardFilter.value = filter
     }
 
+    fun selectLeaderboardSortMode(mode: EntityLeaderboardSortMode) {
+        if (mode == EntityLeaderboardSortMode.ENTITY_SCORE && isEditMode.value) {
+            isEditMode.value = false
+        }
+        leaderboardSortMode.value = mode
+    }
+
     fun updateLeaderboardSearch(query: String) {
         _leaderboardSearch.value = query
     }
@@ -775,6 +816,9 @@ class FavoriteEntitiesViewModel(
         if (enabled && uiState.value.settings.freezeLocalDb) {
             emitNotice("Local Room DB is frozen in Settings — unlock it to reorder.", isError = true)
             return
+        }
+        if (enabled && leaderboardSortMode.value != EntityLeaderboardSortMode.PURE_ELO) {
+            leaderboardSortMode.value = EntityLeaderboardSortMode.PURE_ELO
         }
         isEditMode.value = enabled
     }
@@ -788,6 +832,9 @@ class FavoriteEntitiesViewModel(
         if (uiState.value.settings.freezeLocalDb) {
             emitNotice("Local Room DB is frozen — unlock it in Settings to reorder.", isError = true)
             return
+        }
+        if (leaderboardSortMode.value != EntityLeaderboardSortMode.PURE_ELO) {
+            leaderboardSortMode.value = EntityLeaderboardSortMode.PURE_ELO
         }
         val entities = visibleRows.map { it.entity }
         val result = FavoriteEntityMatchmaker.computeDragReorder(
