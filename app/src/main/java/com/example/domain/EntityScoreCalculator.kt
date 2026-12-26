@@ -103,13 +103,13 @@ data class EntityScoreMetrics(
  *     `albumScore = 1000 + effRatio * (coreAvgSongElo - 1000)`
  *
  * - **Artist Score** (Bayesian Quality + Quality-Weighted Logarithmic Depth):
- *   Applies Bayesian smoothing toward a neutral 1300 prior (`m = 4` songs) to damp small-catalog
+ *   Applies Bayesian smoothing toward a neutral 1300 prior (`m = 5` songs) to damp small-catalog
  *   outliers, then adds a diminishing-returns catalog depth bonus scaled by smoothed quality above
  *   baseline so deep catalogs with strong songs and lower-tier deep cuts are rewarded without
  *   letting mediocre volume outrank elite catalogs:
- *     `smoothedAvg = (sumSongElo + 4 * 1300) / (k + 4)`
+ *     `smoothedAvg = (sumSongElo + 5 * 1300) / (k + 5)`
  *     `qualityFactor = ((smoothedAvg - 1000) / 600).coerceIn(0.25, 1.15)`
- *     `depthBonus = min(220, 58 * ln(1 + k)) * qualityFactor`
+ *     `depthBonus = min(270, 72 * ln(1 + k)) * qualityFactor`
  *     `artistScore = (smoothedAvg + depthBonus).coerceIn(1000, 2000)`
  */
 object EntityScoreCalculator {
@@ -121,10 +121,10 @@ object EntityScoreCalculator {
     const val ALBUM_FALLBACK_DENOMINATOR = 10
     const val ALBUM_DELUXE_CORE_CAP_TRACKS = 14
 
-    const val ARTIST_PRIOR_WEIGHT = 4.0
+    const val ARTIST_PRIOR_WEIGHT = 5.0
     const val ARTIST_PRIOR_ELO = 1300.0
-    const val ARTIST_DEPTH_K = 58.0
-    const val ARTIST_MAX_DEPTH_BONUS = 220.0
+    const val ARTIST_DEPTH_K = 72.0
+    const val ARTIST_MAX_DEPTH_BONUS = 270.0
 
     private data class AlbumEditionCandidate(
         val totalTracks: Int,

@@ -18,10 +18,12 @@ import com.example.domain.FavoriteSuggestionAction
 import com.example.domain.IndexedPlaylistItem
 import com.example.domain.LibrarySyncEngine
 import com.example.domain.Tier1ReorderEngine
+import com.example.domain.VersionDuplicateDetector
 import com.example.ui.favorites.EntityLeaderboardSortMode
 import com.example.ui.favorites.FavoriteEntitiesUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -546,12 +548,12 @@ class FavoriteEntitiesTest {
         assertTrue("30-song deep catalog (${deepMixedTiers.score}) should outrank 5-song elite (${smallElite.score})", deepMixedTiers.score > smallElite.score)
         assertTrue("5-song elite (${smallElite.score}) should outrank 3-song emerging (${emerging.score})", smallElite.score > emerging.score)
         assertTrue("3-song elite (${emerging.score}) should outrank 30-song mediocre (${prolificMid.score})", emerging.score > prolificMid.score)
-        assertEquals(1806, staple.roundedScore)
-        assertEquals(1727, focusedFav.roundedScore)
-        assertEquals(1693, deepMixedTiers.roundedScore)
-        assertEquals(1645, smallElite.roundedScore)
-        assertEquals(1583, emerging.roundedScore)
-        assertEquals(1306, prolificMid.roundedScore)
+        assertEquals(1830, staple.roundedScore)
+        assertEquals(1729, focusedFav.roundedScore)
+        assertEquals(1726, deepMixedTiers.roundedScore)
+        assertEquals(1638, smallElite.roundedScore)
+        assertEquals(1569, emerging.roundedScore)
+        assertEquals(1327, prolificMid.roundedScore)
     }
 
     @Test
@@ -830,5 +832,54 @@ class FavoriteEntitiesTest {
         )
         assertTrue(unseededDiff.addedCandidateEntities.isEmpty())
         assertTrue(unseededDiff.removableCandidateEntities.isEmpty())
+    }
+
+    @Test
+    fun unicodeAndCjkAlbumsArtistsAndTracksStayDistinctWhileEditionsAndDiacriticsMerge() {
+        // G.E.M.'s Chinese-titled albums must NOT collapse to album:g e m::untitled
+        val cityZooKey = FavoriteEntityNormalizer.canonicalAlbumKey("G.E.M.", "摩天動物園")
+        val gloriaKey = FavoriteEntityNormalizer.canonicalAlbumKey("G.E.M.", "啟示錄")
+        val newHeartbeatKey = FavoriteEntityNormalizer.canonicalAlbumKey("G.E.M.", "新的心跳")
+
+        assertEquals("album:g e m::摩天動物園", cityZooKey)
+        assertEquals("album:g e m::啟示錄", gloriaKey)
+        assertEquals("album:g e m::新的心跳", newHeartbeatKey)
+        assertEquals(3, setOf(cityZooKey, gloriaKey, newHeartbeatKey).size)
+
+        // Deluxe/remaster editions with ASCII or fullwidth brackets still merge into the base Chinese album
+        assertEquals(
+            cityZooKey,
+            FavoriteEntityNormalizer.canonicalAlbumKey("G.E.M.", "摩天動物園 (Deluxe Edition)"),
+        )
+        assertEquals(
+            cityZooKey,
+            FavoriteEntityNormalizer.canonicalAlbumKey("G.E.M.", "摩天動物園（Deluxe Edition）"),
+        )
+
+        // Distinct CJK artists (Chinese, Japanese, Korean) stay distinct, and Japanese dakuten is preserved
+        val jayChou = FavoriteEntityNormalizer.canonicalArtistKey("周杰倫")
+        val utada = FavoriteEntityNormalizer.canonicalArtistKey("宇多田ヒカル")
+        val iu = FavoriteEntityNormalizer.canonicalArtistKey("아이유")
+        assertEquals("artist:周杰倫", jayChou)
+        assertEquals("artist:宇多田ヒカル", utada)
+        assertEquals("artist:아이유", iu)
+        assertNotEquals(
+            FavoriteEntityNormalizer.canonicalAlbumKey("宇多田ヒカル", "ガ"),
+            FavoriteEntityNormalizer.canonicalAlbumKey("宇多田ヒカル", "カ"),
+        )
+
+        // Latin diacritics still fold identically
+        assertEquals(
+            FavoriteEntityNormalizer.canonicalArtistKey("Beyoncé"),
+            FavoriteEntityNormalizer.canonicalArtistKey("Beyonce"),
+        )
+
+        // VersionDuplicateDetector also preserves CJK characters so distinct Chinese tracks do not collide
+        assertNotEquals(
+            VersionDuplicateDetector.normalizeBaseTitle("光年之外"),
+            VersionDuplicateDetector.normalizeBaseTitle("句號"),
+        )
+        assertEquals("光年之外", VersionDuplicateDetector.normalizeBaseTitle("光年之外 - 2023 Remaster"))
+        assertEquals("周杰倫", VersionDuplicateDetector.normalizePrimaryArtist("周杰倫"))
     }
 }

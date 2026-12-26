@@ -18,7 +18,7 @@ object VersionDuplicateDetector {
     private val DIACRITICS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
     private val PAREN_BLOCK_REGEX = Regex("""\s*[\(\[]([^\)\]]+)[\)\]]""")
     private val TRAILING_DASH_REGEX = Regex("""\s+[-–—]\s+([^-–—]+)$""")
-    private val NON_ALNUM_REGEX = Regex("""[^a-z0-9\s]""")
+    private val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}\s]""")
     private val MULTI_SPACE_REGEX = Regex("""\s+""")
 
     // Keywords indicating a genuinely different musical recording (must never be stripped as packaging)
@@ -192,8 +192,9 @@ object VersionDuplicateDetector {
     }
 
     internal fun stripDiacritics(input: String): String {
-        val normalized = Normalizer.normalize(input, Normalizer.Form.NFD)
-        return DIACRITICS_REGEX.replace(normalized, "")
+        val normalized = Normalizer.normalize(input, Normalizer.Form.NFKD)
+        val stripped = DIACRITICS_REGEX.replace(normalized, "")
+        return Normalizer.normalize(stripped, Normalizer.Form.NFC)
     }
 
     internal fun normalizePrimaryArtist(artists: String): String {

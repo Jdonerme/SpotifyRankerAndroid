@@ -86,9 +86,10 @@ object FavoriteEntityNormalizer {
         "box set",
     )
 
-    private val TRAILING_BRACKET_REGEX = Regex("""\s*[\(\[]([^\(\)\[\]]+)[\)\]]\s*$""")
+    private val TRAILING_BRACKET_REGEX = Regex("""\s*[\(\[（【]([^\(\)\[\]（）【】]+)[\)\]）】]\s*$""")
     private val TRAILING_DASH_SUFFIX_REGEX = Regex("""\s+[-–—]\s+([^-–—]+)$""")
-    private val NON_ALNUM_REGEX = Regex("""[^a-z0-9]+""")
+    private val COMBINING_DIACRITICS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
+    private val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}]+""")
     private val MULTI_SPACE_REGEX = Regex("""\s+""")
 
     fun serializeArtistNames(names: List<String>): String? {
@@ -274,11 +275,14 @@ object FavoriteEntityNormalizer {
     }
 
     fun normalizeToken(raw: String): String {
-        val decomposed = Normalizer.normalize(raw.trim(), Normalizer.Form.NFD)
-            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
-            .lowercase(Locale.US)
+        val strippedLatinMarks = COMBINING_DIACRITICS_REGEX.replace(
+            Normalizer.normalize(raw.trim(), Normalizer.Form.NFKD),
+            "",
+        )
+        val recomposed = Normalizer.normalize(strippedLatinMarks, Normalizer.Form.NFC)
+            .lowercase(Locale.ROOT)
             .replace("&", " and ")
-        return NON_ALNUM_REGEX.replace(decomposed, " ").trim()
+        return NON_ALNUM_REGEX.replace(recomposed, " ").trim()
     }
 
     fun canonicalArtistKey(artistName: String): String {
