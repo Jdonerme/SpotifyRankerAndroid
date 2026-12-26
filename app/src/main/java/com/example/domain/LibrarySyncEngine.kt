@@ -811,6 +811,7 @@ class LibrarySyncEngine(
                     resolvedAlbumArtist = if (isSwappedToNewAlbum) null else matchedExisting.resolvedAlbumArtist,
                     resolvedAlbumTotalTracks = if (isSwappedToNewAlbum) null else matchedExisting.resolvedAlbumTotalTracks,
                     resolvedAlbumArtUrl = if (isSwappedToNewAlbum) null else matchedExisting.resolvedAlbumArtUrl,
+                    albumUpgradeCheckedAt = if (isSwappedToNewAlbum) null else matchedExisting.albumUpgradeCheckedAt,
                     artistNamesSerialized = resolvedArtistsSerialized ?: matchedExisting.artistNamesSerialized,
                     currentTier = desired.tierNumber,
                     tier1Position = desired.tier1Position,

@@ -897,4 +897,85 @@ class FavoriteEntitiesTest {
         assertEquals("光年之外", VersionDuplicateDetector.normalizeBaseTitle("光年之外 - 2023 Remaster"))
         assertEquals("周杰倫", VersionDuplicateDetector.normalizePrimaryArtist("周杰倫"))
     }
+
+    @Test
+    fun legacyUntitledCjkAlbumRowSelfHealsToRealAlbumPreservingEloAndPlaylistMembership() {
+        // Legacy pre-Unicode row where CJK albums collapsed into album:g e m::untitled:
+        // shortest title "倒數" won displayName while "GLORIA" from Favorite Albums playlist
+        // was stored as representativeTrack with stale 1/1 presence.
+        val legacyRow = FavoriteEntityElo(
+            entityKey = "album:g e m::untitled",
+            entityType = FavoriteEntityType.ALBUM.dbValue,
+            displayName = "倒數",
+            subtitle = "G.E.M.",
+            artworkUrl = "https://img.example/old.jpg",
+            elo = 1765.0,
+            ratingDeviation = 120.0,
+            baseElo = 1620.0,
+            matchCount = 9,
+            inPlaylist = true,
+            playlistPosition = 3,
+            representativeTrackId = "tr_gloria",
+            representativeTrackUri = "spotify:track:tr_gloria",
+            representativeTrackTitle = "GLORIA",
+            rankedSongCount = 1,
+            totalAlbumTracks = 1,
+            avgSongElo = 1710.0,
+            updatedAt = 1000L,
+        )
+        val gloriaTrack = TrackEloEntity(
+            trackId = "tr_gloria",
+            uri = "spotify:track:tr_gloria",
+            title = "GLORIA",
+            artist = "G.E.M.",
+            albumName = "啓示錄",
+            albumArtist = "G.E.M.",
+            albumId = "4uO5m2nHREvFrTeR7rOCDx",
+            albumTotalTracks = 14,
+            albumType = "album",
+            albumArtUrl = "https://img.example/revelation.jpg",
+            currentTier = 1,
+            elo = 1780.0,
+            ratingDeviation = 140.0,
+            baseElo = 1700.0,
+            matchCount = 12,
+            updatedAt = 1000L,
+        )
+        val findYouTrack = gloriaTrack.copy(
+            trackId = "1cSuF35MfG123mcf2CNrmK",
+            uri = "spotify:track:1cSuF35MfG123mcf2CNrmK",
+            title = "FIND YOU",
+            albumName = "FIND YOU",
+            albumId = "waterfall_find_you",
+            albumTotalTracks = 10,
+            resolvedAlbumId = "4uO5m2nHREvFrTeR7rOCDx",
+            resolvedAlbumName = "啓示錄",
+            resolvedAlbumArtist = "G.E.M.",
+            resolvedAlbumTotalTracks = 14,
+            elo = 1740.0,
+        )
+
+        val plan = FavoriteEntitySeedingEngine.buildLegacyUntitledRepairPlan(
+            existingFavorites = listOf(legacyRow),
+            libraryTracks = listOf(gloriaTrack, findYouTrack),
+            nowMs = 9999L,
+        )
+
+        val expectedKey = FavoriteEntityNormalizer.canonicalAlbumKey("G.E.M.", "啓示錄")!!
+        assertEquals(mapOf("album:g e m::untitled" to expectedKey), plan.keyMigrations)
+        assertEquals(listOf("album:g e m::untitled"), plan.keysToDelete)
+        assertEquals(1, plan.entitiesToUpsert.size)
+
+        val repaired = plan.entitiesToUpsert.first()
+        assertEquals(expectedKey, repaired.entityKey)
+        assertEquals("啓示錄", repaired.displayName)
+        assertEquals("G.E.M.", repaired.subtitle)
+        assertEquals(1765.0, repaired.elo, 0.001)
+        assertEquals(120.0, repaired.ratingDeviation, 0.001)
+        assertEquals(9, repaired.matchCount)
+        assertTrue(repaired.inPlaylist)
+        assertEquals(3, repaired.playlistPosition)
+        assertEquals(2, repaired.rankedSongCount)
+        assertEquals(14, repaired.totalAlbumTracks)
+    }
 }

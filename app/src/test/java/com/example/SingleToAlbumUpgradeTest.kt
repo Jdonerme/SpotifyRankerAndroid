@@ -463,4 +463,272 @@ class SingleToAlbumUpgradeTest {
             url,
         )
     }
+
+    @Test
+    fun `waterfall FIND YOU tagged as album matches Revelation LP while real LP title track does not match Deluxe`() {
+        // Spotify auto-tags 7-10 track waterfall single releases as album_type = "album"
+        val findYouWaterfall = normalized(
+            id = "1cSuF35MfG123mcf2CNrmK",
+            name = "FIND YOU",
+            artists = "G.E.M.",
+            albumId = "waterfall_find_you",
+            albumName = "FIND YOU",
+            albumType = "album",
+            albumTotalTracks = 10,
+            isrc = null,
+            durationMs = 256_000L,
+        )
+        val revelationTrack = normalized(
+            id = "lp_find_you",
+            name = "FIND YOU",
+            artists = "G.E.M.",
+            albumId = "4uO5m2nHREvFrTeR7rOCDx",
+            albumName = "啓示錄",
+            albumType = "album",
+            albumTotalTracks = 14,
+            isrc = null,
+            durationMs = 256_000L,
+        )
+
+        assertTrue(SingleToAlbumUpgradeEngine.isCandidateSingleOrWaterfall(findYouWaterfall))
+        val matchBasis = SingleToAlbumUpgradeEngine.matchSingleToAlbumTrack(findYouWaterfall, revelationTrack)
+        assertEquals(SingleToAlbumMatchBasis.TITLE_DURATION, matchBasis)
+
+        // Real LP title track (9 tracks) must NOT match its own Deluxe Edition (14 tracks)
+        val purpleRainLp = normalized(
+            id = "pr_std",
+            name = "Purple Rain",
+            artists = "Prince",
+            albumId = "pr_alb_std",
+            albumName = "Purple Rain",
+            albumType = "album",
+            albumTotalTracks = 9,
+            isrc = "USWB18400001",
+            durationMs = 520_000L,
+        )
+        val purpleRainDeluxe = normalized(
+            id = "pr_dlx",
+            name = "Purple Rain",
+            artists = "Prince",
+            albumId = "pr_alb_dlx",
+            albumName = "Purple Rain (Deluxe Edition)",
+            albumType = "album",
+            albumTotalTracks = 14,
+            isrc = "USWB18400001",
+            durationMs = 520_000L,
+        )
+        assertNull(SingleToAlbumUpgradeEngine.matchSingleToAlbumTrack(purpleRainLp, purpleRainDeluxe))
+    }
+
+    @Test
+    fun `buildSearchQueries keeps queries lean and short-circuits fallback when hits exist`() {
+        val findYou = normalized(
+            id = "1cSuF35MfG123mcf2CNrmK",
+            name = "FIND YOU",
+            artists = "G.E.M.",
+            albumName = "FIND YOU",
+            albumType = "single",
+            albumTotalTracks = 1,
+            isrc = null,
+        )
+        val gemQueries = SingleToAlbumUpgradeEngine.buildSearchQueries(findYou)
+        assertEquals(listOf("FIND YOU G.E.M.", "FIND YOU GEM"), gemQueries)
+
+        val cleanArtistTrack = normalized(
+            id = "ts_1",
+            name = "Cruel Summer",
+            artists = "Taylor Swift",
+            albumName = "Cruel Summer",
+            albumType = "single",
+            albumTotalTracks = 1,
+            isrc = "USUG11901472",
+        )
+        val tsQueries = SingleToAlbumUpgradeEngine.buildSearchQueries(cleanArtistTrack)
+        assertEquals(listOf("isrc:USUG11901472", "Cruel Summer Taylor Swift"), tsQueries)
+
+        // Short-circuit: stop after 1 API call whenever Spotify already returned hits
+        assertFalse(SingleToAlbumUpgradeEngine.shouldTryNextFallbackQuery(queryIndex = 0, previousHitCount = 4))
+        assertFalse(SingleToAlbumUpgradeEngine.shouldTryNextFallbackQuery(queryIndex = 1, previousHitCount = 1))
+        // Only fall back when the previous query returned 0 hits
+        assertTrue(SingleToAlbumUpgradeEngine.shouldTryNextFallbackQuery(queryIndex = 0, previousHitCount = 0))
+        assertTrue(SingleToAlbumUpgradeEngine.shouldTryNextFallbackQuery(queryIndex = 1, previousHitCount = 0))
+        assertFalse(SingleToAlbumUpgradeEngine.shouldTryNextFallbackQuery(queryIndex = 2, previousHitCount = 0))
+    }
+
+    @Test
+    fun `chooseBestAlbumCandidate prefers album already in user library on tie`() {
+        val findYouSingle = normalized(
+            id = "1cSuF35MfG123mcf2CNrmK",
+            name = "FIND YOU",
+            artists = "G.E.M.",
+            albumName = "FIND YOU",
+            albumType = "single",
+            albumTotalTracks = 1,
+            isrc = null,
+            durationMs = 256_000L,
+        )
+        val spanishEdition = normalized(
+            id = "es_find_you",
+            name = "FIND YOU",
+            artists = "G.E.M.",
+            albumId = "alb_revelacion",
+            albumName = "Revelación",
+            albumType = "album",
+            albumTotalTracks = 14,
+            isrc = null,
+            durationMs = 256_000L,
+        )
+        val mandarinEdition = normalized(
+            id = "zh_find_you",
+            name = "FIND YOU",
+            artists = "G.E.M.",
+            albumId = "4uO5m2nHREvFrTeR7rOCDx",
+            albumName = "啓示錄",
+            albumType = "album",
+            albumTotalTracks = 14,
+            isrc = null,
+            durationMs = 256_000L,
+        )
+        val preferredKey = FavoriteEntityNormalizer.canonicalAlbumKey("G.E.M.", "啓示錄")!!
+        val chosen = SingleToAlbumUpgradeEngine.chooseBestAlbumCandidate(
+            single = findYouSingle,
+            pool = listOf(spanishEdition, mandarinEdition),
+            preferredAlbumKeys = setOf(preferredKey),
+        )
+        assertNotNull(chosen)
+        assertEquals("4uO5m2nHREvFrTeR7rOCDx", chosen!!.first.albumId)
+    }
+
+    @Test
+    fun `mergeTrackWithDbMetadata restores missing albumType and totalTracks from DB`() {
+        val staleCached = normalized(
+            id = "1cSuF35MfG123mcf2CNrmK",
+            name = "FIND YOU",
+            artists = "G.E.M.",
+            albumId = null,
+            albumName = "FIND YOU",
+            albumType = "",
+            albumTotalTracks = null,
+            isrc = null,
+            durationMs = null,
+        )
+        val dbRow = trackEntity(
+            id = "1cSuF35MfG123mcf2CNrmK",
+            title = "FIND YOU",
+            artist = "G.E.M.",
+            albumName = "FIND YOU",
+            albumType = "single",
+            albumTotalTracks = 1,
+            isrc = "HKA972201000",
+            durationMs = 256_000L,
+        )
+        val merged = SingleToAlbumUpgradeEngine.mergeTrackWithDbMetadata(staleCached, dbRow)
+        assertEquals("single", merged.albumType)
+        assertEquals(1, merged.albumTotalTracks)
+        assertEquals("HKA972201000", merged.isrc)
+        assertEquals(256_000L, merged.durationMs)
+    }
+
+    @Test
+    fun `AlbumUpgradeStore clearUnmatchedChecked keeps matched and dismissed singles cached`() =
+        kotlinx.coroutines.runBlocking {
+            val tmpFile = java.io.File.createTempFile("album_upgrade_store_test", ".json")
+            tmpFile.deleteOnExit()
+            tmpFile.delete()
+            val store = com.example.data.store.AlbumUpgradeStore(
+                cacheFile = tmpFile,
+                moshi = com.squareup.moshi.Moshi.Builder().build(),
+            )
+            val matchedSingle = normalized(id = "s_matched", name = "FIND YOU")
+            val albumTrack = normalized(
+                id = "lp_matched",
+                name = "FIND YOU",
+                albumId = "4uO5m2nHREvFrTeR7rOCDx",
+                albumName = "啓示錄",
+                albumType = "album",
+                albumTotalTracks = 14,
+            )
+            val candidate = com.example.data.store.SingleToAlbumCandidate(
+                id = "s_matched:tier1:lp_matched",
+                singleTrack = matchedSingle,
+                albumTrack = albumTrack,
+                matchBasis = SingleToAlbumMatchBasis.TITLE_DURATION,
+                tierKey = "tier1",
+                tierLabel = "Tier 1",
+                targetAlbumCanonicalKey = "album:g e m::啓示錄",
+            )
+            store.saveScanResult(
+                candidates = listOf(candidate),
+                newlyCheckedSingleIds = setOf("s_matched", "s_dismissed", "s_unmatched_1", "s_unmatched_2"),
+            )
+            store.setDismissed("s_dismissed", true)
+
+            val afterClear = store.clearUnmatchedChecked()
+            assertEquals(setOf("s_matched", "s_dismissed"), afterClear.checkedSingleIds.toSet())
+            assertEquals(1, afterClear.candidates.size)
+        }
+
+    @Test
+    fun `dismissed album upgrades stay cached in checkedSingleIds and isolate to Dismissed view`() =
+        kotlinx.coroutines.runBlocking {
+            val tmpFile = java.io.File.createTempFile("album_upgrade_dismiss_test", ".json")
+            tmpFile.deleteOnExit()
+            tmpFile.delete()
+            val store = com.example.data.store.AlbumUpgradeStore(
+                cacheFile = tmpFile,
+                moshi = com.squareup.moshi.Moshi.Builder().build(),
+            )
+            val s1 = normalized(id = "s_keep", name = "FIND YOU")
+            val s2 = normalized(id = "s_dismiss", name = "GLORIA")
+            val album = normalized(
+                id = "lp_1",
+                name = "FIND YOU",
+                albumId = "4uO5m2nHREvFrTeR7rOCDx",
+                albumName = "啓示錄",
+                albumType = "album",
+                albumTotalTracks = 14,
+            )
+            val c1 = com.example.data.store.SingleToAlbumCandidate(
+                id = "s_keep:tier1:lp_1",
+                singleTrack = s1,
+                albumTrack = album,
+                matchBasis = SingleToAlbumMatchBasis.TITLE_DURATION,
+                tierKey = "tier1",
+                tierLabel = "Tier 1",
+                targetAlbumCanonicalKey = "album:g e m::啓示錄",
+            )
+            val c2 = c1.copy(
+                id = "s_dismiss:tier1:lp_2",
+                singleTrack = s2,
+                albumTrack = album.copy(id = "lp_2", name = "GLORIA"),
+            )
+            store.saveScanResult(candidates = listOf(c1, c2), newlyCheckedSingleIds = emptySet())
+
+            val afterDismiss = store.setDismissed("s_dismiss", true)
+            assertTrue("s_dismiss" in afterDismiss.checkedSingleIds)
+            assertTrue("s_dismiss" in afterDismiss.dismissedSingleIds)
+
+            // Active view shows only non-dismissed; Dismissed view shows only dismissed
+            val activeState = com.example.ui.audit.AlbumUpgradeUiState(
+                candidates = afterDismiss.candidates,
+                showDismissed = false,
+            )
+            val dismissedState = activeState.copy(showDismissed = true)
+            assertEquals(listOf("s_keep"), activeState.visibleGroups("", emptySet()).flatMap { it.candidates }.map { it.singleTrack.id })
+            assertEquals(listOf("s_dismiss"), dismissedState.visibleGroups("", emptySet()).flatMap { it.candidates }.map { it.singleTrack.id })
+
+            // Staging a swap hides its card from the list; cancelling restores it
+            assertTrue(activeState.visibleGroups("", setOf("s_keep")).isEmpty())
+            assertEquals(0, activeState.unstagedActiveSingleCount(setOf("s_keep")))
+            assertEquals(1, activeState.stagedMatchingSingleCount(setOf("s_keep")))
+            assertEquals(listOf("s_keep"), activeState.visibleGroups("", emptySet()).flatMap { it.candidates }.map { it.singleTrack.id })
+
+            // Subsequent scan preserves dismissed flag and checked status
+            val afterNextScan = store.saveScanResult(
+                candidates = listOf(c1, c2.copy(isDismissed = false)),
+                newlyCheckedSingleIds = setOf("s_keep"),
+            )
+            assertTrue(afterNextScan.candidates.first { it.singleTrack.id == "s_dismiss" }.isDismissed)
+            assertTrue("s_dismiss" in afterNextScan.checkedSingleIds)
+        }
 }

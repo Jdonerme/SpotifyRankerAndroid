@@ -39,6 +39,7 @@ data class AlbumUpgradeCachePayload(
     val checkedSingleIds: List<String> = emptyList(),
     val dismissedSingleIds: List<String> = emptyList(),
     val lastScanAtMs: Long? = null,
+    val lastScanDiagnostics: List<String> = emptyList(),
 )
 
 /**
@@ -58,6 +59,7 @@ class AlbumUpgradeStore(
         candidates: List<SingleToAlbumCandidate>,
         newlyCheckedSingleIds: Set<String>,
         scanTimestampMs: Long = System.currentTimeMillis(),
+        diagnostics: List<String>? = null,
     ): AlbumUpgradeCachePayload = mutex.withLock {
         val current = _state.value
         val dismissed = current.dismissedSingleIds.toSet()
@@ -72,6 +74,7 @@ class AlbumUpgradeStore(
             checkedSingleIds = checked,
             dismissedSingleIds = dismissed.toList(),
             lastScanAtMs = scanTimestampMs,
+            lastScanDiagnostics = diagnostics ?: current.lastScanDiagnostics,
         )
         persistLocked(updated)
         updated
@@ -101,6 +104,7 @@ class AlbumUpgradeStore(
             checkedSingleIds = checked,
             dismissedSingleIds = dismissed.toList(),
             lastScanAtMs = if (updateScanTimestamp) System.currentTimeMillis() else current.lastScanAtMs,
+            lastScanDiagnostics = current.lastScanDiagnostics,
         )
         persistLocked(updated)
         updated
@@ -124,6 +128,11 @@ class AlbumUpgradeStore(
         } else {
             current.dismissedSingleIds.filterNot { it == singleTrackId }
         }
+        val nextChecked = if (dismissed) {
+            (current.checkedSingleIds + singleTrackId).distinct()
+        } else {
+            current.checkedSingleIds
+        }
         val nextCandidates = current.candidates.map { candidate ->
             if (candidate.singleTrack.id == singleTrackId) {
                 candidate.copy(isDismissed = dismissed)
@@ -133,6 +142,7 @@ class AlbumUpgradeStore(
         }
         val updated = current.copy(
             candidates = nextCandidates,
+            checkedSingleIds = nextChecked,
             dismissedSingleIds = nextDismissed,
         )
         persistLocked(updated)
@@ -142,6 +152,20 @@ class AlbumUpgradeStore(
     suspend fun clearChecked(): AlbumUpgradeCachePayload = mutex.withLock {
         val current = _state.value
         val updated = current.copy(checkedSingleIds = emptyList())
+        persistLocked(updated)
+        updated
+    }
+
+    /**
+     * Clears only previously-checked singles that did NOT match a studio album (keeping matched
+     * and dismissed singles cached so re-scans never burn API calls re-verifying known matches).
+     */
+    suspend fun clearUnmatchedChecked(): AlbumUpgradeCachePayload = mutex.withLock {
+        val current = _state.value
+        val keepIds = (current.candidates.map { it.singleTrack.id } + current.dismissedSingleIds).toSet()
+        val updated = current.copy(
+            checkedSingleIds = current.checkedSingleIds.filter { it in keepIds },
+        )
         persistLocked(updated)
         updated
     }

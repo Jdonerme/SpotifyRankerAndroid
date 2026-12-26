@@ -197,6 +197,60 @@ class FavoriteEntitySeedingEngine(
         }
     }
 
+    /**
+     * Self-healing migration for legacy pre-Unicode `::untitled` album rows (e.g. CJK albums that
+     * collapsed into `album:<artist>::untitled` before Unicode `\p{L}` normalization), followed by
+     * a non-destructive refresh of `favorite_entity_elo` so newly resolved or upgraded studio
+     * albums immediately appear on the Albums Leaderboard with accurate counts and preserved Elo.
+     */
+    suspend fun repairLegacyEntitiesAndRefreshFromLibrary(
+        config: FavoriteEntitiesConfig,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Int {
+        val existingFavorites = rankerDao.getAllFavoriteEntitiesOnce()
+        if (existingFavorites.isEmpty()) return 0
+
+        val libraryTracks = rankerDao.getAllTracksOnce()
+        val cachedTracksById = LinkedHashMap<String, NormalizedTrack>()
+        runCatching { snapshotCache.getAllCachedTracksById() }.getOrDefault(emptyMap())
+            .forEach { (id, t) -> cachedTracksById[id] = t }
+        runCatching { cacheStore.getAllCachedTracksById() }.getOrDefault(emptyMap())
+            .forEach { (id, t) -> cachedTracksById.putIfAbsent(id, t) }
+
+        val repairPlan = buildLegacyUntitledRepairPlan(
+            existingFavorites = existingFavorites,
+            libraryTracks = libraryTracks,
+            cachedTracksById = cachedTracksById,
+            nowMs = nowMs,
+        )
+        var touched = 0
+        if (repairPlan.keyMigrations.isNotEmpty() || repairPlan.entitiesToUpsert.isNotEmpty() || repairPlan.keysToDelete.isNotEmpty()) {
+            rankerDao.migrateFavoriteEntityKeys(
+                keyMigrations = repairPlan.keyMigrations,
+                entitiesToUpsert = repairPlan.entitiesToUpsert,
+                keysToDelete = repairPlan.keysToDelete,
+            )
+            touched += repairPlan.entitiesToUpsert.size + repairPlan.keysToDelete.size
+        }
+
+        // Non-destructively add newly qualifying albums (e.g. from resolvedAlbum* after an album
+        // upgrade scan) and update cached counts/artwork without deleting any existing entries.
+        val refreshedFavorites = if (touched > 0) rankerDao.getAllFavoriteEntitiesOnce() else existingFavorites
+        val syncDiff = computeCandidateSyncDiff(
+            projectedLibraryTracks = libraryTracks,
+            existingFavoriteEntities = refreshedFavorites,
+            config = config,
+            allowRemovals = false,
+            nowMs = nowMs,
+        )
+        val toUpsert = syncDiff.addedCandidates + syncDiff.updatedExisting
+        if (toUpsert.isNotEmpty()) {
+            rankerDao.upsertFavoriteEntities(toUpsert)
+            touched += toUpsert.size
+        }
+        return touched
+    }
+
     private suspend fun backfillTrackMetadata(
         existingTracks: List<TrackEloEntity>,
         accessToken: String?,
@@ -960,6 +1014,169 @@ class FavoriteEntitySeedingEngine(
                 addedCandidates = sortedAdded,
                 updatedExisting = updatedAlbums + updatedArtists,
                 removableCandidates = sortedRemovable,
+            )
+        }
+
+        data class LegacyEntityRepairPlan(
+            val keyMigrations: Map<String, String> = emptyMap(),
+            val entitiesToUpsert: List<FavoriteEntityElo> = emptyList(),
+            val keysToDelete: List<String> = emptyList(),
+        )
+
+        /**
+         * Detects legacy `::untitled` album keys or `artist:unknown` artist keys created before
+         * Unicode `\p{L}` normalization (e.g., CJK albums like G.E.M.'s 啓示錄 / 倒數 collapsing
+         * into `album:g e m::untitled`) and migrates them to their true canonical keys while
+         * preserving Elo, RD, match counts, playlist membership, and comparison logs.
+         */
+        fun buildLegacyUntitledRepairPlan(
+            existingFavorites: List<FavoriteEntityElo>,
+            libraryTracks: List<TrackEloEntity>,
+            cachedTracksById: Map<String, NormalizedTrack> = emptyMap(),
+            nowMs: Long = System.currentTimeMillis(),
+        ): LegacyEntityRepairPlan {
+            if (existingFavorites.isEmpty()) return LegacyEntityRepairPlan()
+
+            val existingByKey = existingFavorites.associateBy { it.entityKey }
+            val libraryById = libraryTracks.associateBy { it.trackId }
+            val albumTracksByKey = HashMap<String, MutableList<TrackEloEntity>>()
+            for (t in libraryTracks) {
+                val k = FavoriteEntityNormalizer.canonicalAlbumKeyForTrack(t) ?: continue
+                albumTracksByKey.getOrPut(k) { mutableListOf() }.add(t)
+            }
+
+            val keyMigrations = LinkedHashMap<String, String>()
+            val upsertsByKey = LinkedHashMap<String, FavoriteEntityElo>()
+            val keysToDelete = LinkedHashSet<String>()
+
+            for (entity in existingFavorites) {
+                when (entity.type) {
+                    FavoriteEntityType.ALBUM -> {
+                        val isLegacyBroken = entity.entityKey.endsWith("::untitled") ||
+                            (entity.entityKey.startsWith("album:various::") &&
+                                FavoriteEntityNormalizer.normalizeToken(entity.subtitle).isNotEmpty())
+                        if (!isLegacyBroken) continue
+
+                        val repDb = entity.representativeTrackId?.let { libraryById[it] }
+                            ?: entity.representativeTrackTitle?.takeIf { it.isNotBlank() }?.let { repTitle ->
+                                val normRepTitle = FavoriteEntityNormalizer.normalizeToken(repTitle)
+                                val normEntityArtist = FavoriteEntityNormalizer.normalizeToken(entity.subtitle)
+                                libraryTracks.firstOrNull { t ->
+                                    FavoriteEntityNormalizer.normalizeToken(t.title) == normRepTitle &&
+                                        (normEntityArtist.isEmpty() ||
+                                            FavoriteEntityNormalizer.normalizeToken(FavoriteEntityNormalizer.resolveAlbumArtist(t)) == normEntityArtist)
+                                }
+                            }
+                        val repCache = entity.representativeTrackId?.let { cachedTracksById[it] }
+
+                        val resolvedAlbumName: String? = when {
+                            repDb != null -> FavoriteEntityNormalizer.effectiveAlbumName(repDb)
+                            repCache != null && repCache.albumName.isNotBlank() -> repCache.albumName
+                            else -> entity.displayName.takeIf { it.isNotBlank() }
+                        }
+                        val resolvedArtist: String = when {
+                            repDb != null -> FavoriteEntityNormalizer.resolveAlbumArtist(repDb)
+                            repCache != null -> FavoriteEntityNormalizer.resolveAlbumArtist(repCache)
+                            else -> entity.subtitle
+                        }.ifBlank { entity.subtitle }
+
+                        val repairedKey = resolvedAlbumName?.let {
+                            FavoriteEntityNormalizer.canonicalAlbumKey(resolvedArtist, it)
+                        } ?: continue
+
+                        if (repairedKey == entity.entityKey || repairedKey.endsWith("::untitled")) continue
+
+                        val matchedTracks = albumTracksByKey[repairedKey].orEmpty()
+                        val liveMetrics = if (matchedTracks.isNotEmpty()) {
+                            EntityScoreCalculator.computeAlbumMetrics(
+                                tracks = matchedTracks,
+                                fallbackTotalTracks = repDb?.let { FavoriteEntityNormalizer.effectiveAlbumTotalTracks(it) }
+                                    ?: repCache?.albumTotalTracks,
+                            )
+                        } else {
+                            null
+                        }
+                        val cleanDisplayTitle = FavoriteEntityNormalizer.stripEditionSuffixes(resolvedAlbumName)
+                            .ifBlank { resolvedAlbumName }
+                        val resolvedArt = repDb?.let { FavoriteEntityNormalizer.effectiveAlbumArtUrl(it) }
+                            ?: repCache?.albumImageUrl
+                            ?: matchedTracks.firstNotNullOfOrNull { FavoriteEntityNormalizer.effectiveAlbumArtUrl(it) }
+                            ?: entity.artworkUrl
+                        val resolvedTotalTracks = liveMetrics?.totalAlbumTracks
+                            ?: repDb?.let { FavoriteEntityNormalizer.effectiveAlbumTotalTracks(it) }
+                            ?: repCache?.albumTotalTracks
+                            ?: entity.totalAlbumTracks
+
+                        val existingTarget = upsertsByKey[repairedKey] ?: existingByKey[repairedKey]
+                        val merged = if (existingTarget != null) {
+                            val preferEntityPlaylist = entity.inPlaylist && !existingTarget.inPlaylist
+                            val preferEntityRating = entity.matchCount > existingTarget.matchCount ||
+                                (entity.matchCount == existingTarget.matchCount && entity.inPlaylist && !existingTarget.inPlaylist)
+                            existingTarget.copy(
+                                displayName = cleanDisplayTitle.ifBlank { existingTarget.displayName },
+                                subtitle = resolvedArtist.ifBlank { existingTarget.subtitle },
+                                artworkUrl = resolvedArt ?: existingTarget.artworkUrl,
+                                inPlaylist = existingTarget.inPlaylist || entity.inPlaylist,
+                                playlistPosition = if (preferEntityPlaylist) entity.playlistPosition else (existingTarget.playlistPosition ?: entity.playlistPosition),
+                                representativeTrackId = if (preferEntityPlaylist) entity.representativeTrackId else (existingTarget.representativeTrackId ?: entity.representativeTrackId),
+                                representativeTrackUri = if (preferEntityPlaylist) entity.representativeTrackUri else (existingTarget.representativeTrackUri ?: entity.representativeTrackUri),
+                                representativeTrackTitle = if (preferEntityPlaylist) entity.representativeTrackTitle else (existingTarget.representativeTrackTitle ?: entity.representativeTrackTitle),
+                                elo = if (preferEntityRating) entity.elo else existingTarget.elo,
+                                ratingDeviation = if (preferEntityRating) entity.ratingDeviation else existingTarget.ratingDeviation,
+                                baseElo = if (preferEntityRating) entity.baseElo else existingTarget.baseElo,
+                                matchCount = maxOf(existingTarget.matchCount, entity.matchCount),
+                                rankedSongCount = liveMetrics?.rankedSongCount ?: existingTarget.rankedSongCount,
+                                totalAlbumTracks = resolvedTotalTracks ?: existingTarget.totalAlbumTracks,
+                                avgSongElo = liveMetrics?.avgSongElo ?: existingTarget.avgSongElo,
+                                updatedAt = nowMs,
+                            )
+                        } else {
+                            entity.copy(
+                                entityKey = repairedKey,
+                                displayName = cleanDisplayTitle,
+                                subtitle = resolvedArtist,
+                                artworkUrl = resolvedArt,
+                                rankedSongCount = liveMetrics?.rankedSongCount ?: entity.rankedSongCount,
+                                totalAlbumTracks = resolvedTotalTracks,
+                                avgSongElo = liveMetrics?.avgSongElo ?: entity.avgSongElo,
+                                updatedAt = nowMs,
+                            )
+                        }
+                        keyMigrations[entity.entityKey] = repairedKey
+                        keysToDelete.add(entity.entityKey)
+                        upsertsByKey[repairedKey] = merged
+                    }
+
+                    FavoriteEntityType.ARTIST -> {
+                        if (entity.entityKey != "artist:unknown") continue
+                        val repairedKey = FavoriteEntityNormalizer.canonicalArtistKey(entity.displayName)
+                        if (repairedKey == entity.entityKey || repairedKey == "artist:unknown") continue
+
+                        val existingTarget = upsertsByKey[repairedKey] ?: existingByKey[repairedKey]
+                        val merged = if (existingTarget != null) {
+                            existingTarget.copy(
+                                inPlaylist = existingTarget.inPlaylist || entity.inPlaylist,
+                                playlistPosition = existingTarget.playlistPosition ?: entity.playlistPosition,
+                                representativeTrackId = existingTarget.representativeTrackId ?: entity.representativeTrackId,
+                                representativeTrackUri = existingTarget.representativeTrackUri ?: entity.representativeTrackUri,
+                                representativeTrackTitle = existingTarget.representativeTrackTitle ?: entity.representativeTrackTitle,
+                                matchCount = maxOf(existingTarget.matchCount, entity.matchCount),
+                                updatedAt = nowMs,
+                            )
+                        } else {
+                            entity.copy(entityKey = repairedKey, updatedAt = nowMs)
+                        }
+                        keyMigrations[entity.entityKey] = repairedKey
+                        keysToDelete.add(entity.entityKey)
+                        upsertsByKey[repairedKey] = merged
+                    }
+                }
+            }
+
+            return LegacyEntityRepairPlan(
+                keyMigrations = keyMigrations,
+                entitiesToUpsert = upsertsByKey.values.toList(),
+                keysToDelete = keysToDelete.toList(),
             )
         }
     }

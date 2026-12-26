@@ -70,6 +70,7 @@ data class AlbumUpgradeUiState(
     val lastScanAtMs: Long? = null,
     val showDismissed: Boolean = false,
     val lastSummary: AlbumUpgradeScanSummary? = null,
+    val diagnostics: List<String> = emptyList(),
     val errorMessage: String? = null,
 ) {
     val activeCandidateCount: Int
@@ -78,10 +79,31 @@ data class AlbumUpgradeUiState(
     val uniqueActiveSingleCount: Int
         get() = candidates.asSequence().filterNot { it.isDismissed }.map { it.singleTrack.id }.distinct().count()
 
+    fun unstagedActiveSingleCount(stagedSingleIds: Set<String>): Int =
+        candidates
+            .asSequence()
+            .filterNot { it.isDismissed || it.singleTrack.id in stagedSingleIds }
+            .map { it.singleTrack.id }
+            .distinct()
+            .count()
+
+    fun stagedMatchingSingleCount(stagedSingleIds: Set<String>): Int =
+        if (stagedSingleIds.isEmpty()) {
+            0
+        } else {
+            candidates
+                .asSequence()
+                .filter { it.singleTrack.id in stagedSingleIds }
+                .map { it.singleTrack.id }
+                .distinct()
+                .count()
+        }
+
     fun visibleGroups(query: String, stagedSingleIds: Set<String>): List<AlbumUpgradeGroup> {
         val q = query.trim().lowercase(java.util.Locale.US)
         val filtered = candidates.filter { c ->
-            (showDismissed || !c.isDismissed) && (
+            c.singleTrack.id !in stagedSingleIds &&
+                (if (showDismissed) c.isDismissed else !c.isDismissed) && (
                 q.isEmpty() ||
                     c.singleTrack.name.lowercase(java.util.Locale.US).contains(q) ||
                     c.singleTrack.artists.lowercase(java.util.Locale.US).contains(q) ||
@@ -139,20 +161,26 @@ class AuditViewModel(
 
     val albumUpgradeState: StateFlow<AlbumUpgradeUiState> = combine(
         container.albumUpgradeStore.state,
+        container.rankerDao.observeAlbumUpgradeCheckedCount(),
         isScanningUpgrades,
         upgradeProgress,
-        showDismissedUpgrades,
-        combine(lastUpgradeSummary, upgradeError) { s, e -> s to e },
-    ) { cachePayload, scanning, prog, showDismissed, (summary, err) ->
+        combine(showDismissedUpgrades, lastUpgradeSummary, upgradeError) { d, s, e -> Triple(d, s, e) },
+    ) { cachePayload, dbCheckedCount, scanning, prog, (showDismissed, summary, err) ->
         AlbumUpgradeUiState(
             isScanning = scanning,
             progress = prog,
             candidates = cachePayload.candidates,
-            checkedCount = cachePayload.checkedSingleIds.size,
-            dismissedCount = cachePayload.dismissedSingleIds.size,
+            checkedCount = maxOf(dbCheckedCount, cachePayload.checkedSingleIds.size),
+            dismissedCount = cachePayload.candidates
+                .asSequence()
+                .filter { it.isDismissed }
+                .map { it.singleTrack.id }
+                .distinct()
+                .count(),
             lastScanAtMs = cachePayload.lastScanAtMs,
             showDismissed = showDismissed,
             lastSummary = summary,
+            diagnostics = summary?.diagnostics?.takeIf { it.isNotEmpty() } ?: cachePayload.lastScanDiagnostics,
             errorMessage = err,
         )
     }.stateIn(
@@ -994,6 +1022,13 @@ class AuditViewModel(
                     }
                     val allMigrations = actions.flatMap { it.trackMigrations }.distinctBy { it.oldTrackId }
                     val migratedCount = container.stagedAuditCommitEngine.applyTrackMigrations(allMigrations)
+                    if (migratedCount > 0) {
+                        runCatching {
+                            container.favoriteEntitySeedingEngine.repairLegacyEntitiesAndRefreshFromLibrary(
+                                settings.favoriteEntitiesConfig,
+                            )
+                        }
+                    }
                     container.stagedAuditCommitStore.clear()
                     val likedNote = if (mockLikedSwaps > 0) ", $mockLikedSwaps swapped in Liked Songs" else ""
                     val migrateNote = if (migratedCount > 0) {
@@ -1012,6 +1047,13 @@ class AuditViewModel(
                     accessToken = token,
                     onProgress = { progress -> commitProgressState.value = progress },
                 )
+                if (outcome.migratedTrackCount > 0) {
+                    runCatching {
+                        container.favoriteEntitySeedingEngine.repairLegacyEntitiesAndRefreshFromLibrary(
+                            settings.favoriteEntitiesConfig,
+                        )
+                    }
+                }
                 if (outcome.isFullSuccess) {
                     writeForbiddenFlag.value = false
                     val likedNote = if (outcome.likedSongsSwappedCount > 0) {
@@ -1074,11 +1116,22 @@ class AuditViewModel(
                     forceRescan = forceRescan,
                     onProgress = { prog -> upgradeProgress.value = prog },
                 )
+                runCatching {
+                    container.favoriteEntitySeedingEngine.repairLegacyEntitiesAndRefreshFromLibrary(
+                        settings.favoriteEntitiesConfig,
+                    )
+                }
                 lastUpgradeSummary.value = summary
                 val msg = buildString {
                     append("Found ${summary.totalCandidates} single(s) with album versions")
                     if (summary.apiCallsMade > 0) {
-                        append(" (${summary.apiCallsMade} Spotify search calls)")
+                        append(" (${summary.apiCallsMade} API call${if (summary.apiCallsMade == 1) "" else "s"}")
+                        if (summary.skippedAlreadyChecked > 0) {
+                            append(", ${summary.skippedAlreadyChecked} cached skipped")
+                        }
+                        append(")")
+                    } else if (summary.skippedAlreadyChecked > 0) {
+                        append(" (0 API calls · ${summary.skippedAlreadyChecked} cached in DB)")
                     } else {
                         append(" (0 API calls)")
                     }
@@ -1090,7 +1143,7 @@ class AuditViewModel(
                 }
                 feedbackState.value = msg to false
             } catch (_: CancellationException) {
-                feedbackState.value = "Album scan paused — progress saved so you can resume anytime." to false
+                feedbackState.value = "Album scan paused — checked songs saved to DB so you can resume without repeating API calls." to false
             } catch (err: SpotifyApiException) {
                 if (err.status == 403) writeForbiddenFlag.value = true
                 upgradeError.value = err.message ?: "Spotify search failed during album scan."
@@ -1116,11 +1169,29 @@ class AuditViewModel(
 
     fun setAlbumUpgradeDismissed(singleTrackId: String, dismissed: Boolean) {
         viewModelScope.launch {
-            container.albumUpgradeStore.setDismissed(singleTrackId, dismissed)
+            val updated = container.albumUpgradeStore.setDismissed(singleTrackId, dismissed)
+            if (dismissed) {
+                runCatching {
+                    container.rankerDao.markAlbumUpgradeChecked(
+                        listOf(singleTrackId),
+                        System.currentTimeMillis(),
+                    )
+                }
+            } else if (showDismissedUpgrades.value && updated.candidates.none { it.isDismissed }) {
+                showDismissedUpgrades.value = false
+            }
         }
     }
 
     fun stageSingleToAlbumSwap(candidate: SingleToAlbumCandidate) {
+        if (candidate.isDismissed) {
+            viewModelScope.launch {
+                val updated = container.albumUpgradeStore.setDismissed(candidate.singleTrack.id, false)
+                if (showDismissedUpgrades.value && updated.candidates.none { it.isDismissed }) {
+                    showDismissedUpgrades.value = false
+                }
+            }
+        }
         stageAlbumUpgradeCandidates(
             candidates = listOf(candidate),
             label = "Swap \"${candidate.singleTrack.name}\" to ${candidate.albumTrack.albumName}",

@@ -104,6 +104,23 @@ interface RankerDao {
     @Query("UPDATE track_elo SET tier1Position = :position, updatedAt = :updatedAt WHERE trackId = :trackId")
     suspend fun updateTier1Position(trackId: String, position: Int?, updatedAt: Long)
 
+    @Query("SELECT COUNT(*) FROM track_elo WHERE albumUpgradeCheckedAt IS NOT NULL")
+    fun observeAlbumUpgradeCheckedCount(): Flow<Int>
+
+    @Query("UPDATE track_elo SET albumUpgradeCheckedAt = :checkedAt WHERE trackId IN (:trackIds)")
+    suspend fun markAlbumUpgradeCheckedChunk(trackIds: List<String>, checkedAt: Long)
+
+    @Transaction
+    suspend fun markAlbumUpgradeChecked(trackIds: Collection<String>, checkedAt: Long) {
+        if (trackIds.isEmpty()) return
+        for (chunk in trackIds.distinct().chunked(500)) {
+            markAlbumUpgradeCheckedChunk(chunk, checkedAt)
+        }
+    }
+
+    @Query("UPDATE track_elo SET albumUpgradeCheckedAt = NULL WHERE resolvedAlbumId IS NULL")
+    suspend fun clearUnmatchedAlbumUpgradeChecked()
+
     // PlaylistSnapshot (snapshot_id caching — Phase 1A)
     @Query("SELECT * FROM playlist_snapshot WHERE playlistId = :playlistId LIMIT 1")
     suspend fun getSnapshot(playlistId: String): PlaylistSnapshotEntity?
@@ -616,6 +633,36 @@ interface RankerDao {
 
     @Query("UPDATE favorite_entity_elo SET playlistPosition = :position, updatedAt = :updatedAt WHERE entityKey = :entityKey")
     suspend fun updateFavoriteEntityPlaylistPosition(entityKey: String, position: Int?, updatedAt: Long)
+
+    @Query("UPDATE entity_comparison_log SET winnerEntityKey = :newKey WHERE winnerEntityKey = :oldKey")
+    suspend fun migrateEntityComparisonLogWinner(oldKey: String, newKey: String)
+
+    @Query("UPDATE entity_comparison_log SET loserEntityKey = :newKey WHERE loserEntityKey = :oldKey")
+    suspend fun migrateEntityComparisonLogLoser(oldKey: String, newKey: String)
+
+    @Transaction
+    suspend fun migrateFavoriteEntityKeys(
+        keyMigrations: Map<String, String>,
+        entitiesToUpsert: List<FavoriteEntityElo>,
+        keysToDelete: List<String>,
+    ) {
+        for ((oldKey, newKey) in keyMigrations) {
+            if (oldKey != newKey) {
+                migrateEntityComparisonLogWinner(oldKey, newKey)
+                migrateEntityComparisonLogLoser(oldKey, newKey)
+            }
+        }
+        if (keysToDelete.isNotEmpty()) {
+            for (chunk in keysToDelete.chunked(500)) {
+                deleteFavoriteEntitiesByKeys(chunk)
+            }
+        }
+        if (entitiesToUpsert.isNotEmpty()) {
+            for (chunk in entitiesToUpsert.chunked(500)) {
+                upsertFavoriteEntities(chunk)
+            }
+        }
+    }
 
     @Transaction
     suspend fun replaceFavoriteEntities(

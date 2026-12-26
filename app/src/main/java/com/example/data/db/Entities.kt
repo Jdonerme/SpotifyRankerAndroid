@@ -31,6 +31,7 @@ data class TrackEloEntity(
     val resolvedAlbumArtist: String? = null,
     val resolvedAlbumTotalTracks: Int? = null,
     val resolvedAlbumArtUrl: String? = null,
+    val albumUpgradeCheckedAt: Long? = null,
     val artistNamesSerialized: String? = null,
     val currentTier: Int,
     val tier1Position: Int? = null,

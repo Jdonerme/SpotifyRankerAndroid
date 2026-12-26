@@ -253,6 +253,15 @@ class FavoriteEntitiesViewModel(
     private val container: AppContainer,
 ) : ViewModel() {
 
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val config = container.settingsStore.current().favoriteEntitiesConfig
+                container.favoriteEntitySeedingEngine.repairLegacyEntitiesAndRefreshFromLibrary(config)
+            }
+        }
+    }
+
     private val noticeIdGen = AtomicLong(0L)
     private val albumCompareScope = MutableStateFlow(EntityCompareScope.ALL_ELIGIBLE)
     private val artistCompareScope = MutableStateFlow(EntityCompareScope.ALL_ELIGIBLE)

@@ -91,6 +91,7 @@ class SpotifyApiClient(
     private val snapshotResponseAdapter = moshi.adapter(SpotifySnapshotResponseDto::class.java)
     private val tracksBatchAdapter = moshi.adapter(SpotifyTracksBatchResponseDto::class.java)
     private val searchTracksAdapter = moshi.adapter(SpotifySearchTracksResponseDto::class.java)
+    private val albumTracksAdapter = moshi.adapter(SpotifyAlbumTracksPageDto::class.java)
     private val booleanListAdapter = moshi.adapter<List<Boolean>>(
         Types.newParameterizedType(List::class.java, Boolean::class.javaObjectType),
     )
@@ -232,7 +233,7 @@ class SpotifyApiClient(
         val cleanQuery = query.trim()
         if (cleanQuery.isEmpty()) return emptyList()
         val safeLimit = limit.coerceIn(1, MAX_SEARCH_LIMIT)
-        val encodedQuery = URLEncoder.encode(cleanQuery, Charsets.UTF_8.name())
+        val encodedQuery = URLEncoder.encode(cleanQuery, Charsets.UTF_8.name()).replace("+", "%20")
         val dto = fetchJson(
             url = "$SPOTIFY_API_BASE/search?q=$encodedQuery&type=track&limit=$safeLimit",
             accessToken = accessToken,
@@ -240,6 +241,40 @@ class SpotifyApiClient(
             parse = { searchTracksAdapter.fromJson(it) },
         )
         return dto.tracks?.items.orEmpty().mapNotNull { normalizeTrackDto(it) }
+    }
+
+    /**
+     * Fetches up to 50 tracks from a single studio album via `GET /v1/albums/{id}/tracks?limit=50`
+     * (1 API call), hydrating each simplified track with the parent album metadata from
+     * [parentAlbumTrack] so sibling singles from the same album can be matched locally with 0 extra searches.
+     */
+    suspend fun fetchAlbumTracks(
+        accessToken: String,
+        albumId: String,
+        parentAlbumTrack: NormalizedTrack,
+        onRateLimitWait: RateLimitWaitListener? = null,
+    ): List<NormalizedTrack> {
+        val cleanId = albumId.trim()
+        if (cleanId.isEmpty()) return emptyList()
+        val encodedId = encodePathSegment(cleanId)
+        val dto = fetchJson(
+            url = "$SPOTIFY_API_BASE/albums/$encodedId/tracks?limit=$SPOTIFY_PAGE_LIMIT",
+            accessToken = accessToken,
+            onRateLimitWait = onRateLimitWait,
+            parse = { albumTracksAdapter.fromJson(it) },
+        )
+        val total = dto.total?.takeIf { it > 0 } ?: parentAlbumTrack.albumTotalTracks
+        return dto.items.orEmpty().mapNotNull { raw ->
+            val base = normalizeTrackDto(raw) ?: return@mapNotNull null
+            base.copy(
+                albumId = cleanId,
+                albumName = parentAlbumTrack.albumName,
+                albumArtist = parentAlbumTrack.albumArtist,
+                albumType = parentAlbumTrack.albumType.ifBlank { "album" },
+                albumTotalTracks = total,
+                albumImageUrl = parentAlbumTrack.albumImageUrl,
+            )
+        }
     }
 
     /**

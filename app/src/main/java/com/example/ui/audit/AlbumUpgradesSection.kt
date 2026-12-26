@@ -1,6 +1,11 @@
 package com.example.ui.audit
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -9,18 +14,26 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.Album
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -36,13 +49,19 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.store.SingleToAlbumCandidate
 import com.example.data.store.SingleToAlbumMatchBasis
 import com.example.domain.AlbumUpgradeGroup
@@ -90,6 +109,7 @@ fun LazyListScope.albumUpgradesSection(
     }
 
     if (groups.isEmpty() && !upgradeState.isScanning) {
+        val stagedMatchingCount = upgradeState.stagedMatchingSingleCount(stagedSingleTrackIds)
         item(key = "album_upgrades_empty") {
             StudioCard(contentPadding = 18.dp) {
                 Column(
@@ -97,7 +117,7 @@ fun LazyListScope.albumUpgradesSection(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Icon(
-                        imageVector = if (upgradeState.lastScanAtMs != null) {
+                        imageVector = if (upgradeState.lastScanAtMs != null || stagedMatchingCount > 0) {
                             Icons.Outlined.CheckCircle
                         } else {
                             Icons.Outlined.Album
@@ -110,6 +130,8 @@ fun LazyListScope.albumUpgradesSection(
                     Text(
                         text = when {
                             searchQuery.isNotBlank() -> "No album upgrades match \"$searchQuery\""
+                            upgradeState.showDismissed -> "No Dismissed Album Upgrades"
+                            stagedMatchingCount > 0 -> "All Pending Upgrades Staged"
                             upgradeState.lastScanAtMs != null -> "No Pending Album Upgrades"
                             else -> "Find Missing Studio Albums"
                         },
@@ -120,6 +142,12 @@ fun LazyListScope.albumUpgradesSection(
                     Text(
                         text = when {
                             searchQuery.isNotBlank() -> "Clear the search filter to see all album upgrade groups."
+                            upgradeState.showDismissed ->
+                                "Dismissed single-to-album upgrades stay cached here so future scans skip them and you can still swap them later."
+                            stagedMatchingCount > 0 ->
+                                "$stagedMatchingCount upgrade(s) are queued in Staged Commits — commit to apply them, or undo/clear staged edits to bring them back here."
+                            upgradeState.dismissedCount > 0 ->
+                                "${upgradeState.dismissedCount} dismissed upgrade(s) are cached under Dismissed — tap Dismissed above anytime to swap or restore them."
                             upgradeState.lastScanAtMs != null ->
                                 "Every checked single is already on its studio album or has no verified LP match yet."
                             else ->
@@ -159,6 +187,9 @@ private fun AlbumUpgradesControlCard(
     onStageAll: () -> Unit,
 ) {
     val studio = LocalStudioColors.current
+    val context = LocalContext.current
+    var showDiagnostics by remember { mutableStateOf(false) }
+    var copiedDiagnostics by remember { mutableStateOf(false) }
     val unstagedActiveCount = upgradeState.candidates
         .asSequence()
         .filterNot { it.isDismissed || it.singleTrack.id in stagedSingleTrackIds }
@@ -188,7 +219,7 @@ private fun AlbumUpgradesControlCard(
                     text = if (isMockMode) {
                         "Mock Mode · 0 Spotify API calls"
                     } else {
-                        "ISRC first · swaps app playlists + Liked Songs · Elo kept"
+                        "DB-cached · skips checked singles · Elo kept on swap"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -196,11 +227,20 @@ private fun AlbumUpgradesControlCard(
             }
         }
 
-        if (upgradeState.lastScanAtMs != null) {
+        if (upgradeState.lastScanAtMs != null || upgradeState.checkedCount > 0) {
+            val stagedMatchingCount = upgradeState.stagedMatchingSingleCount(stagedSingleTrackIds)
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Last scan ${formatTimestamp(upgradeState.lastScanAtMs)} · " +
-                    "${upgradeState.uniqueActiveSingleCount} upgrade(s) · ${upgradeState.checkedCount} checked",
+                text = buildString {
+                    if (upgradeState.lastScanAtMs != null) {
+                        append("Last scan ${formatTimestamp(upgradeState.lastScanAtMs)} · ")
+                    }
+                    append("$unstagedActiveCount pending")
+                    if (stagedMatchingCount > 0) {
+                        append(" · $stagedMatchingCount staged")
+                    }
+                    append(" · ${upgradeState.checkedCount} cached in DB")
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -288,12 +328,16 @@ private fun AlbumUpgradesControlCard(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (upgradeState.lastScanAtMs != null) "Scan New Singles" else "Find Album Versions",
+                        text = if (upgradeState.lastScanAtMs != null || upgradeState.checkedCount > 0) {
+                            "Scan New Singles"
+                        } else {
+                            "Find Album Versions"
+                        },
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }
 
-                if (upgradeState.lastScanAtMs != null) {
+                if (upgradeState.lastScanAtMs != null || upgradeState.checkedCount > 0) {
                     OutlinedButton(
                         onClick = onForceRescanAll,
                         enabled = !isBusy,
@@ -308,7 +352,7 @@ private fun AlbumUpgradesControlCard(
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Re-scan All", style = MaterialTheme.typography.labelMedium)
+                        Text("Re-check Unmatched", style = MaterialTheme.typography.labelMedium)
                     }
                 }
 
@@ -332,10 +376,18 @@ private fun AlbumUpgradesControlCard(
                     }
                 }
 
-                if (upgradeState.dismissedCount > 0) {
+                if (upgradeState.dismissedCount > 0 || upgradeState.showDismissed) {
                     OutlinedButton(
                         onClick = onToggleShowDismissed,
-                        border = BorderStroke(1.dp, studio.border),
+                        border = BorderStroke(
+                            1.dp,
+                            if (upgradeState.showDismissed) studio.violet else studio.border,
+                        ),
+                        colors = if (upgradeState.showDismissed) {
+                            ButtonDefaults.outlinedButtonColors(contentColor = studio.violet)
+                        } else {
+                            ButtonDefaults.outlinedButtonColors()
+                        },
                         modifier = Modifier
                             .height(48.dp)
                             .testTag("toggle_dismissed_album_upgrades_button"),
@@ -352,13 +404,109 @@ private fun AlbumUpgradesControlCard(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = if (upgradeState.showDismissed) {
-                                "Hide Dismissed"
+                                "Active ($unstagedActiveCount)"
                             } else {
                                 "Dismissed (${upgradeState.dismissedCount})"
                             },
                             style = MaterialTheme.typography.labelMedium,
                         )
                     }
+                }
+
+                if (upgradeState.diagnostics.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = {
+                            showDiagnostics = !showDiagnostics
+                            copiedDiagnostics = false
+                        },
+                        border = BorderStroke(1.dp, studio.border),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("toggle_album_scan_diagnostics_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.BugReport,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Scan Log (${upgradeState.diagnostics.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Icon(
+                            imageVector = if (showDiagnostics) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showDiagnostics && upgradeState.diagnostics.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(color = studio.border)
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "Scan Diagnostics",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                TextButton(
+                    onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(
+                            ClipData.newPlainText(
+                                "Album Upgrade Scan Log",
+                                upgradeState.diagnostics.joinToString("\n"),
+                            ),
+                        )
+                        copiedDiagnostics = true
+                    },
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("copy_album_scan_diagnostics_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (copiedDiagnostics) "Copied" else "Copy Log",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 220.dp)
+                    .background(studio.surfaceElevated, RoundedCornerShape(10.dp))
+                    .border(1.dp, studio.border, RoundedCornerShape(10.dp))
+                    .padding(10.dp)
+                    .verticalScroll(rememberScrollState())
+                    .testTag("album_scan_diagnostics_box"),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                upgradeState.diagnostics.forEach { line ->
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -502,6 +650,9 @@ private fun AlbumUpgradeCandidateRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    if (candidate.isDismissed) {
+                        CompactPill(label = "Dismissed · Cached", color = studio.muted)
+                    }
                     CompactPill(label = candidate.tierLabel, color = studio.sky)
                     CompactPill(label = basisText, color = basisColor)
                     if (candidate.isLocalMatch) {
@@ -553,7 +704,7 @@ private fun AlbumUpgradeCandidateRow(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                 }
-            } else if (!candidate.isDismissed) {
+            } else {
                 OutlinedButton(
                     onClick = onStageSwap,
                     enabled = !isBusy,

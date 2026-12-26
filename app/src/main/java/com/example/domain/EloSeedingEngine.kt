@@ -423,6 +423,7 @@ class EloSeedingEngine(
                 resolvedAlbumArtist = prior?.resolvedAlbumArtist,
                 resolvedAlbumTotalTracks = prior?.resolvedAlbumTotalTracks,
                 resolvedAlbumArtUrl = prior?.resolvedAlbumArtUrl,
+                albumUpgradeCheckedAt = prior?.albumUpgradeCheckedAt,
                 artistNamesSerialized = FavoriteEntityNormalizer.serializeArtistNames(
                     FavoriteEntityNormalizer.extractCreditedArtists(draft.track),
                 ),
@@ -581,6 +582,7 @@ class EloSeedingEngine(
                 resolvedAlbumArtist = prior?.resolvedAlbumArtist,
                 resolvedAlbumTotalTracks = prior?.resolvedAlbumTotalTracks,
                 resolvedAlbumArtUrl = prior?.resolvedAlbumArtUrl,
+                albumUpgradeCheckedAt = prior?.albumUpgradeCheckedAt,
                 artistNamesSerialized = FavoriteEntityNormalizer.serializeArtistNames(
                     FavoriteEntityNormalizer.extractCreditedArtists(track),
                 ),

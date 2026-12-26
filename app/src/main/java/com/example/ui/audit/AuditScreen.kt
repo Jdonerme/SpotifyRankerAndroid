@@ -440,7 +440,7 @@ fun AuditScreen(
                                 AuditFilterTab.EXTRA to result.extraInCumulative.size,
                                 AuditFilterTab.DUPLICATES to result.duplicateAcrossTiers.size,
                                 AuditFilterTab.VERSION_DUPLICATES to result.versionDuplicates.size,
-                                AuditFilterTab.ALBUM_UPGRADES to albumUpgradeState.uniqueActiveSingleCount,
+                                AuditFilterTab.ALBUM_UPGRADES to albumUpgradeState.unstagedActiveSingleCount(stagedSingleTrackIds),
                             )
                             for (tab in AuditFilterTab.entries) {
                                 val selected = state.selectedTab == tab

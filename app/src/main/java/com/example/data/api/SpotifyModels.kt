@@ -210,3 +210,9 @@ data class SpotifySearchTracksPageDto(
 data class SpotifySearchTracksResponseDto(
     val tracks: SpotifySearchTracksPageDto? = null,
 )
+
+@JsonClass(generateAdapter = true)
+data class SpotifyAlbumTracksPageDto(
+    val items: List<SpotifyTrackDto>? = null,
+    val total: Int? = null,
+)
