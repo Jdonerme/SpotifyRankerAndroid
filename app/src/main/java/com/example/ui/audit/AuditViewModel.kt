@@ -992,6 +992,7 @@ class AuditViewModel(
             _librarySyncState.value = LibrarySyncUiState(
                 pendingDiff = cachedDiff,
                 selectedRemovalIds = cachedDiff.removedTracks.map { it.trackId }.toSet(),
+                selectedCandidateRemovalKeys = cachedDiff.removableCandidateEntities.map { it.entityKey }.toSet(),
                 applyModifiersToNew = true,
             )
             return
@@ -1022,6 +1023,7 @@ class AuditViewModel(
                     _librarySyncState.value = LibrarySyncUiState(
                         pendingDiff = diff,
                         selectedRemovalIds = diff.removedTracks.map { it.trackId }.toSet(),
+                        selectedCandidateRemovalKeys = diff.removableCandidateEntities.map { it.entityKey }.toSet(),
                         applyModifiersToNew = true,
                     )
                 }
@@ -1049,6 +1051,27 @@ class AuditViewModel(
         _librarySyncState.value = cur.copy(selectedRemovalIds = next, errorMessage = null)
     }
 
+    fun toggleLibrarySyncCandidateRemoval(entityKey: String) {
+        val cur = _librarySyncState.value
+        val next = if (entityKey in cur.selectedCandidateRemovalKeys) {
+            cur.selectedCandidateRemovalKeys - entityKey
+        } else {
+            cur.selectedCandidateRemovalKeys + entityKey
+        }
+        _librarySyncState.value = cur.copy(selectedCandidateRemovalKeys = next, errorMessage = null)
+    }
+
+    fun setAllLibrarySyncCandidateRemovals(selectAll: Boolean) {
+        val cur = _librarySyncState.value
+        val diff = cur.pendingDiff ?: return
+        val next = if (selectAll) {
+            diff.removableCandidateEntities.map { it.entityKey }.toSet()
+        } else {
+            emptySet()
+        }
+        _librarySyncState.value = cur.copy(selectedCandidateRemovalKeys = next, errorMessage = null)
+    }
+
     fun setLibrarySyncApplyModifiers(apply: Boolean) {
         _librarySyncState.value = _librarySyncState.value.copy(applyModifiersToNew = apply)
     }
@@ -1071,6 +1094,8 @@ class AuditViewModel(
                     selectedRemovalIds = cur.selectedRemovalIds,
                     applyModifiersToNew = cur.applyModifiersToNew,
                     freezeLocalDb = settings.freezeLocalDb,
+                    selectedCandidateRemovalKeys = cur.selectedCandidateRemovalKeys,
+                    favoriteEntitiesConfig = settings.favoriteEntitiesConfig,
                 )
                 _librarySyncState.value = LibrarySyncUiState()
                 librarySyncRefreshTrigger.value += 1L
@@ -1078,6 +1103,8 @@ class AuditViewModel(
                     if (res.addedCount > 0) add("+${res.addedCount} added")
                     if (res.tierChangedCount > 0) add("${res.tierChangedCount} tier moved")
                     if (res.removedCount > 0) add("${res.removedCount} removed")
+                    if (res.addedCandidatesCount > 0) add("+${res.addedCandidatesCount} candidates")
+                    if (res.removedCandidatesCount > 0) add("−${res.removedCandidatesCount} candidates")
                     if (isEmpty() && res.metadataUpdatedCount > 0) add("${res.metadataUpdatedCount} refreshed")
                 }
                 val summary = if (parts.isEmpty()) {

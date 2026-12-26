@@ -45,6 +45,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.db.FavoriteEntityElo
+import com.example.data.db.FavoriteEntityType
 import com.example.data.db.TrackEloEntity
 import com.example.domain.LibrarySyncAddedTrack
 import com.example.domain.LibrarySyncDiff
@@ -57,6 +59,7 @@ data class LibrarySyncUiState(
     val progressLabel: String? = null,
     val pendingDiff: LibrarySyncDiff? = null,
     val selectedRemovalIds: Set<String> = emptySet(),
+    val selectedCandidateRemovalKeys: Set<String> = emptySet(),
     val applyModifiersToNew: Boolean = true,
     val isApplying: Boolean = false,
     val errorMessage: String? = null,
@@ -128,6 +131,20 @@ fun PostAuditLibrarySyncBanner(
                     containerColor = studio.roseContainer,
                 )
             }
+            if (diff.addedCandidateEntities.isNotEmpty()) {
+                SyncDeltaChip(
+                    label = "+${diff.addedCandidateEntities.size} candidates",
+                    accentColor = studio.emerald,
+                    containerColor = studio.emeraldContainer,
+                )
+            }
+            if (diff.removableCandidateEntities.isNotEmpty()) {
+                SyncDeltaChip(
+                    label = "−${diff.removableCandidateEntities.size} candidates",
+                    accentColor = studio.rose,
+                    containerColor = studio.roseContainer,
+                )
+            }
         }
         Spacer(modifier = Modifier.height(12.dp))
         Button(
@@ -173,6 +190,8 @@ fun LibrarySyncReviewSheet(
     isDbFrozen: Boolean,
     onToggleRemovalId: (String) -> Unit,
     onSelectAllRemovals: (Boolean) -> Unit,
+    onToggleCandidateRemovalKey: (String) -> Unit = {},
+    onSelectAllCandidateRemovals: (Boolean) -> Unit = {},
     onToggleApplyModifiers: (Boolean) -> Unit,
     onConfirmApply: () -> Unit,
     onDismiss: () -> Unit,
@@ -188,10 +207,23 @@ fun LibrarySyncReviewSheet(
         0
     }
     val allRemovalsSelected = removableIds.isNotEmpty() && selectedRemovalCount == removableIds.size
-    val totalActionCount = diff.addedTracks.size +
+
+    val removableCandidateKeys = diff.removableCandidateEntities.map { it.entityKey }.toSet()
+    val selectedCandidateRemovalCount = if (diff.removalsBlockedReason == null) {
+        state.selectedCandidateRemovalKeys.count { it in removableCandidateKeys }
+    } else {
+        0
+    }
+    val allCandidateRemovalsSelected = removableCandidateKeys.isNotEmpty() &&
+        selectedCandidateRemovalCount == removableCandidateKeys.size
+
+    val totalAddedCount = diff.addedTracks.size + diff.addedCandidateEntities.size
+    val totalSelectedRemovalCount = selectedRemovalCount + selectedCandidateRemovalCount
+    val totalActionCount = totalAddedCount +
         diff.tierChangedTracks.size +
-        selectedRemovalCount +
-        diff.metadataUpdatedTracks.size
+        totalSelectedRemovalCount +
+        diff.metadataUpdatedTracks.size +
+        diff.updatedCandidateEntities.size
     val hasModifierDeltas = diff.addedTracks.any { it.modifierDelta != 0.0 }
 
     ModalBottomSheet(
@@ -248,8 +280,8 @@ fun LibrarySyncReviewSheet(
             ) {
                 SyncMetricTile(
                     label = "Added",
-                    value = "+${diff.addedTracks.size}",
-                    accentColor = if (diff.addedTracks.isNotEmpty()) studio.emerald else studio.muted,
+                    value = "+$totalAddedCount",
+                    accentColor = if (totalAddedCount > 0) studio.emerald else studio.muted,
                     modifier = Modifier.weight(1f),
                 )
                 SyncMetricTile(
@@ -260,10 +292,10 @@ fun LibrarySyncReviewSheet(
                 )
                 SyncMetricTile(
                     label = "Removed",
-                    value = if (diff.removalsBlockedReason != null) "Paused" else "−$selectedRemovalCount",
+                    value = if (diff.removalsBlockedReason != null) "Paused" else "−$totalSelectedRemovalCount",
                     accentColor = when {
                         diff.removalsBlockedReason != null -> studio.amber
-                        selectedRemovalCount > 0 -> studio.rose
+                        totalSelectedRemovalCount > 0 -> studio.rose
                         else -> studio.muted
                     },
                     modifier = Modifier.weight(1f),
@@ -354,6 +386,48 @@ fun LibrarySyncReviewSheet(
                     }
                 }
 
+                // 1b. Candidate Albums & Artists below threshold (confirmation required before deleting)
+                if (diff.removableCandidateEntities.isNotEmpty() && diff.removalsBlockedReason == null) {
+                    item(key = "header_removed_candidates") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Candidates Below Threshold ($selectedCandidateRemovalCount/${diff.removableCandidateEntities.size})",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = studio.rose,
+                            )
+                            TextButton(
+                                onClick = { onSelectAllCandidateRemovals(!allCandidateRemovalsSelected) },
+                                enabled = !state.isApplying,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("library_sync_toggle_all_candidate_removals"),
+                            ) {
+                                Text(
+                                    text = if (allCandidateRemovalsSelected) "Keep All" else "Select All",
+                                    color = studio.rose,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                        }
+                    }
+
+                    items(diff.removableCandidateEntities, key = { "rem_cand_${it.entityKey}" }) { candidate ->
+                        val checked = candidate.entityKey in state.selectedCandidateRemovalKeys
+                        RemovedCandidateDiffRow(
+                            entity = candidate,
+                            checked = checked,
+                            enabled = !state.isApplying,
+                            onToggle = { onToggleCandidateRemovalKey(candidate.entityKey) },
+                        )
+                    }
+                }
+
                 // 2. Added tracks
                 if (diff.addedTracks.isNotEmpty()) {
                     item(key = "header_added") {
@@ -401,6 +475,31 @@ fun LibrarySyncReviewSheet(
                     }
                 }
 
+                // 2b. Newly qualifying Candidate Albums & Artists (added automatically on Apply)
+                if (diff.addedCandidateEntities.isNotEmpty()) {
+                    item(key = "header_added_candidates") {
+                        Column(
+                            modifier = Modifier.padding(top = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "New Candidate Albums & Artists (${diff.addedCandidateEntities.size})",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = studio.emerald,
+                            )
+                            Text(
+                                text = "Auto-added from your library thresholds · existing Favorites Elo preserved",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = studio.muted,
+                            )
+                        }
+                    }
+
+                    items(diff.addedCandidateEntities, key = { "add_cand_${it.entityKey}" }) { candidate ->
+                        AddedCandidateDiffRow(entity = candidate)
+                    }
+                }
+
                 // 3. Tier-changed tracks
                 if (diff.tierChangedTracks.isNotEmpty()) {
                     item(key = "header_moved") {
@@ -430,10 +529,11 @@ fun LibrarySyncReviewSheet(
                 }
 
                 // 4. Silent metadata note
-                if (diff.metadataUpdatedTracks.isNotEmpty()) {
+                val metadataCount = diff.metadataUpdatedTracks.size + diff.updatedCandidateEntities.size
+                if (metadataCount > 0) {
                     item(key = "metadata_note") {
                         Text(
-                            text = "Also refreshes metadata/order on ${diff.metadataUpdatedTracks.size} unchanged track(s) without altering Elo.",
+                            text = "Also refreshes metadata/counts on $metadataCount unchanged item(s) without altering Elo.",
                             style = MaterialTheme.typography.bodySmall,
                             color = studio.muted,
                             modifier = Modifier.padding(top = 4.dp),
@@ -454,17 +554,18 @@ fun LibrarySyncReviewSheet(
 
             // Action footer
             val actionParts = buildList {
-                if (diff.addedTracks.isNotEmpty()) add("+${diff.addedTracks.size}")
+                if (totalAddedCount > 0) add("+$totalAddedCount")
                 if (diff.tierChangedTracks.isNotEmpty()) add("~${diff.tierChangedTracks.size}")
-                if (selectedRemovalCount > 0) add("−$selectedRemovalCount")
+                if (totalSelectedRemovalCount > 0) add("−$totalSelectedRemovalCount")
             }
+            val metadataRefreshTotal = diff.metadataUpdatedTracks.size + diff.updatedCandidateEntities.size
             val confirmLabel = when {
                 totalActionCount == 0 -> "No Changes Selected"
-                actionParts.isEmpty() -> "Refresh Metadata (${diff.metadataUpdatedTracks.size})"
+                actionParts.isEmpty() -> "Refresh Metadata ($metadataRefreshTotal)"
                 else -> "Apply Sync (${actionParts.joinToString(", ")})"
             }
-            val isPureRemoval = selectedRemovalCount > 0 &&
-                diff.addedTracks.isEmpty() &&
+            val isPureRemoval = totalSelectedRemovalCount > 0 &&
+                totalAddedCount == 0 &&
                 diff.tierChangedTracks.isEmpty()
 
             Row(
@@ -827,6 +928,148 @@ private fun TierChangedDiffRow(
                     text = "Elo ${formatElo(change.existing.elo)}",
                     style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemovedCandidateDiffRow(
+    entity: FavoriteEntityElo,
+    checked: Boolean,
+    enabled: Boolean,
+    onToggle: () -> Unit,
+) {
+    val studio = LocalStudioColors.current
+    val isAlbum = entity.type == FavoriteEntityType.ALBUM
+    val isRanked = entity.matchCount > 0
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = if (checked) studio.roseContainer.copy(alpha = 0.45f) else studio.surfaceElevated,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (checked) studio.rose.copy(alpha = 0.45f) else studio.border,
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onToggle),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 4.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Checkbox(
+                checked = checked,
+                onCheckedChange = { onToggle() },
+                enabled = enabled,
+                colors = CheckboxDefaults.colors(checkedColor = studio.rose),
+                modifier = Modifier.testTag("library_sync_remove_cand_check_${entity.entityKey}"),
+            )
+            AlbumArtworkThumbnail(
+                imageUrl = entity.artworkUrl,
+                contentDescription = "${entity.displayName} artwork",
+                size = 38.dp,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = entity.displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val subtitle = if (isAlbum && entity.subtitle.isNotBlank()) {
+                    "Album · ${entity.subtitle}"
+                } else {
+                    "${entity.type.singularLabel} Candidate"
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val songWord = if (entity.rankedSongCount == 1) "song" else "songs"
+                val voteWord = if (entity.matchCount == 1) "vote" else "votes"
+                Text(
+                    text = "${entity.rankedSongCount} $songWord left · Elo ${formatElo(entity.elo)} · ${entity.matchCount} $voteWord",
+                    style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                    color = if (isRanked) studio.amber else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddedCandidateDiffRow(
+    entity: FavoriteEntityElo,
+) {
+    val studio = LocalStudioColors.current
+    val isAlbum = entity.type == FavoriteEntityType.ALBUM
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = studio.surfaceElevated,
+        border = BorderStroke(1.dp, studio.emerald.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            AlbumArtworkThumbnail(
+                imageUrl = entity.artworkUrl,
+                contentDescription = "${entity.displayName} artwork",
+                size = 38.dp,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = entity.displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val songWord = if (entity.rankedSongCount == 1) "song" else "songs"
+                val subtitle = if (isAlbum && entity.subtitle.isNotBlank()) {
+                    "${entity.subtitle} · ${entity.rankedSongCount} $songWord"
+                } else {
+                    "${entity.rankedSongCount} $songWord in library"
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = entity.type.singularLabel,
+                    style = MonoTabularStyle.copy(
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = studio.emerald,
+                )
+                Text(
+                    text = formatElo(entity.elo),
+                    style = MonoTabularStyle.copy(
+                        fontSize = MaterialTheme.typography.labelMedium.fontSize,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
             }
         }

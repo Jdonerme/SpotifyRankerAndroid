@@ -108,6 +108,8 @@ fun AuditScreen(
             isDbFrozen = state.settings.freezeLocalDb,
             onToggleRemovalId = { viewModel.toggleLibrarySyncRemoval(it) },
             onSelectAllRemovals = { viewModel.setAllLibrarySyncRemovals(it) },
+            onToggleCandidateRemovalKey = { viewModel.toggleLibrarySyncCandidateRemoval(it) },
+            onSelectAllCandidateRemovals = { viewModel.setAllLibrarySyncCandidateRemovals(it) },
             onToggleApplyModifiers = { viewModel.setLibrarySyncApplyModifiers(it) },
             onConfirmApply = { viewModel.confirmApplyLibrarySync() },
             onDismiss = { viewModel.dismissLibrarySyncSheet() },

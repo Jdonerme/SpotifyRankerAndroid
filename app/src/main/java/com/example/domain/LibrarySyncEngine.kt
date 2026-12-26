@@ -6,12 +6,14 @@ import com.example.data.api.SpotifyApiClient
 import com.example.data.api.SpotifyApiException
 import com.example.data.api.SpotifyRateLimitException
 import com.example.data.api.SpotifyTransientNetworkException
+import com.example.data.db.FavoriteEntityElo
 import com.example.data.db.RankerDao
 import com.example.data.db.TrackEloEntity
 import com.example.data.mock.OfflineMockDataProvider
 import com.example.data.store.AppSettings
 import com.example.data.store.CachedPlaylistEntry
 import com.example.data.store.EloModifierRule
+import com.example.data.store.FavoriteEntitiesConfig
 import com.example.data.store.PlaylistCacheStore
 import com.example.data.store.PlaylistConfig
 import com.example.data.store.PlaylistSnapshotCache
@@ -49,15 +51,25 @@ data class LibrarySyncDiff(
     val usedCachedDataOnly: Boolean = false,
     val modifierRulesEvaluated: Int = 0,
     val hadTransientNetworkFailure: Boolean = false,
+    val addedCandidateEntities: List<FavoriteEntityElo> = emptyList(),
+    val updatedCandidateEntities: List<FavoriteEntityElo> = emptyList(),
+    val removableCandidateEntities: List<FavoriteEntityElo> = emptyList(),
 ) {
     val visibleChangeCount: Int
-        get() = addedTracks.size + tierChangedTracks.size + removedTracks.size
+        get() = addedTracks.size +
+            tierChangedTracks.size +
+            removedTracks.size +
+            addedCandidateEntities.size +
+            removableCandidateEntities.size
 
     val hasVisibleChanges: Boolean
         get() = visibleChangeCount > 0
 
     val hasAnyChanges: Boolean
-        get() = hasVisibleChanges || metadataUpdatedTracks.isNotEmpty() || trackIdMigrations.isNotEmpty()
+        get() = hasVisibleChanges ||
+            metadataUpdatedTracks.isNotEmpty() ||
+            trackIdMigrations.isNotEmpty() ||
+            updatedCandidateEntities.isNotEmpty()
 }
 
 data class LibrarySyncApplyResult(
@@ -65,6 +77,8 @@ data class LibrarySyncApplyResult(
     val tierChangedCount: Int,
     val metadataUpdatedCount: Int,
     val removedCount: Int,
+    val addedCandidatesCount: Int = 0,
+    val removedCandidatesCount: Int = 0,
 )
 
 /**
@@ -159,6 +173,7 @@ class LibrarySyncEngine(
             emptyList()
         }
         val knownIsrcByTrackId = loadKnownIsrcsFromCache()
+        val existingFavorites = rankerDao.getAllFavoriteEntitiesOnce()
 
         return computeDiff(
             tierTracksByNumber = tierTracksByNumber,
@@ -169,6 +184,8 @@ class LibrarySyncEngine(
             singlePlaylistSeedStyle = settings.singlePlaylistSeedStyle,
             removalsBlockedReason = null,
             usedCachedDataOnly = true,
+            existingFavoriteEntities = existingFavorites,
+            favoriteEntitiesConfig = settings.favoriteEntitiesConfig,
             nowMs = nowMs,
         )
     }
@@ -246,6 +263,7 @@ class LibrarySyncEngine(
         }
 
         val knownIsrcByTrackId = loadKnownIsrcsFromCache()
+        val existingFavorites = rankerDao.getAllFavoriteEntitiesOnce()
 
         // First compute diff without modifiers to see if there are any newly added songs at all.
         // If 0 songs were added, skip fetching modifier playlists entirely (saves Spotify API calls).
@@ -258,6 +276,8 @@ class LibrarySyncEngine(
             singlePlaylistSeedStyle = settings.singlePlaylistSeedStyle,
             removalsBlockedReason = removalsBlockedReason,
             usedCachedDataOnly = !usedLiveAny,
+            existingFavoriteEntities = existingFavorites,
+            favoriteEntitiesConfig = settings.favoriteEntitiesConfig,
             nowMs = nowMs,
         ).copy(hadTransientNetworkFailure = hadTransientNetworkError)
 
@@ -307,18 +327,23 @@ class LibrarySyncEngine(
             singlePlaylistSeedStyle = settings.singlePlaylistSeedStyle,
             removalsBlockedReason = removalsBlockedReason,
             usedCachedDataOnly = !usedLiveAny,
+            existingFavoriteEntities = existingFavorites,
+            favoriteEntitiesConfig = settings.favoriteEntitiesConfig,
             nowMs = nowMs,
         ).copy(hadTransientNetworkFailure = hadTransientNetworkError)
     }
 
     /**
-     * Commits the user-confirmed Library Sync diff in one atomic Room transaction.
+     * Commits the user-confirmed Library Sync diff in one atomic Room transaction, including
+     * newly qualifying candidate albums/artists, metadata refreshes, and confirmed candidate removals.
      */
     suspend fun applyDiff(
         diff: LibrarySyncDiff,
         selectedRemovalIds: Set<String>,
         applyModifiersToNew: Boolean,
         freezeLocalDb: Boolean,
+        selectedCandidateRemovalKeys: Set<String> = emptySet(),
+        favoriteEntitiesConfig: FavoriteEntitiesConfig = FavoriteEntitiesConfig(),
     ): LibrarySyncApplyResult {
         if (freezeLocalDb) {
             throw IllegalStateException(
@@ -338,11 +363,49 @@ class LibrarySyncEngine(
             emptyList()
         }
 
-        if (toUpsert.isNotEmpty() || toDelete.isNotEmpty() || diff.trackIdMigrations.isNotEmpty()) {
+        val existingFavorites = rankerDao.getAllFavoriteEntitiesOnce()
+        val (favoritesToUpsert, favoriteKeysToDelete, addedCandidatesCount) = if (existingFavorites.isNotEmpty()) {
+            val existingTracks = rankerDao.getAllTracksOnce()
+            val projectedTracks = projectTracksAfterDiff(
+                existingTracks = existingTracks,
+                diff = diff,
+                selectedRemovalIds = toDelete.toSet(),
+                applyModifiersToNew = applyModifiersToNew,
+            )
+            val actualCandDiff = FavoriteEntitySeedingEngine.computeCandidateSyncDiff(
+                projectedLibraryTracks = projectedTracks,
+                existingFavoriteEntities = existingFavorites,
+                config = favoriteEntitiesConfig,
+                allowRemovals = diff.removalsBlockedReason == null,
+            )
+            val actualRemovableKeys = actualCandDiff.removableCandidates.map { it.entityKey }.toSet()
+            val confirmedCandidateRemovals = if (diff.removalsBlockedReason == null) {
+                selectedCandidateRemovalKeys.filter { it in actualRemovableKeys }
+            } else {
+                emptyList()
+            }
+            Triple(
+                actualCandDiff.addedCandidates + actualCandDiff.updatedExisting,
+                confirmedCandidateRemovals,
+                actualCandDiff.addedCandidates.size,
+            )
+        } else {
+            Triple(emptyList(), emptyList(), 0)
+        }
+
+        if (
+            toUpsert.isNotEmpty() ||
+            toDelete.isNotEmpty() ||
+            diff.trackIdMigrations.isNotEmpty() ||
+            favoritesToUpsert.isNotEmpty() ||
+            favoriteKeysToDelete.isNotEmpty()
+        ) {
             rankerDao.applyLibrarySync(
                 tracksToUpsert = toUpsert,
                 trackIdsToDelete = toDelete,
                 trackIdMigrations = diff.trackIdMigrations,
+                favoriteEntitiesToUpsert = favoritesToUpsert,
+                favoriteEntityKeysToDelete = favoriteKeysToDelete,
             )
         }
 
@@ -351,6 +414,8 @@ class LibrarySyncEngine(
             tierChangedCount = movedEntities.size,
             metadataUpdatedCount = diff.metadataUpdatedTracks.size,
             removedCount = toDelete.size,
+            addedCandidatesCount = addedCandidatesCount,
+            removedCandidatesCount = favoriteKeysToDelete.size,
         )
     }
 
@@ -541,6 +606,8 @@ class LibrarySyncEngine(
             singlePlaylistSeedStyle: String = AppSettings.SEED_STYLE_NEUTRAL_1500,
             removalsBlockedReason: String? = null,
             usedCachedDataOnly: Boolean = false,
+            existingFavoriteEntities: List<FavoriteEntityElo> = emptyList(),
+            favoriteEntitiesConfig: FavoriteEntitiesConfig = FavoriteEntitiesConfig(),
             nowMs: Long = System.currentTimeMillis(),
         ): LibrarySyncDiff {
             val desiredById = linkedMapOf<String, DesiredTrack>()
@@ -853,7 +920,7 @@ class LibrarySyncEngine(
                     .thenBy { it.existing.title.lowercase() },
             )
 
-            return LibrarySyncDiff(
+            val songDiff = LibrarySyncDiff(
                 addedTracks = addedTracks,
                 tierChangedTracks = tierChangedTracks,
                 metadataUpdatedTracks = metadataUpdatedTracks,
@@ -865,6 +932,60 @@ class LibrarySyncEngine(
                 usedCachedDataOnly = usedCachedDataOnly,
                 modifierRulesEvaluated = ruleTrackIdSets.size,
             )
+            if (existingFavoriteEntities.isEmpty()) {
+                return songDiff
+            }
+            val projectedTracks = projectTracksAfterDiff(
+                existingTracks = existingTracks,
+                diff = songDiff,
+                selectedRemovalIds = removedTracks.map { it.trackId }.toSet(),
+                applyModifiersToNew = true,
+            )
+            val candDiff = FavoriteEntitySeedingEngine.computeCandidateSyncDiff(
+                projectedLibraryTracks = projectedTracks,
+                existingFavoriteEntities = existingFavoriteEntities,
+                config = favoriteEntitiesConfig,
+                allowRemovals = removalsBlockedReason == null,
+                nowMs = nowMs,
+            )
+            return songDiff.copy(
+                addedCandidateEntities = candDiff.addedCandidates,
+                updatedCandidateEntities = candDiff.updatedExisting,
+                removableCandidateEntities = candDiff.removableCandidates,
+            )
+        }
+
+        fun projectTracksAfterDiff(
+            existingTracks: List<TrackEloEntity>,
+            diff: LibrarySyncDiff,
+            selectedRemovalIds: Set<String>,
+            applyModifiersToNew: Boolean,
+        ): List<TrackEloEntity> {
+            val byId = LinkedHashMap<String, TrackEloEntity>(existingTracks.size + diff.addedTracks.size)
+            for (track in existingTracks) {
+                byId[track.trackId] = track
+            }
+            for ((oldId, newId) in diff.trackIdMigrations) {
+                if (oldId != newId) {
+                    byId.remove(oldId)
+                }
+            }
+            if (diff.removalsBlockedReason == null) {
+                for (removeId in selectedRemovalIds) {
+                    byId.remove(removeId)
+                }
+            }
+            for (change in diff.tierChangedTracks) {
+                byId[change.updated.trackId] = change.updated
+            }
+            for (meta in diff.metadataUpdatedTracks) {
+                byId[meta.trackId] = meta
+            }
+            for (added in diff.addedTracks) {
+                val resolved = added.resolveEntity(applyModifiersToNew)
+                byId[resolved.trackId] = resolved
+            }
+            return byId.values.toList()
         }
     }
 }

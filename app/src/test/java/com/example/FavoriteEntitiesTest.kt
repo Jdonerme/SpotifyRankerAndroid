@@ -16,6 +16,7 @@ import com.example.domain.FavoriteEntitySeedingEngine
 import com.example.domain.FavoriteEntitySyncEngine
 import com.example.domain.FavoriteSuggestionAction
 import com.example.domain.IndexedPlaylistItem
+import com.example.domain.LibrarySyncEngine
 import com.example.domain.Tier1ReorderEngine
 import com.example.ui.favorites.EntityLeaderboardSortMode
 import com.example.ui.favorites.FavoriteEntitiesUiState
@@ -705,5 +706,129 @@ class FavoriteEntitiesTest {
         assertEquals(listOf("artist_high_score", "artist_high_elo"), scoreArtists.map { it.entity.entityKey })
         assertEquals("Album Score", EntityLeaderboardSortMode.ENTITY_SCORE.labelFor(FavoriteEntityType.ALBUM))
         assertEquals("Artist Score", EntityLeaderboardSortMode.ENTITY_SCORE.labelFor(FavoriteEntityType.ARTIST))
+    }
+
+    @Test
+    fun librarySyncDiffDiscoversNewCandidateAlbumsArtistsAndGuardsRemovals() {
+        val config = FavoriteEntitiesConfig(minSongsForAlbum = 3, minSongsForArtist = 3)
+
+        // Existing library:
+        // - Rising Band / New Classic has 2 tracks (just below threshold 3)
+        // - Fading Band / Fading LP has 3 tracks (existing candidate, 1 track will be removed -> drops to 2)
+        // - Playlist Legend / Immortal LP has 1 track (inPlaylist = true -> must NEVER be proposed for removal even at 0 songs)
+        val existingTracks = listOf(
+            makeTrack("r1", "Rise 1", listOf("Rising Band"), "New Classic", elo = 1750.0, albumTotalTracks = 10),
+            makeTrack("r2", "Rise 2", listOf("Rising Band"), "New Classic", elo = 1720.0, albumTotalTracks = 10),
+            makeTrack("f1", "Fade 1", listOf("Fading Band"), "Fading LP", elo = 1520.0, albumTotalTracks = 10),
+            makeTrack("f2", "Fade 2", listOf("Fading Band"), "Fading LP", elo = 1510.0, albumTotalTracks = 10),
+            makeTrack("f3", "Fade 3", listOf("Fading Band"), "Fading LP", elo = 1500.0, albumTotalTracks = 10),
+            makeTrack("p1", "Legend 1", listOf("Playlist Legend"), "Immortal LP", elo = 1800.0, albumTotalTracks = 10),
+        )
+
+        val fadingAlbumKey = FavoriteEntityNormalizer.canonicalAlbumKey("Fading Band", "Fading LP")
+        val fadingArtistKey = FavoriteEntityNormalizer.canonicalArtistKey("Fading Band")
+        val playlistAlbumKey = FavoriteEntityNormalizer.canonicalAlbumKey("Playlist Legend", "Immortal LP")
+        val risingAlbumKey = FavoriteEntityNormalizer.canonicalAlbumKey("Rising Band", "New Classic")
+        val risingArtistKey = FavoriteEntityNormalizer.canonicalArtistKey("Rising Band")
+
+        val existingFavorites = listOf(
+            FavoriteEntityElo(
+                entityKey = fadingAlbumKey,
+                entityType = FavoriteEntityType.ALBUM.dbValue,
+                displayName = "Fading LP",
+                subtitle = "Fading Band",
+                inPlaylist = false,
+                elo = 1480.0,
+                baseElo = 1480.0,
+                matchCount = 2,
+                rankedSongCount = 3,
+                totalAlbumTracks = 10,
+                avgSongElo = 1510.0,
+                updatedAt = 1L,
+            ),
+            FavoriteEntityElo(
+                entityKey = fadingArtistKey,
+                entityType = FavoriteEntityType.ARTIST.dbValue,
+                displayName = "Fading Band",
+                inPlaylist = false,
+                elo = 1510.0,
+                baseElo = 1510.0,
+                matchCount = 1,
+                rankedSongCount = 3,
+                avgSongElo = 1510.0,
+                updatedAt = 1L,
+            ),
+            FavoriteEntityElo(
+                entityKey = playlistAlbumKey,
+                entityType = FavoriteEntityType.ALBUM.dbValue,
+                displayName = "Immortal LP",
+                subtitle = "Playlist Legend",
+                inPlaylist = true,
+                playlistPosition = 0,
+                representativeTrackId = "p1",
+                elo = 1800.0,
+                baseElo = 1800.0,
+                rankedSongCount = 1,
+                totalAlbumTracks = 10,
+                avgSongElo = 1800.0,
+                updatedAt = 1L,
+            ),
+        )
+
+        // Post-sync Tier 1 adds r3 (pushing Rising Band / New Classic to 3 songs!) and removes f3 & p1
+        val syncedTier1 = listOf(
+            makePlaylistTrack("r1", "Rise 1", listOf("Rising Band"), "New Classic"),
+            makePlaylistTrack("r2", "Rise 2", listOf("Rising Band"), "New Classic"),
+            makePlaylistTrack("r3", "Rise 3", listOf("Rising Band"), "New Classic"),
+            makePlaylistTrack("f1", "Fade 1", listOf("Fading Band"), "Fading LP"),
+            makePlaylistTrack("f2", "Fade 2", listOf("Fading Band"), "Fading LP"),
+        )
+
+        val diff = LibrarySyncEngine.computeDiff(
+            tierTracksByNumber = mapOf(1 to syncedTier1),
+            existingTracks = existingTracks,
+            existingFavoriteEntities = existingFavorites,
+            favoriteEntitiesConfig = config,
+            nowMs = 5000L,
+        )
+
+        val addedKeys = diff.addedCandidateEntities.map { it.entityKey }.toSet()
+        assertTrue(risingAlbumKey in addedKeys)
+        assertTrue(risingArtistKey in addedKeys)
+        val addedRisingAlbum = diff.addedCandidateEntities.first { it.entityKey == risingAlbumKey }
+        assertFalse(addedRisingAlbum.inPlaylist)
+        assertEquals(FavoriteEntityElo.CANDIDATE_RATING_DEVIATION, addedRisingAlbum.ratingDeviation, 0.01)
+        assertEquals(3, addedRisingAlbum.rankedSongCount)
+
+        // Fading Band album & artist dropped to 2 songs (< 3) -> proposed for confirmation-gated removal
+        val removableKeys = diff.removableCandidateEntities.map { it.entityKey }.toSet()
+        assertTrue(fadingAlbumKey in removableKeys)
+        assertTrue(fadingArtistKey in removableKeys)
+        assertEquals(2, diff.removableCandidateEntities.first { it.entityKey == fadingAlbumKey }.rankedSongCount)
+        // Playlist favorite Immortal LP dropped to 0 songs -> must NEVER be proposed for removal!
+        assertFalse(playlistAlbumKey in removableKeys)
+
+        // Partial fetch safety guard blocks candidate removals while still allowing additions
+        val blockedDiff = LibrarySyncEngine.computeDiff(
+            tierTracksByNumber = mapOf(1 to syncedTier1),
+            existingTracks = existingTracks,
+            removalsBlockedReason = "Tier 2 failed to fetch",
+            existingFavoriteEntities = existingFavorites,
+            favoriteEntitiesConfig = config,
+            nowMs = 5000L,
+        )
+        assertTrue(blockedDiff.removableCandidateEntities.isEmpty())
+        assertTrue(risingAlbumKey in blockedDiff.addedCandidateEntities.map { it.entityKey })
+
+        // Unseeded Favorites (empty existing list) produces no candidate mutations
+        val unseededDiff = LibrarySyncEngine.computeDiff(
+            tierTracksByNumber = mapOf(1 to syncedTier1),
+            existingTracks = existingTracks,
+            existingFavoriteEntities = emptyList(),
+            favoriteEntitiesConfig = config,
+            nowMs = 5000L,
+        )
+        assertTrue(unseededDiff.addedCandidateEntities.isEmpty())
+        assertTrue(unseededDiff.removableCandidateEntities.isEmpty())
     }
 }

@@ -371,6 +371,8 @@ interface RankerDao {
         tracksToUpsert: List<TrackEloEntity>,
         trackIdsToDelete: List<String>,
         trackIdMigrations: Map<String, String> = emptyMap(),
+        favoriteEntitiesToUpsert: List<FavoriteEntityElo> = emptyList(),
+        favoriteEntityKeysToDelete: List<String> = emptyList(),
     ) {
         if (trackIdMigrations.isNotEmpty()) {
             val oldIdsToRemove = mutableListOf<String>()
@@ -427,6 +429,16 @@ interface RankerDao {
                 for (chunk in emptySessionIds.chunked(500)) {
                     deleteSessionsByIds(chunk)
                 }
+            }
+        }
+        if (favoriteEntitiesToUpsert.isNotEmpty()) {
+            for (chunk in favoriteEntitiesToUpsert.chunked(500)) {
+                upsertFavoriteEntities(chunk)
+            }
+        }
+        if (favoriteEntityKeysToDelete.isNotEmpty()) {
+            for (chunk in favoriteEntityKeysToDelete.chunked(500)) {
+                deleteFavoriteEntitiesByKeys(chunk)
             }
         }
     }
@@ -530,6 +542,9 @@ interface RankerDao {
 
     @Query("DELETE FROM entity_comparison_log WHERE id IN (:logIds)")
     suspend fun deleteEntityComparisonLogsByIds(logIds: List<Long>)
+
+    @Query("DELETE FROM favorite_entity_elo WHERE entityKey IN (:entityKeys)")
+    suspend fun deleteFavoriteEntitiesByKeys(entityKeys: List<String>)
 
     @Query("DELETE FROM favorite_entity_elo WHERE entityType = :entityType")
     suspend fun clearFavoriteEntitiesByType(entityType: String)

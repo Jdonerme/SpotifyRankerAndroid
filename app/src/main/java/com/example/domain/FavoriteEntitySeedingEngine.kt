@@ -28,6 +28,15 @@ data class FavoriteSeedSummary(
     val usedMockData: Boolean = false,
 )
 
+data class FavoriteCandidateSyncDiff(
+    val addedCandidates: List<FavoriteEntityElo> = emptyList(),
+    val updatedExisting: List<FavoriteEntityElo> = emptyList(),
+    val removableCandidates: List<FavoriteEntityElo> = emptyList(),
+) {
+    val isEmpty: Boolean
+        get() = addedCandidates.isEmpty() && updatedExisting.isEmpty() && removableCandidates.isEmpty()
+}
+
 /**
  * Seeds Favorite Albums and Favorite Artists Elo databases without disturbing existing Song Elo.
  *
@@ -718,6 +727,238 @@ class FavoriteEntitySeedingEngine(
                     }
                 }
             return result
+        }
+
+        /**
+         * Pure incremental diff for Favorite Album & Artist candidates derived from a post-sync
+         * song library snapshot:
+         * - Discovers newly qualifying album/artist candidates (using the exact same thresholds
+         *   and contender-band Elo seeding as [computeSeededEntities]).
+         * - Identifies non-playlist candidates that dropped below threshold for confirmation-gated
+         *   removal (never proposes deleting in-playlist favorites).
+         * - Refreshes cached song count / avg Elo / dynamic artist artwork on existing entities
+         *   without ever altering Elo, RD, match counts, or pinned playlist tracks.
+         */
+        fun computeCandidateSyncDiff(
+            projectedLibraryTracks: List<TrackEloEntity>,
+            existingFavoriteEntities: List<FavoriteEntityElo>,
+            config: FavoriteEntitiesConfig,
+            allowRemovals: Boolean = true,
+            nowMs: Long = System.currentTimeMillis(),
+        ): FavoriteCandidateSyncDiff {
+            if (existingFavoriteEntities.isEmpty()) return FavoriteCandidateSyncDiff()
+
+            val clean = config.sanitized()
+            val existingByKey = existingFavoriteEntities.associateBy { it.entityKey }
+            val existingAlbums = existingFavoriteEntities.filter { it.type == FavoriteEntityType.ALBUM }
+            val existingArtists = existingFavoriteEntities.filter { it.type == FavoriteEntityType.ARTIST }
+
+            // 1. Aggregate projected library albums
+            val albumBuckets = LinkedHashMap<String, MutableList<TrackEloEntity>>()
+            for (track in projectedLibraryTracks) {
+                val key = FavoriteEntityNormalizer.canonicalAlbumKeyForTrack(track) ?: continue
+                albumBuckets.getOrPut(key) { mutableListOf() }.add(track)
+            }
+            val albumAggByKey = albumBuckets.mapValues { (key, tracks) ->
+                val sorted = tracks.sortedByDescending { it.elo }
+                val cleanTitles = tracks.mapNotNull { it.albumName?.let(FavoriteEntityNormalizer::stripEditionSuffixes) }
+                    .filter { it.isNotBlank() }
+                val displayTitle = cleanTitles.minByOrNull { it.length }
+                    ?: sorted.first().albumName?.trim().orEmpty()
+                val albumArtist = FavoriteEntityNormalizer.resolveAlbumArtist(sorted.first())
+                val art = sorted.firstNotNullOfOrNull { it.albumArtUrl?.takeIf { u -> u.isNotBlank() } }
+                val metrics = EntityScoreCalculator.computeAlbumMetrics(tracks = sorted)
+                AlbumAggregate(
+                    key = key,
+                    displayTitle = displayTitle,
+                    albumArtist = albumArtist,
+                    tracks = sorted,
+                    artworkUrl = art,
+                    metrics = metrics,
+                )
+            }
+
+            // 2. Aggregate projected library artists (all credited artists including features)
+            val artistBuckets = LinkedHashMap<String, MutableList<Pair<String, TrackEloEntity>>>()
+            for (track in projectedLibraryTracks) {
+                val credited = FavoriteEntityNormalizer.extractCreditedArtists(track)
+                val seenKeysForTrack = HashSet<String>(credited.size)
+                for (name in credited) {
+                    val key = FavoriteEntityNormalizer.canonicalArtistKey(name)
+                    if (seenKeysForTrack.add(key)) {
+                        artistBuckets.getOrPut(key) { mutableListOf() }.add(name to track)
+                    }
+                }
+            }
+            val artistAggByKey = artistBuckets.mapValues { (key, pairs) ->
+                val displayName = pairs.groupingBy { it.first }.eachCount().maxByOrNull { it.value }?.key
+                    ?: pairs.first().first
+                val sortedTracks = pairs.map { it.second }.sortedByDescending { it.elo }
+                val metrics = EntityScoreCalculator.computeArtistMetrics(tracks = sortedTracks)
+                ArtistAggregate(
+                    key = key,
+                    displayName = displayName,
+                    tracks = sortedTracks,
+                    metrics = metrics,
+                )
+            }
+
+            // 3. Evaluate Album additions, updates, and below-threshold candidate removals
+            val addedAlbums = mutableListOf<FavoriteEntityElo>()
+            for ((key, agg) in albumAggByKey) {
+                if (key in existingByKey) continue
+                if (agg.metrics.rankedSongCount < clean.minSongsForAlbum) continue
+                val seedElo = computeCandidateSeedEloFromScore(agg.metrics.score)
+                addedAlbums.add(
+                    FavoriteEntityElo(
+                        entityKey = key,
+                        entityType = FavoriteEntityType.ALBUM.dbValue,
+                        displayName = agg.displayTitle,
+                        subtitle = agg.albumArtist,
+                        artworkUrl = agg.artworkUrl,
+                        inPlaylist = false,
+                        playlistPosition = null,
+                        representativeTrackId = null,
+                        representativeTrackUri = null,
+                        representativeTrackTitle = null,
+                        elo = seedElo,
+                        ratingDeviation = FavoriteEntityElo.CANDIDATE_RATING_DEVIATION,
+                        baseElo = seedElo,
+                        matchCount = 0,
+                        rankedSongCount = agg.metrics.rankedSongCount,
+                        totalAlbumTracks = agg.metrics.totalAlbumTracks,
+                        avgSongElo = agg.metrics.avgSongElo,
+                        updatedAt = nowMs,
+                    ),
+                )
+            }
+
+            val updatedAlbums = mutableListOf<FavoriteEntityElo>()
+            val removableAlbums = mutableListOf<FavoriteEntityElo>()
+            val removedAlbumKeys = HashSet<String>()
+            for (existing in existingAlbums) {
+                val agg = albumAggByKey[existing.entityKey]
+                val projectedCount = agg?.metrics?.rankedSongCount ?: 0
+                if (!existing.inPlaylist && projectedCount < clean.minSongsForAlbum) {
+                    if (allowRemovals) {
+                        removableAlbums.add(existing.copy(rankedSongCount = projectedCount))
+                        removedAlbumKeys.add(existing.entityKey)
+                    }
+                    continue
+                }
+                val nextTotal = agg?.metrics?.totalAlbumTracks ?: existing.totalAlbumTracks
+                val nextAvg = agg?.metrics?.avgSongElo ?: if (projectedCount == 0) existing.elo else existing.avgSongElo
+                val nextArt = existing.artworkUrl?.takeIf { it.isNotBlank() } ?: agg?.artworkUrl
+                val changed = existing.rankedSongCount != projectedCount ||
+                    existing.totalAlbumTracks != nextTotal ||
+                    kotlin.math.abs(existing.avgSongElo - nextAvg) > 0.01 ||
+                    existing.artworkUrl != nextArt
+                if (changed) {
+                    updatedAlbums.add(
+                        existing.copy(
+                            rankedSongCount = projectedCount,
+                            totalAlbumTracks = nextTotal,
+                            avgSongElo = nextAvg,
+                            artworkUrl = nextArt,
+                            updatedAt = nowMs,
+                        ),
+                    )
+                }
+            }
+
+            // 4. Compute dynamic artist artwork & top album subtitle from projected effective albums
+            val updatedAlbumsByKey = updatedAlbums.associateBy { it.entityKey }
+            val effectiveAlbums = buildList {
+                for (existing in existingAlbums) {
+                    if (existing.entityKey !in removedAlbumKeys) {
+                        add(updatedAlbumsByKey[existing.entityKey] ?: existing)
+                    }
+                }
+                addAll(addedAlbums)
+            }
+            val bestArtByArtistKey = computeBestArtistArtworkMap(effectiveAlbums, projectedLibraryTracks)
+            val topAlbumTitleByArtistKey = computeTopAlbumTitleByArtist(effectiveAlbums)
+
+            // 5. Evaluate Artist additions, updates, and below-threshold candidate removals
+            val addedArtists = mutableListOf<FavoriteEntityElo>()
+            for ((key, agg) in artistAggByKey) {
+                if (key in existingByKey) continue
+                if (agg.metrics.rankedSongCount < clean.minSongsForArtist) continue
+                val seedElo = computeCandidateSeedEloFromScore(agg.metrics.score)
+                val dynamicArt = bestArtByArtistKey[key]
+                val topAlbumSubtitle = topAlbumTitleByArtistKey[key]?.let { "Top album: $it" } ?: ""
+                addedArtists.add(
+                    FavoriteEntityElo(
+                        entityKey = key,
+                        entityType = FavoriteEntityType.ARTIST.dbValue,
+                        displayName = agg.displayName,
+                        subtitle = topAlbumSubtitle,
+                        artworkUrl = dynamicArt,
+                        inPlaylist = false,
+                        playlistPosition = null,
+                        representativeTrackId = null,
+                        representativeTrackUri = null,
+                        representativeTrackTitle = null,
+                        elo = seedElo,
+                        ratingDeviation = FavoriteEntityElo.CANDIDATE_RATING_DEVIATION,
+                        baseElo = seedElo,
+                        matchCount = 0,
+                        rankedSongCount = agg.metrics.rankedSongCount,
+                        totalAlbumTracks = null,
+                        avgSongElo = agg.metrics.avgSongElo,
+                        updatedAt = nowMs,
+                    ),
+                )
+            }
+
+            val updatedArtists = mutableListOf<FavoriteEntityElo>()
+            val removableArtists = mutableListOf<FavoriteEntityElo>()
+            for (existing in existingArtists) {
+                val agg = artistAggByKey[existing.entityKey]
+                val projectedCount = agg?.metrics?.rankedSongCount ?: 0
+                if (!existing.inPlaylist && projectedCount < clean.minSongsForArtist) {
+                    if (allowRemovals) {
+                        removableArtists.add(existing.copy(rankedSongCount = projectedCount))
+                    }
+                    continue
+                }
+                val nextAvg = agg?.metrics?.avgSongElo ?: if (projectedCount == 0) existing.elo else existing.avgSongElo
+                val nextArt = bestArtByArtistKey[existing.entityKey] ?: existing.artworkUrl
+                val nextSubtitle = topAlbumTitleByArtistKey[existing.entityKey]
+                    ?.let { "Top album: $it" }
+                    ?: existing.subtitle
+                val changed = existing.rankedSongCount != projectedCount ||
+                    kotlin.math.abs(existing.avgSongElo - nextAvg) > 0.01 ||
+                    existing.artworkUrl != nextArt ||
+                    existing.subtitle != nextSubtitle
+                if (changed) {
+                    updatedArtists.add(
+                        existing.copy(
+                            rankedSongCount = projectedCount,
+                            avgSongElo = nextAvg,
+                            artworkUrl = nextArt,
+                            subtitle = nextSubtitle,
+                            updatedAt = nowMs,
+                        ),
+                    )
+                }
+            }
+
+            val sortedAdded = (addedAlbums + addedArtists).sortedWith(
+                compareBy<FavoriteEntityElo> { it.type != FavoriteEntityType.ALBUM }
+                    .thenByDescending { it.elo }
+                    .thenBy { it.displayName.lowercase() },
+            )
+            val sortedRemovable = (removableAlbums + removableArtists).sortedWith(
+                compareByDescending<FavoriteEntityElo> { it.elo }
+                    .thenBy { it.displayName.lowercase() },
+            )
+
+            return FavoriteCandidateSyncDiff(
+                addedCandidates = sortedAdded,
+                updatedExisting = updatedAlbums + updatedArtists,
+                removableCandidates = sortedRemovable,
+            )
         }
     }
 }
