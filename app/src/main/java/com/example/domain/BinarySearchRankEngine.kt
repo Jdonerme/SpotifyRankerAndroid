@@ -492,6 +492,7 @@ object BinarySearchRankEngine {
     const val MIN_INITIAL_BRACKET_TRACKS = 8
     const val INITIAL_GALLOP_STRIDE = 8
     const val BOUNDARY_MARGIN_ELO = 10.0
+    const val BINARY_SEARCH_LOG_TAG = "__binary_search_placement__"
 
     fun startSession(
         target: TrackEloEntity,
@@ -622,7 +623,7 @@ object BinarySearchRankEngine {
                 ) / 2.0
             when (step.vote) {
                 BinarySearchVote.PREFER_TARGET -> ComparisonLogEntity(
-                    sessionId = null,
+                    sessionId = BINARY_SEARCH_LOG_TAG,
                     winnerTrackId = target.trackId,
                     loserTrackId = step.opponent.trackId,
                     isTie = false,
@@ -632,7 +633,7 @@ object BinarySearchRankEngine {
                     createdAt = nowMs + idx,
                 )
                 BinarySearchVote.PREFER_CHALLENGER -> ComparisonLogEntity(
-                    sessionId = null,
+                    sessionId = BINARY_SEARCH_LOG_TAG,
                     winnerTrackId = step.opponent.trackId,
                     loserTrackId = target.trackId,
                     isTie = false,
@@ -642,7 +643,7 @@ object BinarySearchRankEngine {
                     createdAt = nowMs + idx,
                 )
                 BinarySearchVote.TIE -> ComparisonLogEntity(
-                    sessionId = null,
+                    sessionId = BINARY_SEARCH_LOG_TAG,
                     winnerTrackId = target.trackId,
                     loserTrackId = step.opponent.trackId,
                     isTie = true,

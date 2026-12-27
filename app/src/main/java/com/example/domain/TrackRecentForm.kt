@@ -130,7 +130,10 @@ object TrackFormCalculator {
         window: Int = RECENT_FORM_WINDOW,
     ): TrackRecentForm {
         val relevant = logsForTrack
-            .filter { it.winnerTrackId == track.trackId || it.loserTrackId == track.trackId }
+            .filter {
+                it.sessionId != BinarySearchRankEngine.BINARY_SEARCH_LOG_TAG &&
+                    (it.winnerTrackId == track.trackId || it.loserTrackId == track.trackId)
+            }
             .sortedWith(compareByDescending<ComparisonLogEntity> { it.createdAt }.thenByDescending { it.id })
             .take(window)
 

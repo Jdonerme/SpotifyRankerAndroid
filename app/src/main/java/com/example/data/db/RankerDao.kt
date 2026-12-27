@@ -170,10 +170,20 @@ interface RankerDao {
     @Query("SELECT * FROM comparison_log ORDER BY createdAt DESC, id DESC LIMIT :limit")
     suspend fun getRecentComparisonLogs(limit: Int): List<ComparisonLogEntity>
 
-    @Query("SELECT * FROM comparison_log WHERE winnerTrackId = :trackId ORDER BY createdAt DESC, id DESC LIMIT :limit")
+    @Query(
+        "SELECT * FROM comparison_log " +
+            "WHERE winnerTrackId = :trackId " +
+            "AND (sessionId IS NULL OR sessionId != '__binary_search_placement__') " +
+            "ORDER BY createdAt DESC, id DESC LIMIT :limit",
+    )
     suspend fun getRecentWinsForTrack(trackId: String, limit: Int): List<ComparisonLogEntity>
 
-    @Query("SELECT * FROM comparison_log WHERE loserTrackId = :trackId ORDER BY createdAt DESC, id DESC LIMIT :limit")
+    @Query(
+        "SELECT * FROM comparison_log " +
+            "WHERE loserTrackId = :trackId " +
+            "AND (sessionId IS NULL OR sessionId != '__binary_search_placement__') " +
+            "ORDER BY createdAt DESC, id DESC LIMIT :limit",
+    )
     suspend fun getRecentLossesForTrack(trackId: String, limit: Int): List<ComparisonLogEntity>
 
     suspend fun getRecentComparisonLogsForTrack(trackId: String, limit: Int = 10): List<ComparisonLogEntity> {

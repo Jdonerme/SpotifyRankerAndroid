@@ -212,4 +212,53 @@ class EvolvingEloTest {
         val hotGain = boosted.deltasByTrackId["hot"]!!
         assertEquals(baseGain * 1.50, hotGain, 0.05)
     }
+
+    @Test
+    fun binarySearchLogs_excludedFromRecentFormForTargetAndOpponents() {
+        val now = 1_800_000_000_000L
+        val target = makeTrack("target", elo = 1500.0, rd = 140.0, matches = 2)
+        val benchA = makeTrack("bench_a", elo = 1550.0, rd = 80.0, matches = 15)
+        val benchB = makeTrack("bench_b", elo = 1480.0, rd = 80.0, matches = 15)
+
+        var session = com.example.domain.BinarySearchRankEngine.startSession(
+            target = target,
+            allTracks = listOf(target, benchA, benchB),
+        )!!
+        while (!session.isComplete) {
+            session = com.example.domain.BinarySearchRankEngine.applyVote(
+                session,
+                com.example.domain.BinarySearchVote.PREFER_TARGET,
+            )
+        }
+        val result = com.example.domain.BinarySearchRankEngine.finalizePlacement(session, nowMs = now)
+
+        assertTrue(result.logs.isNotEmpty())
+        assertTrue(
+            result.logs.all { it.sessionId == com.example.domain.BinarySearchRankEngine.BINARY_SEARCH_LOG_TAG },
+        )
+        assertEquals(target.matchCount + result.comparisonsCount, result.targetAfter.matchCount)
+        assertTrue(result.targetAfter.ratingDeviation < target.ratingDeviation)
+
+        val priorTargetWin = makeLog(1, "target", "old_opp", createdAt = now - 5 * TrackFormCalculator.MS_PER_DAY)
+        val targetForm = TrackFormCalculator.fromLogs(
+            track = result.targetAfter,
+            logsForTrack = result.logs + priorTargetWin,
+            nowMs = now,
+        )
+        assertEquals(1, targetForm.wins)
+        assertEquals(0, targetForm.losses)
+        assertEquals(0, targetForm.ties)
+        assertEquals(now - 5 * TrackFormCalculator.MS_PER_DAY, targetForm.lastComparedAtMs)
+
+        val priorBenchWin = makeLog(2, "bench_a", "old_opp", createdAt = now - 10 * TrackFormCalculator.MS_PER_DAY)
+        val benchForm = TrackFormCalculator.fromLogs(
+            track = benchA,
+            logsForTrack = result.logs + priorBenchWin,
+            nowMs = now,
+        )
+        assertEquals(1, benchForm.wins)
+        assertEquals(0, benchForm.losses)
+        assertEquals(0, benchForm.ties)
+        assertEquals(now - 10 * TrackFormCalculator.MS_PER_DAY, benchForm.lastComparedAtMs)
+    }
 }

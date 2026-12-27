@@ -214,14 +214,15 @@ object PairwiseMatchmaker {
         while (result.size < maxCloseInSession && result.size < desiredCount && remainingClose.isNotEmpty()) {
             val nextPair = remainingClose
                 .asSequence()
-                .filter { (a, b) -> canonicalPairKey(a.trackId, b.trackId) !in pickedKeys }
+                .filter { (a, b) ->
+                    val key = canonicalPairKey(a.trackId, b.trackId)
+                    key !in pickedKeys && key !in cooldown
+                }
                 .minWithOrNull(
                     compareBy<Pair<TrackEloEntity, TrackEloEntity>> { (a, b) ->
                         alreadyPairedCount(a, b)
                     }.thenBy { (a, b) ->
                         isOnTrackCooldown(a.trackId) || isOnTrackCooldown(b.trackId)
-                    }.thenBy { (a, b) ->
-                        canonicalPairKey(a.trackId, b.trackId) in cooldown
                     }.thenByDescending { (a, b) ->
                         (if (isUnderRanked(a)) 1 else 0) + (if (isUnderRanked(b)) 1 else 0)
                     }.thenByDescending { (a, b) ->
@@ -239,8 +240,9 @@ object PairwiseMatchmaker {
         // Step 2a: Least-recently-shown nearby library anchors (<= 200 Elo) for UNCOVERED session tracks first
         val libraryNonSession = distinctAll.filter { it.trackId !in sessionIdSet }
         fun findNearbyLibraryAnchor(sessionTrack: TrackEloEntity): TrackEloEntity? {
-            val anchorComparator = compareBy<TrackEloEntity> { isOnTrackCooldown(it.trackId) }
-                .thenBy { canonicalPairKey(sessionTrack.trackId, it.trackId) in cooldown }
+            val anchorComparator = compareBy<TrackEloEntity> {
+                canonicalPairKey(sessionTrack.trackId, it.trackId) in cooldown
+            }.thenBy { isOnTrackCooldown(it.trackId) }
                 .thenBy { !isCalibratedAnchor(it) }
                 .thenByDescending { trackAge(it.trackId) }
                 .thenBy { abs(it.elo - sessionTrack.elo) }
@@ -292,12 +294,13 @@ object PairwiseMatchmaker {
                     }
                     .minWithOrNull(
                         compareBy<TrackEloEntity> { candidate ->
+                            canonicalPairKey(sessionTrack.trackId, candidate.trackId) in cooldown
+                        }.thenBy { candidate ->
                             // Prefer pairing two uncovered session tracks together if reasonably close,
                             // otherwise pick the closest non-cooldown opponent.
                             !(candidate.trackId in sessionIdSet && candidate.trackId !in pairedSessionIds &&
                                 abs(candidate.elo - sessionTrack.elo) <= WIDENED_WINDOW_2_ELO)
                         }.thenBy { isOnTrackCooldown(it.trackId) }
-                            .thenBy { canonicalPairKey(sessionTrack.trackId, it.trackId) in cooldown }
                             .thenBy { abs(it.elo - sessionTrack.elo) }
                             .thenByDescending { trackAge(it.trackId) },
                     )
@@ -341,11 +344,11 @@ object PairwiseMatchmaker {
                     }
                     .minWithOrNull(
                         compareBy<Pair<TrackEloEntity, TrackEloEntity>> { (a, b) ->
+                            canonicalPairKey(a.trackId, b.trackId) in cooldown
+                        }.thenBy { (a, b) ->
                             alreadyPairedCount(a, b)
                         }.thenBy { (a, b) ->
                             isOnTrackCooldown(a.trackId) || isOnTrackCooldown(b.trackId)
-                        }.thenBy { (a, b) ->
-                            canonicalPairKey(a.trackId, b.trackId) in cooldown
                         }.thenByDescending { (a, b) ->
                             minOf(trackAge(a.trackId), trackAge(b.trackId))
                         }.thenBy { (a, b) ->
@@ -370,8 +373,9 @@ object PairwiseMatchmaker {
                 )
                 for (sessionTrack in sessionOrder) {
                     if (result.size >= desiredCount) break
-                    val widenedComparator = compareBy<TrackEloEntity> { isOnTrackCooldown(it.trackId) }
-                        .thenBy { canonicalPairKey(sessionTrack.trackId, it.trackId) in cooldown }
+                    val widenedComparator = compareBy<TrackEloEntity> {
+                        canonicalPairKey(sessionTrack.trackId, it.trackId) in cooldown
+                    }.thenBy { isOnTrackCooldown(it.trackId) }
                         .thenBy { abs(it.elo - sessionTrack.elo) > ANCHOR_ELO_WINDOW }
                         .thenByDescending { trackAge(it.trackId) }
                         .thenBy { abs(it.elo - sessionTrack.elo) }

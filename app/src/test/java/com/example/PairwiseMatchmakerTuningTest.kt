@@ -189,4 +189,54 @@ class PairwiseMatchmakerTuningTest {
             firstPairIds,
         )
     }
+
+    @Test
+    fun sessionBurst_respectsSevenDayPairCooldownAcrossRepeatedPlaylists() {
+        val now = 1_800_000_000_000L
+        val dayMs = 24L * 60L * 60L * 1000L
+        val s1 = makeTrack("s1", elo = 1500.0, rd = 150.0, matches = 2)
+        val s2 = makeTrack("s2", elo = 1505.0, rd = 150.0, matches = 2)
+        val freshAnchor1 = makeTrack("a1", elo = 1510.0, rd = 70.0, matches = 15)
+        val freshAnchor2 = makeTrack("a2", elo = 1495.0, rd = 70.0, matches = 15)
+
+        val day1Log = com.example.data.db.ComparisonLogEntity(
+            sessionId = "day1",
+            winnerTrackId = "s1",
+            loserTrackId = "s2",
+            isTie = false,
+            winnerEloDelta = 12.0,
+            loserEloDelta = -12.0,
+            kFactor = 24.0,
+            createdAt = now - dayMs,
+        )
+
+        // Day 2: same playlist played again -> s1|s2 is inside the 7-day cooldown so fresh anchors are chosen first.
+        val day2Burst = PairwiseMatchmaker.generateSessionBurst(
+            sessionTracks = listOf(s1, s2),
+            allTracks = listOf(s1, s2, freshAnchor1, freshAnchor2),
+            recentLogs = listOf(day1Log),
+            targetCount = 2,
+            maxCount = 2,
+            nowMs = now,
+        )
+        assertEquals(2, day2Burst.size)
+        assertTrue(
+            "Expected s1|s2 to be skipped while within 7-day cooldown, got ${day2Burst.map { it.pairKey }}",
+            day2Burst.none { it.pairKey == PairwiseMatchmaker.canonicalPairKey("s1", "s2") },
+        )
+
+        // Day 9: cooldown expired -> s1|s2 is eligible again as the close in-session pair.
+        val day9Burst = PairwiseMatchmaker.generateSessionBurst(
+            sessionTracks = listOf(s1, s2),
+            allTracks = listOf(s1, s2, freshAnchor1, freshAnchor2),
+            recentLogs = listOf(day1Log),
+            targetCount = 2,
+            maxCount = 2,
+            nowMs = now + 7 * dayMs,
+        )
+        assertTrue(
+            "Expected s1|s2 to be eligible again after 7 days, got ${day9Burst.map { it.pairKey }}",
+            day9Burst.any { it.pairKey == PairwiseMatchmaker.canonicalPairKey("s1", "s2") },
+        )
+    }
 }

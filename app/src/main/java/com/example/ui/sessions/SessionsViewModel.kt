@@ -386,9 +386,12 @@ class SessionsViewModel(
             refreshActiveFatigueContext()
             val tierFilter = scope.tierFilter
             val sameTierOnly = scope.sameTierOnly
+            val nowMs = System.currentTimeMillis()
             val loaded = withContext(Dispatchers.IO) {
                 val allTracks = container.rankerDao.getAllTracksOnce()
-                val recentLogs = container.rankerDao.getRecentComparisonLogs(limit = 500)
+                val recentLogs = container.rankerDao.getComparisonLogsSince(
+                    sinceMs = nowMs - PairwiseMatchmaker.COOLDOWN_DAYS_MS,
+                )
                 allTracks to recentLogs
             }
             val (allTracks, recentLogs) = loaded
@@ -415,9 +418,9 @@ class SessionsViewModel(
             quickPoolById.clear()
             pool.forEach { quickPoolById[it.trackId] = it }
             quickCooldownKeys.clear()
-            quickCooldownKeys.addAll(PairwiseMatchmaker.buildCooldownSet(recentLogs))
+            quickCooldownKeys.addAll(PairwiseMatchmaker.buildCooldownSet(recentLogs, nowMs))
             quickTrackHistoryNewestFirst.clear()
-            recentLogs.forEach { log ->
+            recentLogs.take(500).forEach { log ->
                 quickTrackHistoryNewestFirst.addLast(log.winnerTrackId to log.loserTrackId)
             }
 
@@ -466,10 +469,13 @@ class SessionsViewModel(
     fun startSessionBurst(sessionId: String) {
         viewModelScope.launch {
             refreshActiveFatigueContext()
+            val nowMs = System.currentTimeMillis()
             val loaded = withContext(Dispatchers.IO) {
                 val allTracks = container.rankerDao.getAllTracksOnce()
                 val events = container.rankerDao.getPlayEventsForSession(sessionId)
-                val recentLogs = container.rankerDao.getRecentComparisonLogs(limit = 500)
+                val recentLogs = container.rankerDao.getComparisonLogsSince(
+                    sinceMs = nowMs - PairwiseMatchmaker.COOLDOWN_DAYS_MS,
+                )
                 Triple(allTracks, events, recentLogs)
             }
             val (allTracks, events, recentLogs) = loaded
@@ -492,6 +498,7 @@ class SessionsViewModel(
                         recentLogs = recentLogs,
                         targetCount = recommendedCount,
                         maxCount = recommendedCount,
+                        nowMs = nowMs,
                     )
                 }
             }
