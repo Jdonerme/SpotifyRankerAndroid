@@ -61,10 +61,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -329,7 +333,10 @@ fun RankingsScreen(
     val lazyListState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val autoScrollEdgePx = remember(density) { with(density) { 112.dp.toPx() } }
+    val handleMaxXPx = remember(density) { with(density) { 72.dp.toPx() } }
+    val latestDisplayedTracks by rememberUpdatedState(state.displayedTracks)
 
     val dragController = rememberLeaderboardDragController<RankedTrackRow>(
         lazyListState = lazyListState,
@@ -388,12 +395,15 @@ fun RankingsScreen(
         )
     }
 
-    // Continuous velocity-scaled edge auto-scroll loop while dragging a track near top/bottom edge
+    // Frame-synced velocity-scaled edge auto-scroll loop while dragging a track near top/bottom edge
     LaunchedEffect(dragController.draggingKey) {
         if (dragController.draggingKey == null) return@LaunchedEffect
+        var lastFrameNanos = withFrameNanos { it }
         while (dragController.isDragging) {
-            val scrolled = dragController.performAutoScrollStep(autoScrollEdgePx)
-            delay(if (scrolled) 16L else 24L)
+            val frameNanos = withFrameNanos { it }
+            val dtFactor = ((frameNanos - lastFrameNanos) / 16_666_667f).coerceIn(0.25f, 3f)
+            lastFrameNanos = frameNanos
+            dragController.performAutoScrollStep(autoScrollEdgePx, dtFactor)
         }
     }
 
@@ -552,7 +562,16 @@ fun RankingsScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 720.dp),
+                .widthIn(max = 720.dp)
+                .leaderboardDragGestureHost(
+                    enabled = isEditMode && state.displayedTracks.size >= 2,
+                    dragController = dragController,
+                    sourceRowsProvider = { latestDisplayedTracks },
+                    keyOf = { it.entity.trackId },
+                    handleMaxXPx = handleMaxXPx,
+                    edgeZonePx = autoScrollEdgePx,
+                    onDragHaptic = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
+                ),
         ) {
         LazyColumn(
             state = lazyListState,
@@ -1043,18 +1062,14 @@ fun RankingsScreen(
                             showSecondaryStats = state.settings.showSecondaryStats,
                             showTierBadge = !isSinglePlaylistMode,
                             showLocateAction = isFiltered,
-                            isDragging = isRowDragging,
-                            dragOffsetY = if (isRowDragging) dragController.dragOffsetY else 0f,
+                            isDragging = false,
                             isHighlighted = state.dragState.highlightedTrackId == trackId,
                             recentDragDelta = state.dragState.recentDeltaByTrackId[trackId],
                             canRankSong = !isDbFrozen && state.allTrackCount >= 2,
                             onRowClick = { detailTrackRow = row },
                             onRankSongClick = { viewModel.startBinarySearchRank(trackId) },
                             onLocateClick = { viewModel.locateTrackInFullList(trackId) },
-                            onDragStart = { dragController.startDrag(trackId, state.displayedTracks) },
-                            onDragDelta = { deltaY -> dragController.onDragDelta(deltaY, autoScrollEdgePx) },
-                            onDragEnd = { dragController.finishDrag() },
-                            onDragCancel = { dragController.cancelDrag() },
+                            isHiddenPlaceholder = isRowDragging,
                             modifier = if (isRowDragging) Modifier else Modifier.animateItem(),
                         )
                     }
@@ -1064,6 +1079,27 @@ fun RankingsScreen(
             item(key = "bottom_spacer") {
                 Spacer(modifier = Modifier.height(72.dp))
             }
+        }
+
+        FloatingDragOverlay(
+            dragController = dragController,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        ) { activeRow, _ ->
+            DraggableRankingTrackRow(
+                row = activeRow,
+                sortMode = state.sortMode,
+                isEditMode = isEditMode,
+                showSecondaryStats = state.settings.showSecondaryStats,
+                showTierBadge = !isSinglePlaylistMode,
+                showLocateAction = isFiltered,
+                isDragging = true,
+                isHighlighted = false,
+                recentDragDelta = state.dragState.recentDeltaByTrackId[activeRow.entity.trackId],
+                canRankSong = false,
+                onRowClick = {},
+                onRankSongClick = {},
+                onLocateClick = {},
+            )
         }
 
         LeaderboardFastScrollOverlay(

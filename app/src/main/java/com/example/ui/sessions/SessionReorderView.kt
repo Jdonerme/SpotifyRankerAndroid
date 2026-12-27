@@ -9,7 +9,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,6 +70,8 @@ import com.example.ui.components.AlbumArtworkThumbnail
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatElo
 import com.example.ui.components.formatSignedDelta
+import com.example.ui.rankings.FloatingDragOverlay
+import com.example.ui.rankings.leaderboardDragGestureHost
 import com.example.ui.rankings.rememberLeaderboardDragController
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
@@ -122,12 +123,18 @@ fun SessionReorderView(
         onCommit = onCommitDragMove,
     )
 
-    val edgeZonePx = with(density) { 88.dp.toPx() }
+    val haptic = LocalHapticFeedback.current
+    val latestReorderTracks by rememberUpdatedState(arena.reorderTracks)
+    val edgeZonePx = remember(density) { with(density) { 96.dp.toPx() } }
+    val handleMaxXPx = remember(density) { with(density) { 72.dp.toPx() } }
     LaunchedEffect(dragController.draggingKey) {
         if (dragController.draggingKey == null) return@LaunchedEffect
+        var lastFrameNanos = withFrameNanos { it }
         while (dragController.isDragging) {
-            dragController.performAutoScrollStep(edgeZonePx)
-            withFrameNanos { }
+            val frameNanos = withFrameNanos { it }
+            val dtFactor = ((frameNanos - lastFrameNanos) / 16_666_667f).coerceIn(0.25f, 3f)
+            lastFrameNanos = frameNanos
+            dragController.performAutoScrollStep(edgeZonePx, dtFactor)
         }
     }
 
@@ -415,39 +422,62 @@ fun SessionReorderView(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                // Draggable Track List (reusing Leaderboard drag controller & card layout)
-                LazyColumn(
-                    state = listState,
+                // Draggable Track List (gesture hosted on parent Box so scrolling off-screen never drops cards)
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .testTag("session_reorder_list"),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                        .leaderboardDragGestureHost(
+                            enabled = arena.reorderTracks.size >= 2,
+                            dragController = dragController,
+                            sourceRowsProvider = { latestReorderTracks },
+                            keyOf = { it.trackId },
+                            handleMaxXPx = handleMaxXPx,
+                            edgeZonePx = edgeZonePx,
+                            onDragHaptic = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
+                        ),
                 ) {
-                    itemsIndexed(
-                        items = displayTracks,
-                        key = { _, item -> item.trackId },
-                    ) { index, track ->
-                        val isDragging = dragController.draggingKey == track.trackId
-                        val posDelta = stats.positionDeltaByTrackId[track.trackId] ?: 0
-                        val isFlipped = isPostCard && track.trackId in stats.flippedTrackIds
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("session_reorder_list"),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        itemsIndexed(
+                            items = displayTracks,
+                            key = { _, item -> item.trackId },
+                            contentType = { _, _ -> "session_reorder_row" },
+                        ) { index, track ->
+                            val isDragging = dragController.draggingKey == track.trackId
+                            val posDelta = stats.positionDeltaByTrackId[track.trackId] ?: 0
+                            val isFlipped = isPostCard && track.trackId in stats.flippedTrackIds
 
+                            DraggableSessionTrackCard(
+                                rank = index + 1,
+                                track = track,
+                                positionDelta = posDelta,
+                                isFlipped = isFlipped,
+                                isDragging = false,
+                                isHiddenPlaceholder = isDragging,
+                                modifier = if (isDragging) Modifier else Modifier.animateItem(),
+                            )
+                        }
+                    }
+
+                    FloatingDragOverlay(
+                        dragController = dragController,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    ) { activeTrack, displayIndex ->
+                        val posDelta = stats.positionDeltaByTrackId[activeTrack.trackId] ?: 0
+                        val isFlipped = isPostCard && activeTrack.trackId in stats.flippedTrackIds
                         DraggableSessionTrackCard(
-                            rank = index + 1,
-                            track = track,
+                            rank = displayIndex + 1,
+                            track = activeTrack,
                             positionDelta = posDelta,
                             isFlipped = isFlipped,
-                            isDragging = isDragging,
-                            dragOffsetY = if (isDragging) dragController.dragOffsetY else 0f,
-                            onDragStart = {
-                                dragController.startDrag(track.trackId, arena.reorderTracks)
-                            },
-                            onDragDelta = { deltaY ->
-                                dragController.onDragDelta(deltaY, edgeZonePx)
-                            },
-                            onDragEnd = { dragController.finishDrag() },
-                            onDragCancel = { dragController.cancelDrag() },
+                            isDragging = true,
                         )
                     }
                 }
@@ -525,25 +555,11 @@ private fun DraggableSessionTrackCard(
     positionDelta: Int,
     isFlipped: Boolean,
     isDragging: Boolean,
-    dragOffsetY: Float,
-    onDragStart: () -> Unit,
-    onDragDelta: (Float) -> Unit,
-    onDragEnd: () -> Unit,
-    onDragCancel: () -> Unit,
+    isHiddenPlaceholder: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val studio = LocalStudioColors.current
-    val haptic = LocalHapticFeedback.current
-    val latestOnDragStart by rememberUpdatedState(onDragStart)
-    val latestOnDragDelta by rememberUpdatedState(onDragDelta)
-    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
-    val latestOnDragCancel by rememberUpdatedState(onDragCancel)
 
-    val scale by animateFloatAsState(
-        targetValue = if (isDragging) 1.02f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "session_drag_scale",
-    )
     val borderColor by animateColorAsState(
         targetValue = when {
             isDragging -> studio.emerald
@@ -563,12 +579,8 @@ private fun DraggableSessionTrackCard(
         borderColor = borderColor,
         contentPadding = 0.dp,
         modifier = modifier
-            .zIndex(if (isDragging) 12f else 0f)
             .graphicsLayer {
-                translationY = if (isDragging) dragOffsetY else 0f
-                scaleX = scale
-                scaleY = scale
-                shadowElevation = if (isDragging) 18f else 0f
+                alpha = if (isHiddenPlaceholder) 0f else 1f
             }
             .testTag("session_reorder_row_${track.trackId}"),
     ) {
@@ -578,25 +590,11 @@ private fun DraggableSessionTrackCard(
                 .padding(start = 2.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 48dp Drag Handle (identical gesture & feel to Leaderboard edit mode)
+            // 48dp Drag Handle visual target (touch handled by parent Box gesture host)
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(48.dp)
-                    .pointerInput(track.trackId) {
-                        detectDragGestures(
-                            onDragStart = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                latestOnDragStart()
-                            },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                latestOnDragDelta(dragAmount.y)
-                            },
-                            onDragEnd = { latestOnDragEnd() },
-                            onDragCancel = { latestOnDragCancel() },
-                        )
-                    }
                     .testTag("session_drag_handle_${track.trackId}"),
             ) {
                 Icon(

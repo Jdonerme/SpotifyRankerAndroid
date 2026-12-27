@@ -1,0 +1,196 @@
+package com.example
+
+import com.example.ui.rankings.LeaderboardDragController
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LeaderboardDragControllerTest {
+
+    @Test
+    fun computeOverlayTopY_tracksFingerExactAndClampsToViewport() {
+        // Middle of viewport: exact 1:1 tracking with grab offset
+        assertEquals(
+            260f,
+            LeaderboardDragController.computeOverlayTopY(
+                pointerViewportY = 300f,
+                grabOffsetY = 40f,
+                viewportHeightPx = 800f,
+                cardHeightPx = 80f,
+            ),
+            0.001f,
+        )
+
+        // Pulled above top edge: clamps cleanly at 0
+        assertEquals(
+            0f,
+            LeaderboardDragController.computeOverlayTopY(
+                pointerViewportY = -50f,
+                grabOffsetY = 40f,
+                viewportHeightPx = 800f,
+                cardHeightPx = 80f,
+            ),
+            0.001f,
+        )
+
+        // Pulled below bottom edge: clamps cleanly at viewportHeight - cardHeight
+        assertEquals(
+            720f,
+            LeaderboardDragController.computeOverlayTopY(
+                pointerViewportY = 900f,
+                grabOffsetY = 40f,
+                viewportHeightPx = 800f,
+                cardHeightPx = 80f,
+            ),
+            0.001f,
+        )
+    }
+
+    @Test
+    fun computeAutoScrollSpeedPx_acceleratesWhenPullingPastEdgesAndStopsInMiddle() {
+        assertEquals(
+            0f,
+            LeaderboardDragController.computeAutoScrollSpeedPx(
+                pointerViewportY = 400f,
+                viewportHeightPx = 800f,
+                edgeZonePx = 100f,
+                cardCenterY = 400f,
+                cardHeightPx = 80f,
+            ),
+            0.001f,
+        )
+
+        val mildUp = LeaderboardDragController.computeAutoScrollSpeedPx(
+            pointerViewportY = 70f,
+            viewportHeightPx = 800f,
+            edgeZonePx = 100f,
+            cardCenterY = 70f,
+            cardHeightPx = 80f,
+        )
+        val strongUp = LeaderboardDragController.computeAutoScrollSpeedPx(
+            pointerViewportY = -40f,
+            viewportHeightPx = 800f,
+            edgeZonePx = 100f,
+            cardCenterY = 40f,
+            cardHeightPx = 80f,
+        )
+        assertTrue("Expected negative upward speed, got $mildUp", mildUp < 0f)
+        assertTrue("Expected stronger upward speed past edge", strongUp < mildUp)
+
+        val down = LeaderboardDragController.computeAutoScrollSpeedPx(
+            pointerViewportY = 760f,
+            viewportHeightPx = 800f,
+            edgeZonePx = 100f,
+            cardCenterY = 760f,
+            cardHeightPx = 80f,
+        )
+        assertTrue("Expected positive downward speed, got $down", down > 0f)
+    }
+
+    @Test
+    fun computeSwapTargetIndex_handlesOffscreenRecycledPlaceholderDuringAutoScroll() {
+        // Dragged item started at index 24 (now recycled off-screen below).
+        // Viewport currently shows rows 5..9 while scrolling upward.
+        val visible = listOf(
+            LeaderboardDragController.VisibleSwapTarget(rowIndex = 5, centerY = 100f, sizePx = 80f, isDraggedPlaceholder = false),
+            LeaderboardDragController.VisibleSwapTarget(rowIndex = 6, centerY = 200f, sizePx = 80f, isDraggedPlaceholder = false),
+            LeaderboardDragController.VisibleSwapTarget(rowIndex = 7, centerY = 300f, sizePx = 80f, isDraggedPlaceholder = false),
+            LeaderboardDragController.VisibleSwapTarget(rowIndex = 8, centerY = 400f, sizePx = 80f, isDraggedPlaceholder = false),
+            LeaderboardDragController.VisibleSwapTarget(rowIndex = 9, centerY = 500f, sizePx = 80f, isDraggedPlaceholder = false),
+        )
+
+        // Finger hovering near row 6 places gap directly at row 6 even though index 24 is off-screen
+        assertEquals(
+            6,
+            LeaderboardDragController.computeSwapTargetIndex(
+                currentIndex = 24,
+                listSize = 30,
+                draggedCenterY = 195f,
+                visibleTargets = visible,
+                autoScrollSpeedPx = -20f,
+                canScrollBackward = true,
+                canScrollForward = true,
+            ),
+        )
+
+        // Finger above top visible item snaps to first visible row while scrolling up
+        assertEquals(
+            5,
+            LeaderboardDragController.computeSwapTargetIndex(
+                currentIndex = 24,
+                listSize = 30,
+                draggedCenterY = 40f,
+                visibleTargets = visible,
+                autoScrollSpeedPx = -30f,
+                canScrollBackward = true,
+                canScrollForward = true,
+            ),
+        )
+
+        // Once scrolled all the way to the top limit, snaps cleanly to index 0
+        assertEquals(
+            0,
+            LeaderboardDragController.computeSwapTargetIndex(
+                currentIndex = 5,
+                listSize = 30,
+                draggedCenterY = 40f,
+                visibleTargets = visible,
+                autoScrollSpeedPx = 0f,
+                canScrollBackward = false,
+                canScrollForward = true,
+            ),
+        )
+    }
+
+    @Test
+    fun computeSwapTargetIndex_respectsHysteresisAndFastMultiRowJump() {
+        val visible = listOf(
+            LeaderboardDragController.VisibleSwapTarget(rowIndex = 2, centerY = 100f, sizePx = 80f, isDraggedPlaceholder = false),
+            LeaderboardDragController.VisibleSwapTarget(rowIndex = 3, centerY = 200f, sizePx = 80f, isDraggedPlaceholder = false),
+            LeaderboardDragController.VisibleSwapTarget(rowIndex = 4, centerY = 300f, sizePx = 80f, isDraggedPlaceholder = false),
+            LeaderboardDragController.VisibleSwapTarget(rowIndex = 5, centerY = 400f, sizePx = 80f, isDraggedPlaceholder = true),
+        )
+
+        // Barely touching row 4's center (within 5% hysteresis = 4px) should NOT jitter-swap
+        assertEquals(
+            5,
+            LeaderboardDragController.computeSwapTargetIndex(
+                currentIndex = 5,
+                listSize = 10,
+                draggedCenterY = 298f,
+                visibleTargets = visible,
+                autoScrollSpeedPx = 0f,
+                canScrollBackward = true,
+                canScrollForward = true,
+            ),
+        )
+
+        // Fast drag directly above row 3's center (110f is between row 2 at 100f and row 3 at 200f) jumps to index 3
+        assertEquals(
+            3,
+            LeaderboardDragController.computeSwapTargetIndex(
+                currentIndex = 5,
+                listSize = 10,
+                draggedCenterY = 110f,
+                visibleTargets = visible,
+                autoScrollSpeedPx = 0f,
+                canScrollBackward = true,
+                canScrollForward = true,
+            ),
+        )
+
+        // Fast drag directly past row 2's center (90f < 100f - 4f) jumps straight to index 2 in one step
+        assertEquals(
+            2,
+            LeaderboardDragController.computeSwapTargetIndex(
+                currentIndex = 5,
+                listSize = 10,
+                draggedCenterY = 90f,
+                visibleTargets = visible,
+                autoScrollSpeedPx = 0f,
+                canScrollBackward = true,
+                canScrollForward = true,
+            ),
+        )
+    }
+}

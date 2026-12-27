@@ -7,7 +7,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -71,13 +70,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -94,10 +94,12 @@ import com.example.ui.components.LeaderboardFastScrollOverlay
 import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
 import com.example.ui.rankings.DetailMetricTile
+import com.example.ui.rankings.FloatingDragOverlay
 import com.example.ui.rankings.LeaderboardEditModeBar
 import com.example.ui.rankings.LeaderboardSortModeRow
 import com.example.ui.rankings.LeaderboardSortOption
 import com.example.ui.rankings.SecondaryStatPill
+import com.example.ui.rankings.leaderboardDragGestureHost
 import com.example.ui.rankings.rememberLeaderboardDragController
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
@@ -261,7 +263,10 @@ fun FavoriteEntityLeaderboardContent(
 
     val lazyListState = rememberLazyListState()
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val autoScrollEdgePx = remember(density) { with(density) { 112.dp.toPx() } }
+    val handleMaxXPx = remember(density) { with(density) { 56.dp.toPx() } }
+    val latestRows by rememberUpdatedState(rows)
 
     val dragController = rememberLeaderboardDragController<RankedEntityRow>(
         lazyListState = lazyListState,
@@ -272,12 +277,15 @@ fun FavoriteEntityLeaderboardContent(
     )
     val renderedRows = dragController.activeRows(rows)
 
-    // Continuous velocity-scaled edge auto-scroll loop while dragging a row
+    // Frame-synced velocity-scaled edge auto-scroll loop while dragging a row
     LaunchedEffect(dragController.draggingKey) {
         if (dragController.draggingKey == null) return@LaunchedEffect
+        var lastFrameNanos = withFrameNanos { it }
         while (dragController.isDragging) {
-            val scrolled = dragController.performAutoScrollStep(autoScrollEdgePx)
-            delay(if (scrolled) 16L else 24L)
+            val frameNanos = withFrameNanos { it }
+            val dtFactor = ((frameNanos - lastFrameNanos) / 16_666_667f).coerceIn(0.25f, 3f)
+            lastFrameNanos = frameNanos
+            dragController.performAutoScrollStep(autoScrollEdgePx, dtFactor)
         }
     }
 
@@ -319,7 +327,19 @@ fun FavoriteEntityLeaderboardContent(
         )
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .leaderboardDragGestureHost(
+                enabled = isEditMode && rows.size >= 2,
+                dragController = dragController,
+                sourceRowsProvider = { latestRows },
+                keyOf = { it.entity.entityKey },
+                handleMaxXPx = handleMaxXPx,
+                edgeZonePx = autoScrollEdgePx,
+                onDragHaptic = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
+            ),
+    ) {
         LazyColumn(
             state = lazyListState,
             modifier = Modifier.fillMaxSize(),
@@ -560,23 +580,38 @@ fun FavoriteEntityLeaderboardContent(
                         showSecondaryStats = showSecondaryStats,
                         showLocateAction = isFiltered,
                         canRankEntity = canRankEntity,
-                        isDragging = isRowDragging,
+                        isDragging = false,
                         isHighlighted = isRowHighlighted,
                         recentDeltaElo = state.recentDragDeltaByKey[entityKey],
-                        dragOffsetY = if (isRowDragging) dragController.dragOffsetY else 0f,
                         isMutating = state.isMutatingSuggestion,
                         onRowClick = { detailRow = row },
                         onRankEntityClick = { onRankEntity(entityKey) },
                         onLocateClick = { onLocateEntity(entityKey) },
                         onAddCandidate = { onManualAddCandidate(row.entity) },
-                        onDragStart = { dragController.startDrag(entityKey, rows) },
-                        onDragDelta = { deltaY -> dragController.onDragDelta(deltaY, autoScrollEdgePx) },
-                        onDragEnd = { dragController.finishDrag() },
-                        onDragCancel = { dragController.cancelDrag() },
+                        isHiddenPlaceholder = isRowDragging,
                         modifier = if (isRowDragging) Modifier else Modifier.animateItem(),
                     )
                 }
             }
+        }
+
+        FloatingDragOverlay(dragController = dragController) { activeRow, _ ->
+            DraggableFavoriteEntityRow(
+                row = activeRow,
+                sortMode = state.leaderboardSortMode,
+                isEditMode = isEditMode,
+                showSecondaryStats = showSecondaryStats,
+                showLocateAction = isFiltered,
+                canRankEntity = false,
+                isDragging = true,
+                isHighlighted = false,
+                recentDeltaElo = state.recentDragDeltaByKey[activeRow.entity.entityKey],
+                isMutating = state.isMutatingSuggestion,
+                onRowClick = {},
+                onRankEntityClick = {},
+                onLocateClick = {},
+                onAddCandidate = {},
+            )
         }
 
         LeaderboardFastScrollOverlay(
@@ -604,21 +639,16 @@ private fun DraggableFavoriteEntityRow(
     isDragging: Boolean,
     isHighlighted: Boolean,
     recentDeltaElo: Double?,
-    dragOffsetY: Float,
     isMutating: Boolean,
     onRowClick: () -> Unit,
     onRankEntityClick: () -> Unit,
     onLocateClick: () -> Unit,
     onAddCandidate: () -> Unit,
-    onDragStart: () -> Unit,
-    onDragDelta: (Float) -> Unit,
-    onDragEnd: () -> Unit,
-    onDragCancel: () -> Unit,
+    isHiddenPlaceholder: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val studio = LocalStudioColors.current
-    val haptic = LocalHapticFeedback.current
     val entity = row.entity
     val isAlbum = entity.type == FavoriteEntityType.ALBUM
     val showEntityScore = sortMode == EntityLeaderboardSortMode.ENTITY_SCORE
@@ -626,11 +656,6 @@ private fun DraggableFavoriteEntityRow(
     val badgeBg = if (entity.inPlaylist) studio.emeraldContainer else studio.skyContainer
     val badgeFg = if (entity.inPlaylist) studio.emerald else studio.sky
 
-    val scale by animateFloatAsState(
-        targetValue = if (isDragging) 1.02f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "entity_drag_scale",
-    )
     val borderColor by animateColorAsState(
         targetValue = when {
             isDragging -> studio.emerald
@@ -654,15 +679,11 @@ private fun DraggableFavoriteEntityRow(
         borderColor = borderColor,
         contentPadding = 0.dp,
         modifier = modifier
-            .zIndex(if (isDragging) 12f else 0f)
             .graphicsLayer {
-                translationY = if (isDragging) dragOffsetY else 0f
-                scaleX = scale
-                scaleY = scale
-                shadowElevation = if (isDragging) 18f else 0f
+                alpha = if (isHiddenPlaceholder) 0f else 1f
             }
             .then(
-                if (!isEditMode) {
+                if (!isEditMode && !isDragging && !isHiddenPlaceholder) {
                     Modifier.clickable(onClick = onRowClick)
                 } else {
                     Modifier
@@ -690,20 +711,6 @@ private fun DraggableFavoriteEntityRow(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(48.dp)
-                            .pointerInput(entity.entityKey, isEditMode) {
-                                detectDragGestures(
-                                    onDragStart = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onDragStart()
-                                    },
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        onDragDelta(dragAmount.y)
-                                    },
-                                    onDragEnd = { onDragEnd() },
-                                    onDragCancel = { onDragCancel() },
-                                )
-                            }
                             .testTag("entity_drag_handle_${entity.entityKey}"),
                     ) {
                         Icon(

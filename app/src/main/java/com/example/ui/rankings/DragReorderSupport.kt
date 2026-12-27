@@ -11,7 +11,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -70,6 +71,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -86,14 +88,20 @@ import com.example.ui.components.formatElo
 import com.example.ui.components.formatSignedDelta
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.roundToInt
 
 /**
- * Shared drag-to-reorder controller used by Songs, Albums, and Artists leaderboards.
+ * Shared drag-to-reorder controller used by Session Reorder, Songs, Albums, and Artists lists.
  *
- * Uses continuous viewport pointer tracking + quadratic velocity-scaled edge auto-scrolling
- * so dragging an item far upward above the current page (e.g., all the way to #1) stays smooth
- * and never stalls when passing viewport boundaries.
+ * Key design choices for zero-lag, zero-drop dragging:
+ * - Gestures live on the parent container (`leaderboardDragGestureHost`), never inside recycled
+ *   `LazyColumn` items, so scrolling a dragged card far off-screen never cancels the gesture.
+ * - The dragged card renders in a sibling [FloatingDragOverlay] whose `translationY` reads
+ *   [overlayTopY] strictly inside `graphicsLayer { }`, keeping 1:1 finger tracking with zero
+ *   per-frame recomposition and zero swap-frame snapback.
+ * - Auto-scrolling runs on `withFrameNanos` scaled by frame delta time so scroll speed is
+ *   consistent across 60Hz, 90Hz, and 120Hz displays.
  */
 @Stable
 class LeaderboardDragController<T>(
@@ -104,7 +112,17 @@ class LeaderboardDragController<T>(
     var draggingKey by mutableStateOf<String?>(null)
         private set
 
-    var dragOffsetY by mutableFloatStateOf(0f)
+    var draggingItem by mutableStateOf<T?>(null)
+        private set
+
+    var draggingDisplayIndex by mutableIntStateOf(-1)
+        private set
+
+    /**
+     * Top Y coordinate of the floating overlay card relative to the host `Box`.
+     * Read ONLY inside a `graphicsLayer { }` block so dragging triggers zero recompositions.
+     */
+    var overlayTopY by mutableFloatStateOf(0f)
         private set
 
     var autoScrollSpeedPx by mutableFloatStateOf(0f)
@@ -112,10 +130,12 @@ class LeaderboardDragController<T>(
 
     private var initialSnapshot: List<T> = emptyList()
     private var workingRows by mutableStateOf<List<T>?>(null)
+    private var keyToIndex = HashMap<String, Int>()
     private var startIndex by mutableIntStateOf(-1)
     private var currentIndex by mutableIntStateOf(-1)
-    private var pointerViewportY by mutableFloatStateOf(Float.NaN)
-    private var draggedItemSizePx by mutableFloatStateOf(0f)
+    private var pointerViewportY: Float = Float.NaN
+    private var grabOffsetY: Float = 0f
+    private var draggedItemSizePx: Float = 0f
 
     val isDragging: Boolean
         get() = draggingKey != null
@@ -126,61 +146,59 @@ class LeaderboardDragController<T>(
     fun startDrag(
         itemKey: String,
         sourceRows: List<T>,
+        touchY: Float,
+        itemTopY: Float,
+        itemSizePx: Float,
     ) {
         val idx = sourceRows.indexOfFirst { keyOf(it) == itemKey }
         if (idx < 0 || sourceRows.size < 2) return
+        val working = sourceRows.toMutableList()
         initialSnapshot = sourceRows
-        workingRows = sourceRows.toList()
+        workingRows = working
+        rebuildIndexMap(working)
         startIndex = idx
         currentIndex = idx
-        dragOffsetY = 0f
+        draggingDisplayIndex = idx
+        draggingItem = working[idx]
+        draggedItemSizePx = itemSizePx.coerceAtLeast(1f)
+        grabOffsetY = (touchY - itemTopY).coerceIn(0f, draggedItemSizePx)
+        pointerViewportY = touchY
+        overlayTopY = computeOverlayTopY(
+            pointerViewportY = touchY,
+            grabOffsetY = grabOffsetY,
+            viewportHeightPx = currentViewportHeightPx(),
+            cardHeightPx = draggedItemSizePx,
+        )
         autoScrollSpeedPx = 0f
-        val info = lazyListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == itemKey }
-        if (info != null) {
-            pointerViewportY = info.offset + info.size / 2f
-            draggedItemSizePx = info.size.toFloat()
-        } else {
-            pointerViewportY = Float.NaN
-            draggedItemSizePx = 0f
-        }
         draggingKey = itemKey
     }
 
-    fun onDragDelta(deltaY: Float, edgeZonePx: Float) {
+    fun onPointerMove(touchY: Float, edgeZonePx: Float) {
         if (draggingKey == null) return
-        dragOffsetY += deltaY
-        val layoutInfo = lazyListState.layoutInfo
-        val viewportStart = layoutInfo.viewportStartOffset.toFloat()
-        val viewportEnd = layoutInfo.viewportEndOffset.toFloat()
-        if (!pointerViewportY.isNaN()) {
-            pointerViewportY = (pointerViewportY + deltaY).coerceIn(viewportStart, viewportEnd)
-        } else {
-            val info = layoutInfo.visibleItemsInfo.firstOrNull { it.key == draggingKey }
-            if (info != null) {
-                draggedItemSizePx = info.size.toFloat()
-                pointerViewportY = (info.offset + info.size / 2f + dragOffsetY).coerceIn(viewportStart, viewportEnd)
-            }
-        }
+        pointerViewportY = touchY
+        overlayTopY = computeOverlayTopY(
+            pointerViewportY = touchY,
+            grabOffsetY = grabOffsetY,
+            viewportHeightPx = currentViewportHeightPx(),
+            cardHeightPx = draggedItemSizePx,
+        )
         updateAutoScrollVelocity(edgeZonePx)
         checkSwaps()
     }
 
-    suspend fun performAutoScrollStep(edgeZonePx: Float): Boolean {
+    suspend fun performAutoScrollStep(edgeZonePx: Float, dtFactor: Float = 1f): Boolean {
         if (draggingKey == null) return false
         updateAutoScrollVelocity(edgeZonePx)
-        val speed = autoScrollSpeedPx
-        if (speed == 0f) return false
+        val speed = autoScrollSpeedPx * dtFactor.coerceIn(0.25f, 3f)
+        if (speed == 0f) {
+            checkSwaps()
+            return false
+        }
 
         val consumed = lazyListState.scrollBy(speed)
-        if (consumed != 0f) {
-            // Keep the dragged row visually glued to the user's finger as the list scrolls beneath it
-            dragOffsetY += consumed
-            checkSwaps()
-            return true
-        }
-        // Even at the very top/bottom scroll limit, check if remaining swaps can complete
+        // Always check swaps — even at the top/bottom limit or when dragging fast past rows
         checkSwaps()
-        return false
+        return consumed != 0f
     }
 
     fun finishDrag() {
@@ -199,150 +217,323 @@ class LeaderboardDragController<T>(
 
     private fun resetInternal() {
         draggingKey = null
+        draggingItem = null
+        draggingDisplayIndex = -1
         workingRows = null
+        keyToIndex.clear()
         initialSnapshot = emptyList()
         startIndex = -1
         currentIndex = -1
-        dragOffsetY = 0f
+        overlayTopY = 0f
         autoScrollSpeedPx = 0f
         pointerViewportY = Float.NaN
+        grabOffsetY = 0f
         draggedItemSizePx = 0f
     }
 
-    private fun updateAutoScrollVelocity(edgeZonePx: Float) {
+    private fun currentViewportHeightPx(): Float {
         val layoutInfo = lazyListState.layoutInfo
-        val viewportStart = layoutInfo.viewportStartOffset.toFloat()
-        val viewportEnd = layoutInfo.viewportEndOffset.toFloat()
-        val safeEdge = edgeZonePx.coerceAtLeast(1f)
-
-        val draggedInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == draggingKey }
-        if (draggedInfo != null && draggedItemSizePx <= 0f) {
-            draggedItemSizePx = draggedInfo.size.toFloat()
+        val h = layoutInfo.viewportSize.height
+        return if (h > 0) {
+            h.toFloat()
+        } else {
+            (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).toFloat().coerceAtLeast(0f)
         }
+    }
 
-        val halfHeight = (draggedItemSizePx / 2f).coerceAtLeast(0f)
-        val centerY = when {
-            !pointerViewportY.isNaN() -> pointerViewportY
-            draggedInfo != null -> draggedInfo.offset + draggedInfo.size / 2f + dragOffsetY
-            else -> {
-                autoScrollSpeedPx = 0f
-                return
-            }
+    private fun updateAutoScrollVelocity(edgeZonePx: Float) {
+        if (pointerViewportY.isNaN()) {
+            autoScrollSpeedPx = 0f
+            return
         }
-
-        val topEdgeY = centerY - halfHeight * 0.45f
-        val bottomEdgeY = centerY + halfHeight * 0.45f
-
-        autoScrollSpeedPx = when {
-            topEdgeY < viewportStart + safeEdge -> {
-                val penetration = ((viewportStart + safeEdge) - topEdgeY) / safeEdge
-                val norm = penetration.coerceIn(0f, 1.35f)
-                -(MIN_SCROLL_SPEED_PX + (norm * norm) * MAX_SCROLL_BOOST_PX)
-            }
-            bottomEdgeY > viewportEnd - safeEdge -> {
-                val penetration = (bottomEdgeY - (viewportEnd - safeEdge)) / safeEdge
-                val norm = penetration.coerceIn(0f, 1.35f)
-                MIN_SCROLL_SPEED_PX + (norm * norm) * MAX_SCROLL_BOOST_PX
-            }
-            else -> 0f
+        val viewportHeight = currentViewportHeightPx()
+        if (viewportHeight <= 0f) {
+            autoScrollSpeedPx = 0f
+            return
         }
+        autoScrollSpeedPx = computeAutoScrollSpeedPx(
+            pointerViewportY = pointerViewportY,
+            viewportHeightPx = viewportHeight,
+            edgeZonePx = edgeZonePx,
+            cardCenterY = overlayTopY + draggedItemSizePx / 2f,
+            cardHeightPx = draggedItemSizePx,
+        )
     }
 
     private fun checkSwaps() {
         val activeKey = draggingKey ?: return
         val rows = workingRows ?: return
-        var idx = currentIndex
+        val idx = currentIndex
         if (idx !in rows.indices) return
 
-        val visible = lazyListState.layoutInfo.visibleItemsInfo
-        val draggedInfo = visible.firstOrNull { it.key == activeKey }
-        val draggedCenter = if (draggedInfo != null) {
-            draggedInfo.offset + draggedInfo.size / 2f + dragOffsetY
-        } else if (!pointerViewportY.isNaN()) {
-            pointerViewportY
-        } else {
-            return
+        val layoutInfo = lazyListState.layoutInfo
+        val vStart = layoutInfo.viewportStartOffset.toFloat()
+        val draggedCenterY = overlayTopY + draggedItemSizePx / 2f
+
+        // Collect visible draggable items in list order with centers in host-Box coordinates
+        val visibleDraggable = ArrayList<VisibleSwapTarget>(layoutInfo.visibleItemsInfo.size)
+        for (info in layoutInfo.visibleItemsInfo) {
+            val key = info.key as? String ?: continue
+            val rowIdx = keyToIndex[key] ?: continue
+            val top = info.offset - vStart
+            visibleDraggable.add(
+                VisibleSwapTarget(
+                    rowIndex = rowIdx,
+                    centerY = top + info.size / 2f,
+                    sizePx = info.size.toFloat(),
+                    isDraggedPlaceholder = key == activeKey,
+                ),
+            )
         }
+        if (visibleDraggable.isEmpty()) return
 
-        var swapped = 0
-        while (swapped < MAX_SWAPS_PER_FRAME) {
-            val currentList = workingRows ?: break
-            var didSwap = false
+        val targetIndex = computeSwapTargetIndex(
+            currentIndex = idx,
+            listSize = rows.size,
+            draggedCenterY = draggedCenterY,
+            visibleTargets = visibleDraggable,
+            autoScrollSpeedPx = autoScrollSpeedPx,
+            canScrollBackward = lazyListState.canScrollBackward,
+            canScrollForward = lazyListState.canScrollForward,
+        )
 
-            // Upward swap
-            if (idx > 0) {
-                val prevKey = keyOf(currentList[idx - 1])
-                val prevInfo = visible.firstOrNull { it.key == prevKey }
-                if (prevInfo != null) {
-                    val prevCenter = prevInfo.offset + prevInfo.size / 2f
-                    if (draggedCenter < prevCenter) {
-                        val deltaOffset = if (draggedInfo != null) {
-                            (draggedInfo.offset - prevInfo.offset).toFloat()
-                        } else {
-                            prevInfo.size.toFloat()
-                        }
-                        swapWorking(idx, idx - 1)
-                        idx -= 1
-                        currentIndex = idx
-                        dragOffsetY += deltaOffset
-                        didSwap = true
-                    }
-                } else if (draggedInfo == null && autoScrollSpeedPx < 0f) {
-                    // Item temporarily above visible window during fast upward auto-scroll: step up smoothly
-                    swapWorking(idx, idx - 1)
-                    idx -= 1
-                    currentIndex = idx
-                    dragOffsetY = 0f
-                    didSwap = true
-                }
-            }
-
-            // Downward swap
-            if (!didSwap && idx < currentList.lastIndex) {
-                val nextKey = keyOf(currentList[idx + 1])
-                val nextInfo = visible.firstOrNull { it.key == nextKey }
-                if (nextInfo != null) {
-                    val nextCenter = nextInfo.offset + nextInfo.size / 2f
-                    if (draggedCenter > nextCenter) {
-                        val deltaOffset = if (draggedInfo != null) {
-                            (nextInfo.offset - draggedInfo.offset).toFloat()
-                        } else {
-                            nextInfo.size.toFloat()
-                        }
-                        swapWorking(idx, idx + 1)
-                        idx += 1
-                        currentIndex = idx
-                        dragOffsetY -= deltaOffset
-                        didSwap = true
-                    }
-                } else if (draggedInfo == null && autoScrollSpeedPx > 0f) {
-                    swapWorking(idx, idx + 1)
-                    idx += 1
-                    currentIndex = idx
-                    dragOffsetY = 0f
-                    didSwap = true
-                }
-            }
-
-            if (!didSwap) break
-            swapped += 1
-            // After mutating workingRows, visible offsets will update on the next layout pass
-            break
+        if (targetIndex != idx && targetIndex in rows.indices) {
+            moveWorkingItem(idx, targetIndex)
         }
     }
 
-    private fun swapWorking(from: Int, to: Int) {
+    private fun moveWorkingItem(from: Int, to: Int) {
         val list = workingRows?.toMutableList() ?: return
-        if (from !in list.indices || to !in list.indices) return
+        if (from !in list.indices || to !in list.indices || from == to) return
         val item = list.removeAt(from)
         list.add(to, item)
+        rebuildIndexMap(list)
         workingRows = list
+        currentIndex = to
+        draggingDisplayIndex = to
     }
 
+    private fun rebuildIndexMap(list: List<T>) {
+        keyToIndex.clear()
+        for (i in list.indices) {
+            keyToIndex[keyOf(list[i])] = i
+        }
+    }
+
+    internal data class VisibleSwapTarget(
+        val rowIndex: Int,
+        val centerY: Float,
+        val sizePx: Float,
+        val isDraggedPlaceholder: Boolean,
+    )
+
     companion object {
-        private const val MIN_SCROLL_SPEED_PX = 7f
-        private const val MAX_SCROLL_BOOST_PX = 42f
-        private const val MAX_SWAPS_PER_FRAME = 2
+        internal const val MIN_SCROLL_SPEED_PX = 8f
+        internal const val MAX_SCROLL_BOOST_PX = 46f
+
+        internal fun computeOverlayTopY(
+            pointerViewportY: Float,
+            grabOffsetY: Float,
+            viewportHeightPx: Float,
+            cardHeightPx: Float,
+        ): Float {
+            val rawTop = pointerViewportY - grabOffsetY
+            if (viewportHeightPx <= 0f) return rawTop
+            val maxTop = (viewportHeightPx - cardHeightPx).coerceAtLeast(0f)
+            return rawTop.coerceIn(0f, maxTop)
+        }
+
+        internal fun computeAutoScrollSpeedPx(
+            pointerViewportY: Float,
+            viewportHeightPx: Float,
+            edgeZonePx: Float,
+            cardCenterY: Float,
+            cardHeightPx: Float,
+        ): Float {
+            val safeEdge = edgeZonePx.coerceAtLeast(1f)
+            val halfExtent = (cardHeightPx * 0.25f).coerceAtLeast(0f)
+            // Use whichever is closer to the edge: raw finger position or dragged card edge.
+            // Allowing raw pointerViewportY to go beyond [0, viewportHeight] accelerates smoothly
+            // when pulling past the top/bottom bar!
+            val topSignal = minOf(pointerViewportY, cardCenterY - halfExtent)
+            val bottomSignal = maxOf(pointerViewportY, cardCenterY + halfExtent)
+
+            return when {
+                topSignal < safeEdge -> {
+                    val penetration = (safeEdge - topSignal) / safeEdge
+                    val norm = penetration.coerceIn(0f, 1.5f)
+                    -(MIN_SCROLL_SPEED_PX + (norm * norm) * MAX_SCROLL_BOOST_PX)
+                }
+                bottomSignal > viewportHeightPx - safeEdge -> {
+                    val penetration = (bottomSignal - (viewportHeightPx - safeEdge)) / safeEdge
+                    val norm = penetration.coerceIn(0f, 1.5f)
+                    MIN_SCROLL_SPEED_PX + (norm * norm) * MAX_SCROLL_BOOST_PX
+                }
+                else -> 0f
+            }
+        }
+
+        /**
+         * Determines where the dragged item's placeholder gap should live in `workingRows`.
+         *
+         * Handles three cases seamlessly:
+         * 1. Normal drag inside viewport: swaps cleanly when dragged center crosses a neighbor center.
+         * 2. Fast drag skipping multiple rows: jumps straight to the visible row under the card.
+         * 3. Dragged placeholder recycled off-screen during auto-scroll: snaps the gap to the
+         *    visible edge row (or index 0 / lastIndex at the scroll limits).
+         */
+        internal fun computeSwapTargetIndex(
+            currentIndex: Int,
+            listSize: Int,
+            draggedCenterY: Float,
+            visibleTargets: List<VisibleSwapTarget>,
+            autoScrollSpeedPx: Float,
+            canScrollBackward: Boolean,
+            canScrollForward: Boolean,
+        ): Int {
+            if (listSize < 2 || visibleTargets.isEmpty()) return currentIndex
+            val lastIdx = listSize - 1
+            val firstVisible = visibleTargets.first()
+            val lastVisible = visibleTargets.last()
+
+            if (draggedCenterY < firstVisible.centerY) {
+                return if (!canScrollBackward && autoScrollSpeedPx <= 0f) {
+                    0
+                } else {
+                    firstVisible.rowIndex.coerceIn(0, lastIdx)
+                }
+            }
+            if (draggedCenterY > lastVisible.centerY) {
+                return if (!canScrollForward && autoScrollSpeedPx >= 0f) {
+                    lastIdx
+                } else {
+                    lastVisible.rowIndex.coerceIn(0, lastIdx)
+                }
+            }
+
+            // Inside visible range: find highest/lowest crossed non-placeholder neighbor
+            var bestTarget = currentIndex
+            val hasVisiblePlaceholder = visibleTargets.any { it.isDraggedPlaceholder }
+            if (!hasVisiblePlaceholder) {
+                // Placeholder was recycled off-screen; place it at the visible row nearest the card center
+                return visibleTargets.minByOrNull { kotlin.math.abs(it.centerY - draggedCenterY) }
+                    ?.rowIndex
+                    ?.coerceIn(0, lastIdx)
+                    ?: currentIndex
+            }
+
+            for (t in visibleTargets) {
+                if (t.isDraggedPlaceholder) continue
+                val hysteresis = t.sizePx * 0.05f
+                if (t.rowIndex < currentIndex && draggedCenterY < t.centerY - hysteresis) {
+                    if (t.rowIndex < bestTarget) bestTarget = t.rowIndex
+                } else if (t.rowIndex > currentIndex && draggedCenterY > t.centerY + hysteresis) {
+                    if (t.rowIndex > bestTarget) bestTarget = t.rowIndex
+                }
+            }
+            return bestTarget.coerceIn(0, lastIdx)
+        }
+    }
+}
+
+/**
+ * Host-level drag gesture recognizer mounted on the parent `Box` wrapping a `LazyColumn`.
+ * Intercepts touches ONLY inside the left drag handle column of draggable items, leaving normal
+ * scrolling, header controls, row menus, and right-edge fast scroll completely untouched.
+ * Because this modifier is NOT inside a recycled `LazyColumn` item, dragging far off-screen
+ * never drops the card.
+ */
+fun <T> Modifier.leaderboardDragGestureHost(
+    enabled: Boolean,
+    dragController: LeaderboardDragController<T>,
+    sourceRowsProvider: () -> List<T>,
+    keyOf: (T) -> String,
+    handleMaxXPx: Float,
+    edgeZonePx: Float,
+    onDragHaptic: () -> Unit,
+): Modifier = if (!enabled) {
+    this
+} else {
+    pointerInput(dragController, handleMaxXPx, edgeZonePx) {
+        awaitEachGesture {
+            val down = awaitFirstDown(
+                requireUnconsumed = false,
+                pass = PointerEventPass.Initial,
+            )
+            if (down.position.x > handleMaxXPx) return@awaitEachGesture
+            val sourceRows = sourceRowsProvider()
+            if (sourceRows.size < 2) return@awaitEachGesture
+            val draggableKeys = HashSet<String>(sourceRows.size * 2)
+            for (row in sourceRows) {
+                draggableKeys.add(keyOf(row))
+            }
+
+            val layoutInfo = dragController.lazyListState.layoutInfo
+            val vStart = layoutInfo.viewportStartOffset.toFloat()
+            val hit = layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                val key = info.key as? String ?: return@firstOrNull false
+                if (key !in draggableKeys) return@firstOrNull false
+                val itemTop = info.offset - vStart
+                val itemBottom = itemTop + info.size
+                down.position.y in itemTop..itemBottom
+            } ?: return@awaitEachGesture
+
+            val hitKey = hit.key as String
+            val itemTop = hit.offset - vStart
+            down.consume()
+            onDragHaptic()
+            dragController.startDrag(
+                itemKey = hitKey,
+                sourceRows = sourceRows,
+                touchY = down.position.y,
+                itemTopY = itemTop,
+                itemSizePx = hit.size.toFloat(),
+            )
+
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id }
+                        ?: event.changes.firstOrNull()
+                    if (change == null || !change.pressed) {
+                        dragController.finishDrag()
+                        break
+                    }
+                    change.consume()
+                    dragController.onPointerMove(change.position.y, edgeZonePx)
+                }
+            } catch (_: CancellationException) {
+                dragController.cancelDrag()
+            }
+        }
+    }
+}
+
+/**
+ * Floating drag card rendered as a sibling above the `LazyColumn`. Reads [LeaderboardDragController.overlayTopY]
+ * inside `graphicsLayer { }` so finger movement executes strictly in the GPU layer phase with
+ * zero per-frame recompositions.
+ */
+@Composable
+fun <T> FloatingDragOverlay(
+    dragController: LeaderboardDragController<T>,
+    modifier: Modifier = Modifier,
+    content: @Composable (item: T, displayIndex: Int) -> Unit,
+) {
+    val activeItem = dragController.draggingItem ?: return
+    val displayIndex = dragController.draggingDisplayIndex.coerceAtLeast(0)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .zIndex(24f)
+            .graphicsLayer {
+                translationY = dragController.overlayTopY
+                scaleX = 1.02f
+                scaleY = 1.02f
+                shadowElevation = 20f
+            },
+    ) {
+        content(activeItem, displayIndex)
     }
 }
 
@@ -558,32 +749,22 @@ fun DraggableRankingTrackRow(
     showTierBadge: Boolean,
     showLocateAction: Boolean,
     isDragging: Boolean,
-    dragOffsetY: Float,
     isHighlighted: Boolean,
     recentDragDelta: Double?,
     canRankSong: Boolean = true,
     onRowClick: () -> Unit,
     onRankSongClick: () -> Unit = {},
     onLocateClick: () -> Unit,
-    onDragStart: () -> Unit,
-    onDragDelta: (Float) -> Unit,
-    onDragEnd: () -> Unit,
-    onDragCancel: () -> Unit,
+    isHiddenPlaceholder: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val studio = LocalStudioColors.current
-    val haptic = LocalHapticFeedback.current
     val entity = row.entity
     val breakdown = row.scoreBreakdown
     val dynamicDeltaRounded = breakdown.netDynamicDelta.roundToInt()
     val showEffective = sortMode == RankingsSortMode.EFFECTIVE_SCORE
 
-    val scale by animateFloatAsState(
-        targetValue = if (isDragging) 1.02f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "drag_row_scale",
-    )
     val borderColor by animateColorAsState(
         targetValue = when {
             isDragging -> studio.emerald
@@ -607,15 +788,11 @@ fun DraggableRankingTrackRow(
         borderColor = borderColor,
         contentPadding = 0.dp,
         modifier = modifier
-            .zIndex(if (isDragging) 12f else 0f)
             .graphicsLayer {
-                translationY = if (isDragging) dragOffsetY else 0f
-                scaleX = scale
-                scaleY = scale
-                shadowElevation = if (isDragging) 18f else 0f
+                alpha = if (isHiddenPlaceholder) 0f else 1f
             }
             .then(
-                if (!isEditMode) {
+                if (!isEditMode && !isDragging && !isHiddenPlaceholder) {
                     Modifier.clickable(onClick = onRowClick)
                 } else {
                     Modifier
@@ -643,20 +820,6 @@ fun DraggableRankingTrackRow(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(48.dp)
-                            .pointerInput(entity.trackId, isEditMode) {
-                                detectDragGestures(
-                                    onDragStart = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onDragStart()
-                                    },
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        onDragDelta(dragAmount.y)
-                                    },
-                                    onDragEnd = { onDragEnd() },
-                                    onDragCancel = { onDragCancel() },
-                                )
-                            }
                             .testTag("drag_handle_${entity.trackId}"),
                     ) {
                         Icon(
