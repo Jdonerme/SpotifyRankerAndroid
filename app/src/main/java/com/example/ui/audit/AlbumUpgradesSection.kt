@@ -1,11 +1,6 @@
 package com.example.ui.audit
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -14,26 +9,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.Album
-import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -49,19 +36,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.data.store.SingleToAlbumCandidate
 import com.example.data.store.SingleToAlbumMatchBasis
 import com.example.domain.AlbumUpgradeGroup
@@ -187,9 +168,6 @@ private fun AlbumUpgradesControlCard(
     onStageAll: () -> Unit,
 ) {
     val studio = LocalStudioColors.current
-    val context = LocalContext.current
-    var showDiagnostics by remember { mutableStateOf(false) }
-    var copiedDiagnostics by remember { mutableStateOf(false) }
     val unstagedActiveCount = upgradeState.candidates
         .asSequence()
         .filterNot { it.isDismissed || it.singleTrack.id in stagedSingleTrackIds }
@@ -411,102 +389,6 @@ private fun AlbumUpgradesControlCard(
                             style = MaterialTheme.typography.labelMedium,
                         )
                     }
-                }
-
-                if (upgradeState.diagnostics.isNotEmpty()) {
-                    OutlinedButton(
-                        onClick = {
-                            showDiagnostics = !showDiagnostics
-                            copiedDiagnostics = false
-                        },
-                        border = BorderStroke(1.dp, studio.border),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("toggle_album_scan_diagnostics_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.BugReport,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Scan Log (${upgradeState.diagnostics.size})",
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                        Spacer(modifier = Modifier.width(2.dp))
-                        Icon(
-                            imageVector = if (showDiagnostics) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-            }
-        }
-
-        if (showDiagnostics && upgradeState.diagnostics.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(10.dp))
-            HorizontalDivider(color = studio.border)
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = "Scan Diagnostics",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                TextButton(
-                    onClick = {
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        clipboard?.setPrimaryClip(
-                            ClipData.newPlainText(
-                                "Album Upgrade Scan Log",
-                                upgradeState.diagnostics.joinToString("\n"),
-                            ),
-                        )
-                        copiedDiagnostics = true
-                    },
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("copy_album_scan_diagnostics_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ContentCopy,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = if (copiedDiagnostics) "Copied" else "Copy Log",
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                }
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 220.dp)
-                    .background(studio.surfaceElevated, RoundedCornerShape(10.dp))
-                    .border(1.dp, studio.border, RoundedCornerShape(10.dp))
-                    .padding(10.dp)
-                    .verticalScroll(rememberScrollState())
-                    .testTag("album_scan_diagnostics_box"),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                upgradeState.diagnostics.forEach { line ->
-                    Text(
-                        text = line,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             }
         }

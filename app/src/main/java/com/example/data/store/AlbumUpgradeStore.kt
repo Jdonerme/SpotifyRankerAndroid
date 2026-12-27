@@ -39,7 +39,6 @@ data class AlbumUpgradeCachePayload(
     val checkedSingleIds: List<String> = emptyList(),
     val dismissedSingleIds: List<String> = emptyList(),
     val lastScanAtMs: Long? = null,
-    val lastScanDiagnostics: List<String> = emptyList(),
 )
 
 /**
@@ -59,7 +58,6 @@ class AlbumUpgradeStore(
         candidates: List<SingleToAlbumCandidate>,
         newlyCheckedSingleIds: Set<String>,
         scanTimestampMs: Long = System.currentTimeMillis(),
-        diagnostics: List<String>? = null,
     ): AlbumUpgradeCachePayload = mutex.withLock {
         val current = _state.value
         val dismissed = current.dismissedSingleIds.toSet()
@@ -74,7 +72,6 @@ class AlbumUpgradeStore(
             checkedSingleIds = checked,
             dismissedSingleIds = dismissed.toList(),
             lastScanAtMs = scanTimestampMs,
-            lastScanDiagnostics = diagnostics ?: current.lastScanDiagnostics,
         )
         persistLocked(updated)
         updated
@@ -104,7 +101,6 @@ class AlbumUpgradeStore(
             checkedSingleIds = checked,
             dismissedSingleIds = dismissed.toList(),
             lastScanAtMs = if (updateScanTimestamp) System.currentTimeMillis() else current.lastScanAtMs,
-            lastScanDiagnostics = current.lastScanDiagnostics,
         )
         persistLocked(updated)
         updated

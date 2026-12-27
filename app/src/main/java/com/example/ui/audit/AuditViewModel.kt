@@ -70,7 +70,6 @@ data class AlbumUpgradeUiState(
     val lastScanAtMs: Long? = null,
     val showDismissed: Boolean = false,
     val lastSummary: AlbumUpgradeScanSummary? = null,
-    val diagnostics: List<String> = emptyList(),
     val errorMessage: String? = null,
 ) {
     val activeCandidateCount: Int
@@ -180,7 +179,6 @@ class AuditViewModel(
             lastScanAtMs = cachePayload.lastScanAtMs,
             showDismissed = showDismissed,
             lastSummary = summary,
-            diagnostics = summary?.diagnostics?.takeIf { it.isNotEmpty() } ?: cachePayload.lastScanDiagnostics,
             errorMessage = err,
         )
     }.stateIn(

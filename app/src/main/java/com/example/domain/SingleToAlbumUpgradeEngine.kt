@@ -36,7 +36,6 @@ data class AlbumUpgradeScanSummary(
     val skippedAlreadyChecked: Int,
     val apiCallsMade: Int,
     val resolvedAlbumsUpdatedInDb: Int,
-    val diagnostics: List<String> = emptyList(),
 )
 
 data class AlbumUpgradeGroup(
@@ -83,7 +82,6 @@ class SingleToAlbumUpgradeEngine(
 
     private data class RemoteSearchOutcome(
         val match: Pair<NormalizedTrack, SingleToAlbumMatchBasis>?,
-        val traceSummary: String,
         val discoveredStudioTracks: List<NormalizedTrack> = emptyList(),
     )
 
@@ -95,7 +93,6 @@ class SingleToAlbumUpgradeEngine(
     ): AlbumUpgradeScanSummary {
         onProgress(AlbumUpgradeScanProgress(phaseLabel = "Loading cached playlists…"))
 
-        val diagnostics = mutableListOf<String>()
         val rawTierEntries = loadConfiguredTierEntries(settings)
         val snapshotPool = loadAllSnapshotTracks(rawTierEntries)
         val dbTracks = rankerDao.getAllTracksOnce()
@@ -151,24 +148,11 @@ class SingleToAlbumUpgradeEngine(
                 )
             }
         }
-        val blankAlbumTypeCount = allSourceEntries.count { it.track.albumType.isBlank() }
         val effectiveOccurrences = allSourceEntries.filter { entry ->
             isCandidateSingleOrWaterfall(entry.track)
         }
 
-        val uniqueSourceCount = allSourceEntries.map { it.track.id }.distinct().size
         val uniqueCandidateSingleCount = effectiveOccurrences.map { it.track.id }.distinct().size
-        diagnostics.add(
-            "Source: $uniqueSourceCount unique tracks (${if (tierEntries.isNotEmpty()) "cached playlists" else "track_elo fallback"}), " +
-                "$blankAlbumTypeCount missing albumType, ${localStudioPool.size} local studio tracks, " +
-                "$uniqueCandidateSingleCount single/waterfall candidates" +
-                if (forceRescan) " [FORCE RESCAN]" else " [INCREMENTAL]",
-        )
-        if (blankAlbumTypeCount > 0 && blankAlbumTypeCount == allSourceEntries.size) {
-            diagnostics.add(
-                "Tip: Cached playlists have blank albumType (saved before albumType tracking). Run a fresh Audit or clear Developer Cache to refresh album_type.",
-            )
-        }
 
         // Step 2: 0-API local pass
         onProgress(
@@ -184,12 +168,6 @@ class SingleToAlbumUpgradeEngine(
             preferredAlbumKeys = preferredAlbumKeys,
         )
         val localMatchedSingleIds = localCandidates.map { it.singleTrack.id }.toSet()
-        for (c in localCandidates.distinctBy { it.singleTrack.id }.take(25)) {
-            diagnostics.add(
-                "✓ [LOCAL] \"${c.singleTrack.name}\" (${formatTrackMeta(c.singleTrack)}) -> " +
-                    "\"${c.albumTrack.albumName}\" (${c.albumTrack.albumTotalTracks ?: "?"} trk, ${c.matchBasis.name})",
-            )
-        }
 
         if (forceRescan) {
             // Keep already-matched and dismissed singles cached; only clear previously-unmatched singles
@@ -243,10 +221,6 @@ class SingleToAlbumUpgradeEngine(
                 rep?.let { VersionDuplicateDetector.normalizePrimaryArtist(it.artists) }.orEmpty()
             }
         val skippedCount = unmatchedSingleIds.size - singlesToScanRemotely.size
-        diagnostics.add(
-            "Remote queue: ${singlesToScanRemotely.size} to scan, $skippedCount skipped (DB/store cached), " +
-                "${localMatchedSingleIds.size} matched locally, token=${if (accessToken.isNullOrBlank()) "NONE" else "OK"}",
-        )
 
         // Retain existing cached remote candidates (always preserved for already-matched singles)
         val retainedRemoteCandidates = cacheState.candidates.filter { it.singleTrack.id !in localMatchedSingleIds }
@@ -261,7 +235,6 @@ class SingleToAlbumUpgradeEngine(
 
         var apiCallsMade = 0
         var remoteMatchesFound = 0
-        var pooledAlbumMatches = 0
         val scanStartedAtMs = System.currentTimeMillis()
         val newlyChecked = LinkedHashSet<String>()
         newlyChecked.addAll(localMatchedSingleIds)
@@ -293,7 +266,6 @@ class SingleToAlbumUpgradeEngine(
             albumUpgradeStore.saveScanResult(
                 candidates = candidatesSnapshot,
                 newlyCheckedSingleIds = checkedSnapshot,
-                diagnostics = diagnostics.toList(),
             )
             if (resolvedUpdates.isNotEmpty()) {
                 rankerDao.upsertTracks(resolvedUpdates.values.toList())
@@ -312,7 +284,6 @@ class SingleToAlbumUpgradeEngine(
                     remoteMatchesFound += 1
                 }
                 newlyChecked.addAll(singlesToScanRemotely)
-                diagnostics.add("Mock Dev Mode: generated ${mockMatches.size} mock upgrade candidate(s).")
             } else if (!accessToken.isNullOrBlank() && singlesToScanRemotely.isNotEmpty()) {
                 val total = singlesToScanRemotely.size
                 // Live pool of studio album tracks discovered during this scan (from search hits +
@@ -362,11 +333,7 @@ class SingleToAlbumUpgradeEngine(
                     }
 
                     val outcome = if (pooledMatch != null) {
-                        pooledAlbumMatches += 1
-                        RemoteSearchOutcome(
-                            match = pooledMatch,
-                            traceSummary = "0 API (matched from discovered album pool)",
-                        )
+                        RemoteSearchOutcome(match = pooledMatch)
                     } else {
                         val remote = searchRemoteForSingle(
                             accessToken = accessToken,
@@ -436,33 +403,14 @@ class SingleToAlbumUpgradeEngine(
                                 for (t in albumTracks) {
                                     discoveredAlbumPool.putIfAbsent(t.id, t)
                                 }
-                                if (diagnostics.size < MAX_DIAGNOSTIC_LINES && albumTracks.isNotEmpty()) {
-                                    diagnostics.add(
-                                        "↳ Cached ${albumTracks.size} tracks from \"${albumTrack.albumName}\" (1 call) for $remainingSameArtist remaining ${representative.artists} single(s)",
-                                    )
-                                }
                             }
                         }
-
-                        if (diagnostics.size < MAX_DIAGNOSTIC_LINES) {
-                            diagnostics.add(
-                                "✓ \"${representative.name}\" (${formatTrackMeta(representative)}) -> " +
-                                    "\"${albumTrack.albumName}\" [${albumTrack.albumId ?: "?"}] (${albumTrack.albumTotalTracks ?: "?"} trk, ${basis.name}) · ${outcome.traceSummary}",
-                            )
-                        }
-                    } else if (diagnostics.size < MAX_DIAGNOSTIC_LINES) {
-                        diagnostics.add(
-                            "✗ \"${representative.name}\" (${formatTrackMeta(representative)}) -> no match · ${outcome.traceSummary}",
-                        )
                     }
 
                     // Persist incrementally every 5 singles so progress survives process death
                     if ((idx + 1) % 5 == 0) {
                         persistProgress()
                     }
-                }
-                if (pooledAlbumMatches > 0 && diagnostics.size < MAX_DIAGNOSTIC_LINES) {
-                    diagnostics.add("Pool savings: $pooledAlbumMatches sibling single(s) matched with 0 extra API calls.")
                 }
             }
 
@@ -489,7 +437,6 @@ class SingleToAlbumUpgradeEngine(
             skippedAlreadyChecked = skippedCount,
             apiCallsMade = apiCallsMade,
             resolvedAlbumsUpdatedInDb = resolvedUpdates.size,
-            diagnostics = diagnostics.toList(),
         )
     }
 
@@ -502,10 +449,9 @@ class SingleToAlbumUpgradeEngine(
     ): RemoteSearchOutcome {
         val queries = buildSearchQueries(single)
         if (queries.isEmpty()) {
-            return RemoteSearchOutcome(null, "no searchable title/artist/isrc")
+            return RemoteSearchOutcome(null)
         }
 
-        val traceParts = mutableListOf<String>()
         val harvestedStudio = mutableListOf<NormalizedTrack>()
         for ((qIdx, query) in queries.withIndex()) {
             delay(SEARCH_PACE_DELAY_MS)
@@ -520,25 +466,13 @@ class SingleToAlbumUpgradeEngine(
 
             val best = chooseBestAlbumCandidate(single, results, preferredAlbumKeys)
             if (best != null) {
-                traceParts.add("q=[$query]->${results.size} hits (matched)")
-                return RemoteSearchOutcome(best, traceParts.joinToString("; "), harvestedStudio)
+                return RemoteSearchOutcome(best, harvestedStudio)
             }
-            val rejectSample = results.take(2).joinToString(", ") { cand ->
-                val reason = diagnoseRejectionReason(single, cand)
-                "\"${cand.name}\"@\"${cand.albumName}\"(${cand.albumType}/${cand.albumTotalTracks ?: "?"}:$reason)"
-            }
-            traceParts.add(
-                if (results.isEmpty()) {
-                    "q=[$query]->0 hits"
-                } else {
-                    "q=[$query]->${results.size} hits [$rejectSample]"
-                },
-            )
             if (!shouldTryNextFallbackQuery(qIdx, results.size)) {
                 break
             }
         }
-        return RemoteSearchOutcome(null, traceParts.joinToString("; "), harvestedStudio)
+        return RemoteSearchOutcome(null, harvestedStudio)
     }
 
     private suspend fun loadConfiguredTierEntries(settings: AppSettings): List<TierTrackEntry> {
@@ -692,7 +626,6 @@ class SingleToAlbumUpgradeEngine(
     companion object {
         const val DURATION_TOLERANCE_MS = 5000L
         const val SEARCH_PACE_DELAY_MS = 180L
-        private const val MAX_DIAGNOSTIC_LINES = 140
         private const val WATERFALL_MAX_TRACKS = 10
 
         internal fun mergeTrackWithDbMetadata(
@@ -910,36 +843,6 @@ class SingleToAlbumUpgradeEngine(
             if (abs(singleDur - candDur) > DURATION_TOLERANCE_MS) return null
 
             return SingleToAlbumMatchBasis.TITLE_DURATION
-        }
-
-        private fun diagnoseRejectionReason(
-            single: NormalizedTrack,
-            candidate: NormalizedTrack,
-        ): String {
-            if (single.id == candidate.id) return "same-id"
-            if (!isValidStudioAlbumTarget(candidate)) return "not-studio-lp"
-            val singleIsrc = single.isrc?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
-            val candIsrc = candidate.isrc?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
-            if (singleIsrc != null && candIsrc != null && singleIsrc != candIsrc) return "isrc-diff"
-            val singleTitle = VersionDuplicateDetector.normalizeBaseTitle(single.name)
-            val candTitle = VersionDuplicateDetector.normalizeBaseTitle(candidate.name)
-            if (singleTitle != candTitle) return "title-diff"
-            val sv = VersionDuplicateDetector.extractVariantSignature(single.name, single.albumName)
-            val cv = VersionDuplicateDetector.extractVariantSignature(candidate.name, candidate.albumName)
-            if (sv != cv) return "variant($sv!=$cv)"
-            val singleDur = single.durationMs
-            val candDur = candidate.durationMs
-            if (singleDur == null || candDur == null) return "no-dur"
-            val diff = abs(singleDur - candDur)
-            if (diff > DURATION_TOLERANCE_MS) return "dur-diff=${diff}ms"
-            return "filtered"
-        }
-
-        private fun formatTrackMeta(track: NormalizedTrack): String {
-            val durSec = track.durationMs?.let { "${it / 1000}s" } ?: "?"
-            val typeStr = track.albumType.ifBlank { "blank" }
-            val isrcStr = track.isrc?.takeIf { it.isNotBlank() } ?: "none"
-            return "id=${track.id.take(8)}, type=$typeStr, trk=${track.albumTotalTracks ?: "?"}, alb=\"${track.albumName}\", isrc=$isrcStr, dur=$durSec"
         }
 
         fun chooseBestAlbumCandidate(
