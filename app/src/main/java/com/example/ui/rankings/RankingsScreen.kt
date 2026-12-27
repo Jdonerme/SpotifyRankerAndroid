@@ -2,6 +2,7 @@ package com.example.ui.rankings
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -66,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -563,6 +565,8 @@ fun RankingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 720.dp)
+                .background(MaterialTheme.colorScheme.background)
+                .clipToBounds()
                 .leaderboardDragGestureHost(
                     enabled = isEditMode && state.displayedTracks.size >= 2,
                     dragController = dragController,
@@ -575,7 +579,10 @@ fun RankingsScreen(
         ) {
         LazyColumn(
             state = lazyListState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .clipToBounds(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -1070,7 +1077,7 @@ fun RankingsScreen(
                             onRankSongClick = { viewModel.startBinarySearchRank(trackId) },
                             onLocateClick = { viewModel.locateTrackInFullList(trackId) },
                             isHiddenPlaceholder = isRowDragging,
-                            modifier = if (isRowDragging) Modifier else Modifier.animateItem(),
+                            modifier = if (dragController.isDragging && !isRowDragging) Modifier.animateItem() else Modifier,
                         )
                     }
                 }

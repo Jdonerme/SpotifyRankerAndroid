@@ -69,6 +69,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -777,7 +778,7 @@ fun DraggableRankingTrackRow(
     val containerColor by animateColorAsState(
         targetValue = when {
             isDragging -> studio.surfaceElevated
-            isHighlighted -> studio.emeraldContainer.copy(alpha = 0.55f)
+            isHighlighted -> studio.emeraldContainer.copy(alpha = 0.55f).compositeOver(MaterialTheme.colorScheme.surface)
             else -> MaterialTheme.colorScheme.surface
         },
         label = "drag_row_bg",
@@ -788,9 +789,13 @@ fun DraggableRankingTrackRow(
         borderColor = borderColor,
         contentPadding = 0.dp,
         modifier = modifier
-            .graphicsLayer {
-                alpha = if (isHiddenPlaceholder) 0f else 1f
-            }
+            .then(
+                if (isHiddenPlaceholder) {
+                    Modifier.graphicsLayer { alpha = 0f }
+                } else {
+                    Modifier
+                },
+            )
             .then(
                 if (!isEditMode && !isDragging && !isHiddenPlaceholder) {
                     Modifier.clickable(onClick = onRowClick)

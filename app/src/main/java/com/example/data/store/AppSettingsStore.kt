@@ -45,6 +45,7 @@ data class AppSettings(
     val offlineNotificationLoggerEnabled: Boolean = true,
     val lastOfflinePlayLoggedMs: Long? = null,
     val lastOfflinePlayTitle: String? = null,
+    val activeRankingSessionId: String? = null,
 ) {
     /** Selecting 1 playlist tier automatically operates in Single-Playlist Mode. */
     val isSinglePlaylistMode: Boolean
@@ -176,6 +177,7 @@ class AppSettingsStore(
         val OFFLINE_NOTIFICATION_LOGGER_ENABLED = booleanPreferencesKey("offline_notification_logger_enabled")
         val LAST_OFFLINE_PLAY_LOGGED_MS = longPreferencesKey("last_offline_play_logged_ms")
         val LAST_OFFLINE_PLAY_TITLE = stringPreferencesKey("last_offline_play_title")
+        val ACTIVE_RANKING_SESSION_ID = stringPreferencesKey("active_ranking_session_id")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -297,6 +299,7 @@ class AppSettingsStore(
             offlineNotificationLoggerEnabled = prefs[Keys.OFFLINE_NOTIFICATION_LOGGER_ENABLED] ?: true,
             lastOfflinePlayLoggedMs = prefs[Keys.LAST_OFFLINE_PLAY_LOGGED_MS],
             lastOfflinePlayTitle = prefs[Keys.LAST_OFFLINE_PLAY_TITLE],
+            activeRankingSessionId = prefs[Keys.ACTIVE_RANKING_SESSION_ID]?.takeIf { it.isNotBlank() },
         )
     }
 
@@ -541,6 +544,17 @@ class AppSettingsStore(
             prefs[Keys.DRIVE_LAST_PROMPTED_DAY] = dayKey
             if (!note.isNullOrBlank()) {
                 prefs[Keys.DRIVE_LAST_NOTE] = note
+            }
+        }
+    }
+
+    suspend fun setActiveRankingSessionId(sessionId: String?) {
+        val clean = sessionId?.trim().orEmpty()
+        context.settingsDataStore.edit { prefs ->
+            if (clean.isEmpty()) {
+                prefs.remove(Keys.ACTIVE_RANKING_SESSION_ID)
+            } else {
+                prefs[Keys.ACTIVE_RANKING_SESSION_ID] = clean
             }
         }
     }

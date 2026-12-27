@@ -76,6 +76,8 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -330,6 +332,8 @@ fun FavoriteEntityLeaderboardContent(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .clipToBounds()
             .leaderboardDragGestureHost(
                 enabled = isEditMode && rows.size >= 2,
                 dragController = dragController,
@@ -342,7 +346,10 @@ fun FavoriteEntityLeaderboardContent(
     ) {
         LazyColumn(
             state = lazyListState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .clipToBounds(),
             contentPadding = PaddingValues(top = 6.dp, bottom = 84.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -589,7 +596,7 @@ fun FavoriteEntityLeaderboardContent(
                         onLocateClick = { onLocateEntity(entityKey) },
                         onAddCandidate = { onManualAddCandidate(row.entity) },
                         isHiddenPlaceholder = isRowDragging,
-                        modifier = if (isRowDragging) Modifier else Modifier.animateItem(),
+                        modifier = if (dragController.isDragging && !isRowDragging) Modifier.animateItem() else Modifier,
                     )
                 }
             }
@@ -668,7 +675,7 @@ private fun DraggableFavoriteEntityRow(
     val containerColor by animateColorAsState(
         targetValue = when {
             isDragging -> studio.surfaceElevated
-            isHighlighted -> studio.emeraldContainer.copy(alpha = 0.55f)
+            isHighlighted -> studio.emeraldContainer.copy(alpha = 0.55f).compositeOver(MaterialTheme.colorScheme.surface)
             else -> MaterialTheme.colorScheme.surface
         },
         label = "entity_drag_bg",
@@ -679,9 +686,13 @@ private fun DraggableFavoriteEntityRow(
         borderColor = borderColor,
         contentPadding = 0.dp,
         modifier = modifier
-            .graphicsLayer {
-                alpha = if (isHiddenPlaceholder) 0f else 1f
-            }
+            .then(
+                if (isHiddenPlaceholder) {
+                    Modifier.graphicsLayer { alpha = 0f }
+                } else {
+                    Modifier
+                },
+            )
             .then(
                 if (!isEditMode && !isDragging && !isHiddenPlaceholder) {
                     Modifier.clickable(onClick = onRowClick)

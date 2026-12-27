@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -97,6 +98,7 @@ fun BoxScope.LeaderboardFastScrollOverlay(
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
     var trackHeightPx by remember { mutableFloatStateOf(0f) }
+    var activeScrollJob by remember { mutableStateOf<Job?>(null) }
 
     val activeFraction = if (isScrubbing) scrubFraction else listFraction
     val thumbHeightDp = 52.dp
@@ -108,7 +110,8 @@ fun BoxScope.LeaderboardFastScrollOverlay(
         val clamped = ((rawY - verticalInsetPx - thumbHeightPx / 2f) / usableHeight).coerceIn(0f, 1f)
         scrubFraction = clamped
         val targetIndex = (clamped * maxFirstIndex).roundToInt().coerceIn(0, maxFirstIndex)
-        scope.launch {
+        activeScrollJob?.cancel()
+        activeScrollJob = scope.launch {
             lazyListState.scrollToItem(targetIndex)
         }
     }

@@ -9,6 +9,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -427,6 +429,8 @@ fun SessionReorderView(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.background)
+                        .clipToBounds()
                         .leaderboardDragGestureHost(
                             enabled = arena.reorderTracks.size >= 2,
                             dragController = dragController,
@@ -441,6 +445,8 @@ fun SessionReorderView(
                         state = listState,
                         modifier = Modifier
                             .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background)
+                            .clipToBounds()
                             .testTag("session_reorder_list"),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -461,7 +467,7 @@ fun SessionReorderView(
                                 isFlipped = isFlipped,
                                 isDragging = false,
                                 isHiddenPlaceholder = isDragging,
-                                modifier = if (isDragging) Modifier else Modifier.animateItem(),
+                                modifier = if (dragController.isDragging && !isDragging) Modifier.animateItem() else Modifier,
                             )
                         }
                     }
@@ -579,9 +585,13 @@ private fun DraggableSessionTrackCard(
         borderColor = borderColor,
         contentPadding = 0.dp,
         modifier = modifier
-            .graphicsLayer {
-                alpha = if (isHiddenPlaceholder) 0f else 1f
-            }
+            .then(
+                if (isHiddenPlaceholder) {
+                    Modifier.graphicsLayer { alpha = 0f }
+                } else {
+                    Modifier
+                },
+            )
             .testTag("session_reorder_row_${track.trackId}"),
     ) {
         Row(

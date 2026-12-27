@@ -35,6 +35,21 @@ class ListeningHistorySyncer(
     private val rankerDao: RankerDao,
     private val settingsStore: AppSettingsStore,
 ) {
+    @Volatile
+    private var inMemoryActiveSessionId: String? = null
+
+    fun setActiveRankingSession(sessionId: String?) {
+        inMemoryActiveSessionId = sessionId?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    private suspend fun activeLockedSessionIds(persistedActiveId: String? = null): Set<String> {
+        val resolvedPersisted = persistedActiveId ?: settingsStore.current().activeRankingSessionId
+        return buildSet {
+            inMemoryActiveSessionId?.takeIf { it.isNotBlank() }?.let(::add)
+            resolvedPersisted?.takeIf { it.isNotBlank() }?.let(::add)
+        }
+    }
+
     /**
      * Coalesces any existing unstarted PENDING listening sessions below [MIN_BATCH_TRACKS] (30)
      * distinct tracks into batches of 30–50 tracks inside a single atomic Room transaction.
@@ -45,11 +60,13 @@ class ListeningHistorySyncer(
         val pending = existingSessions.filter { it.status == RankingSessionEntity.STATUS_PENDING }
         if (pending.size < 2) return 0
         val existingEvents = rankerDao.getAllPlayEventsOnce()
+        val lockedIds = activeLockedSessionIds()
 
         val grouped = groupPlaysIntoSessions(
             newPlays = emptyList(),
             existingPendingSessions = pending,
             existingEvents = existingEvents,
+            lockedSessionIds = lockedIds,
         )
         if (grouped.sessionIdsToDelete.isEmpty() && grouped.sessionsToUpsert.isEmpty()) {
             return 0
@@ -148,10 +165,12 @@ class ListeningHistorySyncer(
             }
         }
 
+        val lockedIds = activeLockedSessionIds(persistedActiveId = settings.activeRankingSessionId)
         val grouped = groupPlaysIntoSessions(
             newPlays = matchedNewPlays,
             existingPendingSessions = existingPending,
             existingEvents = existingEvents,
+            lockedSessionIds = lockedIds,
         )
 
         val hasSessionMutations = grouped.sessionsToUpsert.isNotEmpty() ||
@@ -234,11 +253,13 @@ class ListeningHistorySyncer(
         val existingPending = rankerDao.getAllSessionsOnce()
             .filter { it.status == RankingSessionEntity.STATUS_PENDING }
 
+        val lockedIds = activeLockedSessionIds()
         val grouped = groupPlaysIntoSessions(
             newPlays = listOf(trackId to playedAtMs),
             existingPendingSessions = existingPending,
             existingEvents = existingEvents,
             source = source,
+            lockedSessionIds = lockedIds,
         )
 
         val hasSessionMutations = grouped.sessionsToUpsert.isNotEmpty() ||
@@ -360,6 +381,7 @@ class ListeningHistorySyncer(
             minBatchTracks: Int = MIN_BATCH_TRACKS,
             maxBatchTracks: Int = MAX_BATCH_TRACKS,
             source: String = PlayEventEntity.SOURCE_SPOTIFY_API,
+            lockedSessionIds: Set<String> = emptySet(),
         ): GroupedSessionResult {
             val effectiveMin = minBatchTracks.coerceAtLeast(1)
             val effectiveMax = maxBatchTracks.coerceAtLeast(effectiveMin)
@@ -402,7 +424,9 @@ class ListeningHistorySyncer(
                     val clusterEnd = cluster.last().second
 
                     val mergeTarget = workingById.values.firstOrNull { w ->
-                        if (w.entity.comparisonsDone > 0) return@firstOrNull false
+                        if (w.entity.comparisonsDone > 0 || w.entity.sessionId in lockedSessionIds) {
+                            return@firstOrNull false
+                        }
                         val pending = w.entity
                         val closeAfterEnd = clusterStart >= pending.startedAt &&
                             (clusterStart - pending.endedAt) <= SESSION_GAP_MS
@@ -468,7 +492,7 @@ class ListeningHistorySyncer(
                 val openSmallBuckets = mutableListOf<WorkingSession>()
 
                 for (session in chronological) {
-                    if (session.entity.comparisonsDone > 0) continue
+                    if (session.entity.comparisonsDone > 0 || session.entity.sessionId in lockedSessionIds) continue
                     val distinctCount = effectiveTrackCount(session)
                     if (distinctCount >= effectiveMin) continue
 

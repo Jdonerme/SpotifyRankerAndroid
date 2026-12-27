@@ -492,6 +492,7 @@ class SessionsViewModel(
             undoStack.clear()
             runMovers.clear()
             val first = burst.first()
+            lockActiveRankingSession(sessionId)
 
             arenaState.value = ArenaState(
                 mode = ActiveRankingMode.SESSION_BURST,
@@ -532,6 +533,7 @@ class SessionsViewModel(
             activeSessionLogs = emptyList()
             activeSessionVoteMap = emptyMap()
             lastReorderUndoRecord = null
+            lockActiveRankingSession(sessionId)
 
             arenaState.value = ArenaState(
                 mode = ActiveRankingMode.SESSION_REORDER,
@@ -573,6 +575,7 @@ class SessionsViewModel(
             activeSessionLogs = sessionLogs
             activeSessionVoteMap = com.example.domain.PostSessionReorderEngine.buildSessionVoteMap(sessionLogs)
             lastReorderUndoRecord = null
+            lockActiveRankingSession(sessionId)
 
             arenaState.value = ArenaState(
                 mode = ActiveRankingMode.SESSION_REORDER,
@@ -797,6 +800,9 @@ class SessionsViewModel(
                     status = RankingSessionEntity.STATUS_DISMISSED,
                     comparisonsDone = existing.comparisonsDone,
                 )
+            }
+            if (arenaState.value.activeSessionId == sessionId) {
+                unlockActiveRankingSession()
             }
             statusFeedback.value = "Session dismissed." to false
         }
@@ -1176,7 +1182,22 @@ class SessionsViewModel(
         activeSessionLogs = emptyList()
         activeSessionVoteMap = emptyMap()
         lastReorderUndoRecord = null
+        unlockActiveRankingSession()
         arenaState.value = ArenaState()
+    }
+
+    private fun lockActiveRankingSession(sessionId: String) {
+        container.listeningHistorySyncer.setActiveRankingSession(sessionId)
+        viewModelScope.launch {
+            container.settingsStore.setActiveRankingSessionId(sessionId)
+        }
+    }
+
+    private fun unlockActiveRankingSession() {
+        container.listeningHistorySyncer.setActiveRankingSession(null)
+        viewModelScope.launch {
+            container.settingsStore.setActiveRankingSessionId(null)
+        }
     }
 
     private suspend fun refreshActiveFatigueContext() {

@@ -434,6 +434,76 @@ class SpotifyRankerDomainTest {
     }
 
     @Test
+    fun `groupPlaysIntoSessions isolates locked active session and deduplicates repeated tracks`() {
+        val t0 = 1_750_000_000_000L
+        val minute = 60_000L
+        val activeSession = com.example.data.db.RankingSessionEntity(
+            sessionId = "active_zero_votes",
+            startedAt = t0,
+            endedAt = t0 + 10 * minute,
+            status = com.example.data.db.RankingSessionEntity.STATUS_PENDING,
+            trackCount = 4,
+            comparisonsDone = 0,
+        )
+        val activeEvents = (1..4).map { i ->
+            com.example.data.db.PlayEventEntity(
+                trackId = "orig_$i",
+                playedAt = t0 + i * minute,
+                sessionId = "active_zero_votes",
+            )
+        }
+
+        // New play arrives just 5 minutes after the active session AND repeats track "dup_song" twice.
+        val grouped = com.example.domain.ListeningHistorySyncer.groupPlaysIntoSessions(
+            newPlays = listOf(
+                "dup_song" to (t0 + 15 * minute),
+                "other_song" to (t0 + 18 * minute),
+                "dup_song" to (t0 + 22 * minute),
+            ),
+            existingPendingSessions = listOf(activeSession),
+            existingEvents = activeEvents,
+            lockedSessionIds = setOf("active_zero_votes"),
+        )
+
+        // Must NOT merge or coalesce into the locked session even though comparisonsDone == 0.
+        assertTrue(grouped.sessionIdsToDelete.isEmpty())
+        assertTrue(grouped.sessionReassignments.isEmpty())
+        assertEquals(1, grouped.sessionsToUpsert.size)
+        val created = grouped.sessionsToUpsert.single()
+        assertTrue(created.sessionId != "active_zero_votes")
+        // Track count deduplicates the repeated play of "dup_song" while all 3 play events are kept.
+        assertEquals(2, created.trackCount)
+        assertEquals(3, grouped.eventsToInsert.size)
+        assertTrue(grouped.eventsToInsert.all { it.sessionId == created.sessionId })
+
+        // Coalescing two unstarted existing pending sessions must also leave the locked one untouched.
+        val otherPending = com.example.data.db.RankingSessionEntity(
+            sessionId = "other_small",
+            startedAt = t0 + 120 * minute,
+            endedAt = t0 + 130 * minute,
+            status = com.example.data.db.RankingSessionEntity.STATUS_PENDING,
+            trackCount = 5,
+            comparisonsDone = 0,
+        )
+        val otherEvents = (1..5).map { i ->
+            com.example.data.db.PlayEventEntity(
+                trackId = "other_$i",
+                playedAt = t0 + 120 * minute + i * minute,
+                sessionId = "other_small",
+            )
+        }
+        val coalescedLocked = com.example.domain.ListeningHistorySyncer.groupPlaysIntoSessions(
+            newPlays = emptyList(),
+            existingPendingSessions = listOf(activeSession, otherPending),
+            existingEvents = activeEvents + otherEvents,
+            lockedSessionIds = setOf("active_zero_votes"),
+        )
+        assertTrue(coalescedLocked.sessionIdsToDelete.isEmpty())
+        assertTrue(coalescedLocked.sessionReassignments.isEmpty())
+        assertTrue(coalescedLocked.sessionsToUpsert.isEmpty())
+    }
+
+    @Test
     fun `effectiveScoreEngine uses uncapped boost curves, independent fatigue window, and computes standalone discovery gap`() {
         val now = 1_750_000_000_000L
         val dayMs = 86_400_000L
