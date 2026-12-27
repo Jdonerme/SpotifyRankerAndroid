@@ -583,7 +583,7 @@ fun RankingsScreen(
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
                 .clipToBounds(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+            contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 20.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             // Header

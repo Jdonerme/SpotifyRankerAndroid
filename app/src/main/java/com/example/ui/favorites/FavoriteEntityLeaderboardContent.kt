@@ -350,7 +350,7 @@ fun FavoriteEntityLeaderboardContent(
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
                 .clipToBounds(),
-            contentPadding = PaddingValues(top = 6.dp, bottom = 84.dp),
+            contentPadding = PaddingValues(top = 6.dp, end = 12.dp, bottom = 84.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (state.authState.needsScopeUpgrade && !state.settings.mockDevModeEnabled) {
@@ -796,40 +796,6 @@ private fun DraggableFavoriteEntityRow(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Surface(
-                            shape = MaterialTheme.shapes.extraSmall,
-                            color = badgeBg,
-                        ) {
-                            val label = if (entity.inPlaylist) {
-                                val pos = entity.playlistPosition?.let { " #${it + 1}" } ?: ""
-                                "Playlist$pos"
-                            } else {
-                                "Candidate"
-                            }
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = badgeFg,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                maxLines = 1,
-                            )
-                        }
-                        if (!showSecondaryStats && showEntityScore) {
-                            Text(
-                                text = "Elo ${entity.elo.roundToInt()}",
-                                style = MonoTabularStyle.copy(
-                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                                ),
-                                color = studio.muted,
-                                maxLines = 1,
-                            )
-                        }
-                    }
                 }
 
                 if (showLocateAction) {
@@ -984,19 +950,48 @@ private fun DraggableFavoriteEntityRow(
                 }
             }
 
-            // Optional secondary stats line — cleanly wrapped with zero ellipsis clipping!
-            if (showSecondaryStats) {
-                val metrics = row.scoreMetrics
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            start = if (isEditMode) 48.dp else 0.dp,
-                            end = if (!isEditMode) 8.dp else 0.dp,
-                        ),
+            // Full-width badge & optional secondary stats row — cleanly wrapped with zero clipping
+            val playlistBadgeLabel = if (entity.inPlaylist) {
+                val pos = entity.playlistPosition?.let { " #${it + 1}" } ?: ""
+                "Playlist$pos"
+            } else {
+                "Candidate"
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = if (isEditMode) 48.dp else 0.dp,
+                        end = if (!isEditMode) 8.dp else 0.dp,
+                    ),
+            ) {
+                Surface(
+                    shape = MaterialTheme.shapes.extraSmall,
+                    color = badgeBg,
                 ) {
+                    Text(
+                        text = playlistBadgeLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = badgeFg,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                }
+                if (!showSecondaryStats && showEntityScore) {
+                    Text(
+                        text = "Elo ${entity.elo.roundToInt()}",
+                        style = MonoTabularStyle.copy(
+                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                        ),
+                        color = studio.muted,
+                        maxLines = 1,
+                    )
+                }
+                if (showSecondaryStats) {
+                    val metrics = row.scoreMetrics
                     if (showEntityScore) {
                         SecondaryStatPill("Pure Elo ${entity.elo.roundToInt()}")
                     } else if (metrics.hasLibrarySongs) {

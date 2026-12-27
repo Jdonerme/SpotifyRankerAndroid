@@ -9,7 +9,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -36,6 +35,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -105,15 +105,20 @@ fun BoxScope.LeaderboardFastScrollOverlay(
     val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
     val verticalInsetPx = with(density) { 20.dp.toPx() }
 
-    fun jumpToFraction(rawY: Float) {
-        val usableHeight = (trackHeightPx - thumbHeightPx - verticalInsetPx * 2f).coerceAtLeast(1f)
-        val clamped = ((rawY - verticalInsetPx - thumbHeightPx / 2f) / usableHeight).coerceIn(0f, 1f)
+    fun jumpToFraction(fraction: Float) {
+        val clamped = fraction.coerceIn(0f, 1f)
         scrubFraction = clamped
         val targetIndex = (clamped * maxFirstIndex).roundToInt().coerceIn(0, maxFirstIndex)
         activeScrollJob?.cancel()
         activeScrollJob = scope.launch {
             lazyListState.scrollToItem(targetIndex)
         }
+    }
+
+    fun jumpToRawY(rawY: Float) {
+        val usableHeight = (trackHeightPx - thumbHeightPx - verticalInsetPx * 2f).coerceAtLeast(1f)
+        val clamped = ((rawY - verticalInsetPx - thumbHeightPx / 2f) / usableHeight).coerceIn(0f, 1f)
+        jumpToFraction(clamped)
     }
 
     // 1. Draggable vertical fast-scrollbar along trailing edge
@@ -134,29 +139,28 @@ fun BoxScope.LeaderboardFastScrollOverlay(
             .coerceIn(0, (itemCount - 1).coerceAtLeast(0))
         val bubbleLabel = rankLabelForItemIndex?.invoke(activeDataIndex) ?: "#${activeDataIndex + 1}"
 
+        var dragThumbTopY by remember { mutableFloatStateOf(0f) }
+        val latestActiveFraction by rememberUpdatedState(activeFraction)
+        val latestUsableHeight by rememberUpdatedState(usableHeight)
+
+        // Outer rail tracks full height and only captures vertical drags along the narrow 16dp edge
+        // (no full-height tap-to-jump, so card menu dots along the right edge stay reliably clickable).
         Box(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .fillMaxHeight()
                 .padding(top = 8.dp, bottom = 76.dp)
-                .width(48.dp)
+                .width(16.dp)
                 .onSizeChanged { trackHeightPx = it.height.toFloat() }
-                .pointerInput(maxFirstIndex, itemCount) {
-                    detectTapGestures { offset ->
-                        isScrubbing = true
-                        jumpToFraction(offset.y)
-                        isScrubbing = false
-                    }
-                }
                 .pointerInput(maxFirstIndex, itemCount) {
                     detectVerticalDragGestures(
                         onDragStart = { offset ->
                             isScrubbing = true
-                            jumpToFraction(offset.y)
+                            jumpToRawY(offset.y)
                         },
                         onVerticalDrag = { change, _ ->
                             change.consume()
-                            jumpToFraction(change.position.y)
+                            jumpToRawY(change.position.y)
                         },
                         onDragEnd = { isScrubbing = false },
                         onDragCancel = { isScrubbing = false },
@@ -176,12 +180,41 @@ fun BoxScope.LeaderboardFastScrollOverlay(
                         .background(studio.borderStrong.copy(alpha = 0.65f)),
                 )
             }
+        }
 
-            // Draggable thumb pill aligned cleanly on right edge
+        // Draggable 48dp thumb touch target positioned only around the active thumb pill
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 8.dp)
+                .offset { IntOffset(x = 0, y = thumbOffsetY) }
+                .width(48.dp)
+                .height(thumbHeightDp)
+                .pointerInput(maxFirstIndex, itemCount) {
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            isScrubbing = true
+                            dragThumbTopY = latestActiveFraction * latestUsableHeight
+                        },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            val currentUsable = latestUsableHeight
+                            dragThumbTopY = (dragThumbTopY + dragAmount).coerceIn(0f, currentUsable)
+                            val nextFraction = if (currentUsable > 0f) {
+                                (dragThumbTopY / currentUsable).coerceIn(0f, 1f)
+                            } else {
+                                0f
+                            }
+                            jumpToFraction(nextFraction)
+                        },
+                        onDragEnd = { isScrubbing = false },
+                        onDragCancel = { isScrubbing = false },
+                    )
+                },
+            contentAlignment = Alignment.CenterEnd,
+        ) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset { IntOffset(x = 0, y = thumbOffsetY) }
                     .padding(end = 3.dp)
                     .width(thumbWidth)
                     .height(thumbHeightDp)
