@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
 import com.example.data.auth.SpotifyAuthState
+import com.example.data.db.ComparisonLogEntity
 import com.example.data.db.PlayEventEntity
 import com.example.data.db.RankingSessionEntity
 import com.example.data.db.SnapshotSummaryRow
@@ -122,7 +123,17 @@ data class ArenaState(
 data class PastSessionDetail(
     val session: RankingSessionEntity,
     val tracks: List<TrackEloEntity>,
+    val eloDeltaByTrackId: Map<String, Double> = emptyMap(),
 )
+
+internal fun computeSessionEloDeltas(logs: List<ComparisonLogEntity>): Map<String, Double> {
+    val totals = LinkedHashMap<String, Double>()
+    for (log in logs) {
+        totals[log.winnerTrackId] = (totals[log.winnerTrackId] ?: 0.0) + log.winnerEloDelta
+        totals[log.loserTrackId] = (totals[log.loserTrackId] ?: 0.0) + log.loserEloDelta
+    }
+    return totals
+}
 
 data class SessionsUiState(
     val authState: SpotifyAuthState = SpotifyAuthState(),
@@ -816,7 +827,13 @@ class SessionsViewModel(
                 val ids = events.map { it.trackId }.distinct()
                 val byId = loadTracksByIdsChunked(ids)
                 val tracks = ids.mapNotNull { byId[it] }.sortedByDescending { it.elo }
-                PastSessionDetail(session = session, tracks = tracks)
+                val logs = container.rankerDao.getComparisonLogsForSession(sessionId)
+                val eloDeltas = computeSessionEloDeltas(logs)
+                PastSessionDetail(
+                    session = session,
+                    tracks = tracks,
+                    eloDeltaByTrackId = eloDeltas,
+                )
             }
             selectedPastSessionDetail.value = detail
         }

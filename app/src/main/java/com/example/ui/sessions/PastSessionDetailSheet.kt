@@ -18,6 +18,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Reorder
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.ArrowDropUp
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -43,6 +45,7 @@ import com.example.ui.components.AlbumArtworkThumbnail
 import com.example.ui.components.formatElo
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -168,6 +171,64 @@ fun PastSessionDetailSheet(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                            }
+                            if (isCompleted) {
+                                val rawDelta = detail.eloDeltaByTrackId[track.trackId]
+                                if (rawDelta != null) {
+                                    val roundedDelta = rawDelta.roundToInt()
+                                    val bgColor = when {
+                                        roundedDelta > 0 -> studio.emeraldContainer
+                                        roundedDelta < 0 -> studio.amberContainer
+                                        else -> MaterialTheme.colorScheme.surface
+                                    }
+                                    val fgColor = when {
+                                        roundedDelta > 0 -> studio.emerald
+                                        roundedDelta < 0 -> studio.amber
+                                        else -> studio.muted
+                                    }
+                                    val deltaText = when {
+                                        roundedDelta > 0 -> "+$roundedDelta"
+                                        roundedDelta < 0 -> "$roundedDelta"
+                                        else -> "0"
+                                    }
+                                    Surface(
+                                        color = bgColor,
+                                        shape = MaterialTheme.shapes.extraSmall,
+                                        modifier = Modifier.testTag("past_session_track_delta_${track.trackId}"),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(
+                                                start = if (roundedDelta != 0) 2.dp else 5.dp,
+                                                end = 5.dp,
+                                                top = 1.dp,
+                                                bottom = 1.dp,
+                                            ),
+                                        ) {
+                                            if (roundedDelta != 0) {
+                                                Icon(
+                                                    imageVector = if (roundedDelta > 0) {
+                                                        Icons.Rounded.ArrowDropUp
+                                                    } else {
+                                                        Icons.Rounded.ArrowDropDown
+                                                    },
+                                                    contentDescription = null,
+                                                    tint = fgColor,
+                                                    modifier = Modifier.size(13.dp),
+                                                )
+                                            }
+                                            Text(
+                                                text = deltaText,
+                                                style = MonoTabularStyle.copy(
+                                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                color = fgColor,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             Text(
                                 text = "T${track.currentTier}",

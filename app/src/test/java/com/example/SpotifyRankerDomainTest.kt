@@ -504,6 +504,49 @@ class SpotifyRankerDomainTest {
     }
 
     @Test
+    fun `computeSessionEloDeltas sums wins losses and ties per track`() {
+        val t0 = 1_750_000_000_000L
+        val logs = listOf(
+            com.example.data.db.ComparisonLogEntity(
+                sessionId = "s1",
+                winnerTrackId = "track_a",
+                loserTrackId = "track_b",
+                isTie = false,
+                winnerEloDelta = 14.5,
+                loserEloDelta = -12.0,
+                kFactor = 20.0,
+                createdAt = t0,
+            ),
+            com.example.data.db.ComparisonLogEntity(
+                sessionId = "s1",
+                winnerTrackId = "track_b",
+                loserTrackId = "track_c",
+                isTie = false,
+                winnerEloDelta = 6.0,
+                loserEloDelta = -6.0,
+                kFactor = 20.0,
+                createdAt = t0 + 1_000L,
+            ),
+            com.example.data.db.ComparisonLogEntity(
+                sessionId = "s1",
+                winnerTrackId = "track_a",
+                loserTrackId = "track_c",
+                isTie = true,
+                winnerEloDelta = -1.5,
+                loserEloDelta = 1.5,
+                kFactor = 18.0,
+                createdAt = t0 + 2_000L,
+            ),
+        )
+
+        val deltas = com.example.ui.sessions.computeSessionEloDeltas(logs)
+        assertEquals(13.0, deltas["track_a"] ?: 0.0, 0.001)
+        assertEquals(-6.0, deltas["track_b"] ?: 0.0, 0.001)
+        assertEquals(-4.5, deltas["track_c"] ?: 0.0, 0.001)
+        assertTrue(com.example.ui.sessions.computeSessionEloDeltas(emptyList()).isEmpty())
+    }
+
+    @Test
     fun `effectiveScoreEngine uses uncapped boost curves, independent fatigue window, and computes standalone discovery gap`() {
         val now = 1_750_000_000_000L
         val dayMs = 86_400_000L
