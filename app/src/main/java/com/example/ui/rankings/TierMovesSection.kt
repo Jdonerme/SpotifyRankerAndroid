@@ -64,6 +64,7 @@ fun LazyListScope.tierMovesItems(
     tuning: Phase3TuningConfig,
     tierCount: Int,
     isMockMode: Boolean,
+    isCacheMode: Boolean = false,
     isDbFrozen: Boolean,
     onSelectFilter: (TierMoveFilter) -> Unit,
     onToggleSelect: (String) -> Unit,
@@ -168,11 +169,23 @@ fun LazyListScope.tierMovesItems(
                     )
                     Text(
                         text = buildString {
-                            append("Moved ${res.appliedCount} song(s) between tiers")
-                            if (res.usedMockData) append(" · Mock (0 API calls)")
+                            if (res.stagedForCommit) {
+                                append("Staged ${res.appliedCount} move(s) for commit")
+                            } else {
+                                append("Moved ${res.appliedCount} song(s) between tiers")
+                                if (res.usedMockData) append(" · Mock (0 API calls)")
+                            }
                         },
                         style = MaterialTheme.typography.titleSmall,
                         color = if (isWarning) studio.amber else studio.emerald,
+                    )
+                }
+                if (res.stagedForCommit) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Queued in Audit → Staged Commits. Local tiers update when you commit, or undo/discard there to restore these suggestions.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 if (!res.haltedEarlyReason.isNullOrBlank()) {
@@ -213,19 +226,23 @@ fun LazyListScope.tierMovesItems(
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = if (state.dismissedCount > 0) {
-                        "No Active Tier Move Suggestions"
-                    } else {
-                        "All Songs Fit Their Current Tiers"
+                    text = when {
+                        state.stagedCount > 0 -> "All Active Tier Moves Staged"
+                        state.dismissedCount > 0 -> "No Active Tier Move Suggestions"
+                        else -> "All Songs Fit Their Current Tiers"
                     },
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Songs appear here once their pure Elo passes an active cutoff ($cutoffsSummary) " +
-                        "by at least ±${tuning.hysteresisBufferElo.roundToInt()} Elo with " +
-                        "${tuning.minMatchesForTierMove}+ head-to-head comparisons.",
+                    text = if (state.stagedCount > 0) {
+                        "${state.stagedCount} move(s) are queued in Audit → Staged Commits. Commit to apply them to Spotify and update local tiers, or cancel staged edits to bring them back here."
+                    } else {
+                        "Songs appear here once their pure Elo passes an active cutoff ($cutoffsSummary) " +
+                            "by at least ±${tuning.hysteresisBufferElo.roundToInt()} Elo with " +
+                            "${tuning.minMatchesForTierMove}+ head-to-head comparisons."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -408,6 +425,7 @@ fun LazyListScope.tierMovesItems(
                         text = when {
                             isDbFrozen -> "Unlock DB in Settings to Sync"
                             isMockMode -> "Apply $selectedCount Move(s) in Mock Playlists"
+                            isCacheMode -> "Stage $selectedCount Move(s) for Commit"
                             else -> "Apply $selectedCount Selected Move(s)"
                         },
                         style = MaterialTheme.typography.labelLarge,
@@ -415,7 +433,11 @@ fun LazyListScope.tierMovesItems(
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Moves songs between Tier playlists, updates affected Cumulative playlists, and syncs your local DB.",
+                    text = if (isCacheMode && !isMockMode) {
+                        "Developer Cache Mode is on — queues playlist & Cumulative moves in Audit → Staged Commits (0 API calls now) and updates your local DB on commit."
+                    } else {
+                        "Moves songs between Tier playlists, updates affected Cumulative playlists, and syncs your local DB."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

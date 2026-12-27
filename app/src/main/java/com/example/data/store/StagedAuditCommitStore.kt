@@ -36,12 +36,21 @@ data class TrackIdMigrationSpec(
 )
 
 @JsonClass(generateAdapter = true)
+data class TrackTierChangeSpec(
+    val trackId: String,
+    val newTier: Int,
+    val oldTier: Int,
+    val newTier1Position: Int? = null,
+)
+
+@JsonClass(generateAdapter = true)
 data class StagedAuditAction(
     val id: String,
     val summary: String,
     val createdAtMs: Long = System.currentTimeMillis(),
     val operations: List<StagedTrackOp>,
     val trackMigrations: List<TrackIdMigrationSpec> = emptyList(),
+    val tierUpdates: List<TrackTierChangeSpec> = emptyList(),
 )
 
 @JsonClass(generateAdapter = true)

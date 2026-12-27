@@ -11,6 +11,12 @@ import com.example.data.store.Phase3TuningConfig
 import com.example.data.store.PlaylistCacheStore
 import com.example.data.store.PlaylistConfig
 import com.example.data.store.PlaylistSnapshotCache
+import com.example.data.store.StagedAuditAction
+import com.example.data.store.StagedAuditCommitStore
+import com.example.data.store.StagedEditOp
+import com.example.data.store.StagedTrackOp
+import com.example.data.store.TrackTierChangeSpec
+import java.util.UUID
 import kotlinx.coroutines.delay
 
 enum class TierSyncDirection(val label: String) {
@@ -42,6 +48,7 @@ data class TierSyncBatchResult(
     val failedTrackMessages: List<String>,
     val haltedEarlyReason: String? = null,
     val usedMockData: Boolean = false,
+    val stagedForCommit: Boolean = false,
 )
 
 /**
@@ -161,6 +168,84 @@ class TierSyncEngine(
         )
     }
 
+    /**
+     * Stages selected Promote/Demote moves into [StagedAuditCommitStore] for Developer Cache Mode
+     * without making live Spotify API calls. Updates cached playlist snapshots (when already
+     * cached) immediately and defers Room `track_elo.currentTier` changes until the staged queue
+     * is committed so cancelling/undoing restores the Suggestions list cleanly.
+     */
+    suspend fun stageSelectedMoves(
+        suggestions: List<TierSyncSuggestion>,
+        playlistConfig: PlaylistConfig,
+        stagedStore: StagedAuditCommitStore,
+    ): TierSyncBatchResult {
+        if (suggestions.isEmpty()) {
+            return TierSyncBatchResult(0, 0, emptyList(), stagedForCommit = true)
+        }
+        val clean = playlistConfig.sanitized()
+        var staged = 0
+        var skipped = 0
+        val failures = mutableListOf<String>()
+
+        for (move in suggestions) {
+            val track = move.track
+            if (move.isLocalTrack) {
+                skipped += 1
+                failures.add("${track.title}: Local files cannot be moved via Spotify Web API.")
+                continue
+            }
+            val toPlaylistId = playlistIdForTier(move.toTier, clean)
+            if (toPlaylistId.isBlank()) {
+                skipped += 1
+                failures.add("${track.title}: Tier ${move.toTier} playlist ID is not configured.")
+                continue
+            }
+            val ops = buildStagedOperations(move, clean)
+            if (ops.isEmpty()) {
+                skipped += 1
+                continue
+            }
+
+            // Mirror ops in local cache only for playlists that already have a cached snapshot
+            for (op in ops) {
+                val pid = op.targetPlaylistId ?: continue
+                val key = cacheStore.playlistKey(pid)
+                if (cacheStore.get(key) != null) {
+                    when (op.op) {
+                        StagedEditOp.ADD_TO_PLAYLIST -> cacheStore.appendTrack(key, op.track)
+                        StagedEditOp.REMOVE_FROM_PLAYLIST -> cacheStore.removeTrack(key, op.track)
+                        else -> Unit
+                    }
+                }
+            }
+
+            val directionLabel = if (move.direction == TierSyncDirection.PROMOTE) "Promote" else "Demote"
+            stagedStore.enqueue(
+                StagedAuditAction(
+                    id = UUID.randomUUID().toString(),
+                    summary = "$directionLabel \"${track.title}\" (Tier ${move.fromTier} → Tier ${move.toTier})",
+                    operations = ops,
+                    tierUpdates = listOf(
+                        TrackTierChangeSpec(
+                            trackId = track.trackId,
+                            newTier = move.toTier,
+                            oldTier = move.fromTier,
+                            newTier1Position = if (move.toTier == 1) Int.MAX_VALUE else null,
+                        ),
+                    ),
+                ),
+            )
+            staged += 1
+        }
+
+        return TierSyncBatchResult(
+            appliedCount = staged,
+            skippedCount = skipped,
+            failedTrackMessages = failures,
+            stagedForCommit = true,
+        )
+    }
+
     private suspend fun applyMoveInMock(
         move: TierSyncSuggestion,
         normalized: NormalizedTrack,
@@ -265,6 +350,101 @@ class TierSyncEngine(
 
     companion object {
         const val CONFIDENCE_RD_THRESHOLD = 120.0
+
+        private fun playlistIdForTierStatic(tier: Int, config: PlaylistConfig): String = when (tier) {
+            1 -> config.tier1Id
+            2 -> config.tier2Id
+            3 -> config.tier3Id
+            4 -> config.tier4Id
+            else -> ""
+        }
+
+        /**
+         * Builds the ordered playlist operations for a tier move:
+         * always ADDs to destination tier first, then REMOVEs from source tier, then applies any
+         * Cumulative 1–2 / 1–3 boundary deltas.
+         */
+        fun buildStagedOperations(
+            move: TierSyncSuggestion,
+            config: PlaylistConfig,
+        ): List<StagedTrackOp> {
+            val clean = config.sanitized()
+            val normalized = NormalizedTrack(
+                id = move.track.trackId,
+                isLocal = move.track.uri.startsWith("spotify:local:"),
+                name = move.track.title,
+                artists = move.track.artist,
+                albumImageUrl = move.track.albumArtUrl,
+                uri = move.track.uri,
+            )
+            val fromId = playlistIdForTierStatic(move.fromTier, clean)
+            val toId = playlistIdForTierStatic(move.toTier, clean)
+            val ops = mutableListOf<StagedTrackOp>()
+
+            if (toId.isNotBlank()) {
+                ops.add(
+                    StagedTrackOp(
+                        op = StagedEditOp.ADD_TO_PLAYLIST,
+                        targetPlaylistId = toId,
+                        targetLabel = "Tier ${move.toTier}",
+                        track = normalized,
+                    ),
+                )
+            }
+            if (fromId.isNotBlank() && fromId != toId) {
+                ops.add(
+                    StagedTrackOp(
+                        op = StagedEditOp.REMOVE_FROM_PLAYLIST,
+                        targetPlaylistId = fromId,
+                        targetLabel = "Tier ${move.fromTier}",
+                        track = normalized,
+                    ),
+                )
+            }
+            if (clean.cumulative12Id.isNotBlank()) {
+                if (move.fromTier > 2 && move.toTier <= 2) {
+                    ops.add(
+                        StagedTrackOp(
+                            op = StagedEditOp.ADD_TO_PLAYLIST,
+                            targetPlaylistId = clean.cumulative12Id,
+                            targetLabel = "Cumulative 1–2",
+                            track = normalized,
+                        ),
+                    )
+                } else if (move.fromTier <= 2 && move.toTier > 2) {
+                    ops.add(
+                        StagedTrackOp(
+                            op = StagedEditOp.REMOVE_FROM_PLAYLIST,
+                            targetPlaylistId = clean.cumulative12Id,
+                            targetLabel = "Cumulative 1–2",
+                            track = normalized,
+                        ),
+                    )
+                }
+            }
+            if (clean.cumulative13Id.isNotBlank()) {
+                if (move.fromTier > 3 && move.toTier <= 3) {
+                    ops.add(
+                        StagedTrackOp(
+                            op = StagedEditOp.ADD_TO_PLAYLIST,
+                            targetPlaylistId = clean.cumulative13Id,
+                            targetLabel = "Cumulative 1–3",
+                            track = normalized,
+                        ),
+                    )
+                } else if (move.fromTier <= 3 && move.toTier > 3) {
+                    ops.add(
+                        StagedTrackOp(
+                            op = StagedEditOp.REMOVE_FROM_PLAYLIST,
+                            targetPlaylistId = clean.cumulative13Id,
+                            targetLabel = "Cumulative 1–3",
+                            track = normalized,
+                        ),
+                    )
+                }
+            }
+            return ops
+        }
 
         /**
          * Pure evaluation of eligible Promotion / Demotion moves enforcing:

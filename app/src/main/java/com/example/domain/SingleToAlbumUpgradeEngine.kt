@@ -770,7 +770,7 @@ class SingleToAlbumUpgradeEngine(
             if (isSingleTrack(track.albumType, track.albumTotalTracks, albumName)) return false
 
             val total = track.albumTotalTracks
-            if (total != null && total < 4) return false
+            if (total == null || total < 4) return false
 
             val albumArtistNorm = FavoriteEntityNormalizer.resolveAlbumArtist(track)
                 .trim()
@@ -786,23 +786,27 @@ class SingleToAlbumUpgradeEngine(
             candidate: NormalizedTrack,
         ): SingleToAlbumMatchBasis? {
             if (single.id == candidate.id) return null
+            if (!single.albumId.isNullOrBlank() && single.albumId == candidate.albumId) return null
             if (!isValidStudioAlbumTarget(candidate)) return null
 
-            // Waterfall / self-titled guard: when the source track wasn't explicitly tagged as a
-            // 1-3 track single, require a genuinely DIFFERENT studio album with strictly MORE
-            // tracks so a real album's title track (e.g. Purple Rain) never upgrades to a Deluxe edition.
+            // Prevent single-to-single, duplicate release, and same-album deluxe swaps:
+            // If the normalized base album name matches, reject unless the source is an explicit
+            // single upgrading to a verified full studio album with strictly more tracks.
             val isExplicitSingle = isSingleTrack(single.albumType, single.albumTotalTracks, single.albumName)
-            if (!isExplicitSingle) {
-                val srcAlbumNorm = FavoriteEntityNormalizer.normalizeToken(
-                    FavoriteEntityNormalizer.stripEditionSuffixes(single.albumName),
-                )
-                val candAlbumNorm = FavoriteEntityNormalizer.normalizeToken(
-                    FavoriteEntityNormalizer.stripEditionSuffixes(candidate.albumName),
-                )
-                if (srcAlbumNorm.isNotEmpty() && srcAlbumNorm == candAlbumNorm) return null
-                val srcTotal = single.albumTotalTracks
-                val candTotal = candidate.albumTotalTracks
-                if (srcTotal != null && candTotal != null && candTotal <= srcTotal) return null
+            val srcAlbumNorm = FavoriteEntityNormalizer.normalizeToken(
+                FavoriteEntityNormalizer.stripEditionSuffixes(single.albumName),
+            )
+            val candAlbumNorm = FavoriteEntityNormalizer.normalizeToken(
+                FavoriteEntityNormalizer.stripEditionSuffixes(candidate.albumName),
+            )
+            val srcTotal = single.albumTotalTracks
+            val candTotal = candidate.albumTotalTracks
+            if (srcAlbumNorm.isNotEmpty() && srcAlbumNorm == candAlbumNorm) {
+                if (!isExplicitSingle) return null
+                if (candTotal == null || candTotal < 4 || candTotal <= (srcTotal ?: 1)) return null
+            }
+            if (!isExplicitSingle && srcTotal != null && candTotal != null && candTotal <= srcTotal) {
+                return null
             }
 
             val singleIsrc = single.isrc?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
@@ -984,6 +988,84 @@ class SingleToAlbumUpgradeEngine(
                 )
             }
             return candidates
+        }
+
+        /**
+         * Re-validates a cached upgrade candidate against the current studio-album and
+         * same-album duplicate guards so stale matches disappear immediately without a rescan.
+         */
+        fun isValidUpgradeCandidate(candidate: SingleToAlbumCandidate): Boolean =
+            matchSingleToAlbumTrack(candidate.singleTrack, candidate.albumTrack) != null
+
+        /**
+         * Returns only valid studio-album upgrades where at least one *other* distinct song from
+         * the target album is already in the user's library — either on the actual album in
+         * `track_elo` or as another distinct single candidate that maps to the same target album.
+         */
+        fun filterEligibleCandidates(
+            candidates: List<SingleToAlbumCandidate>,
+            libraryTracks: List<TrackEloEntity>,
+        ): List<SingleToAlbumCandidate> {
+            if (candidates.isEmpty()) return emptyList()
+            val validCandidates = candidates.filter { isValidUpgradeCandidate(it) }
+            if (validCandidates.isEmpty()) return emptyList()
+
+            val actualAlbumTrackIdsByAlbumId = HashMap<String, MutableSet<String>>()
+            val actualAlbumTrackIdsByKey = HashMap<String, MutableSet<String>>()
+            for (track in libraryTracks) {
+                val rawAlbumName = track.albumName?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                val typeNorm = track.albumType?.trim()?.lowercase(Locale.US).orEmpty()
+                if (typeNorm == "single" || typeNorm == "compilation") continue
+                if (isSingleTrack(track.albumType.orEmpty(), track.albumTotalTracks, rawAlbumName)) continue
+                val total = track.albumTotalTracks
+                if (total != null && total < 4) continue
+
+                val rawAlbumArtist = track.albumArtist?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: FavoriteEntityNormalizer.extractCreditedArtists(track).firstOrNull()
+                    ?: track.artist.trim()
+                val artistNorm = rawAlbumArtist.trim().lowercase(Locale.US)
+                if (artistNorm == "various artists" || artistNorm == "various") continue
+
+                val rawAlbumId = track.albumId?.trim()?.takeIf { it.isNotEmpty() }
+                if (rawAlbumId != null) {
+                    actualAlbumTrackIdsByAlbumId.getOrPut(rawAlbumId) { mutableSetOf() }.add(track.trackId)
+                }
+                val rawKey = FavoriteEntityNormalizer.canonicalAlbumKey(rawAlbumArtist, rawAlbumName)
+                if (rawKey != null) {
+                    actualAlbumTrackIdsByKey.getOrPut(rawKey) { mutableSetOf() }.add(track.trackId)
+                }
+            }
+
+            val candidateSingleIdsByAlbumKey = HashMap<String, MutableSet<String>>()
+            for (c in validCandidates) {
+                val key = c.targetAlbumCanonicalKey.ifBlank {
+                    FavoriteEntityNormalizer.canonicalAlbumKeyForTrack(c.albumTrack).orEmpty()
+                }
+                if (key.isNotEmpty()) {
+                    candidateSingleIdsByAlbumKey.getOrPut(key) { mutableSetOf() }.add(c.singleTrack.id)
+                }
+            }
+
+            return validCandidates.filter { c ->
+                val singleId = c.singleTrack.id
+                val albumTrackId = c.albumTrack.id
+                val candAlbumId = c.albumTrack.albumId?.trim()?.takeIf { it.isNotEmpty() }
+                val targetKey = c.targetAlbumCanonicalKey.ifBlank {
+                    FavoriteEntityNormalizer.canonicalAlbumKeyForTrack(c.albumTrack).orEmpty()
+                }
+
+                val hasOtherActualAlbumTrack =
+                    (candAlbumId != null &&
+                        actualAlbumTrackIdsByAlbumId[candAlbumId]?.any { it != singleId && it != albumTrackId } == true) ||
+                        (targetKey.isNotEmpty() &&
+                            actualAlbumTrackIdsByKey[targetKey]?.any { it != singleId && it != albumTrackId } == true)
+
+                val hasOtherSingleCandidate =
+                    targetKey.isNotEmpty() &&
+                        candidateSingleIdsByAlbumKey[targetKey]?.any { it != singleId } == true
+
+                hasOtherActualAlbumTrack || hasOtherSingleCandidate
+            }
         }
 
         fun groupCandidatesByAlbum(candidates: List<SingleToAlbumCandidate>): List<AlbumUpgradeGroup> {

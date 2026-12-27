@@ -101,6 +101,7 @@ data class TierSyncUiState(
     val suggestions: List<TierSyncSuggestion> = emptyList(),
     val deselectedTrackIds: Set<String> = emptySet(),
     val dismissedTrackIds: Set<String> = emptySet(),
+    val stagedTrackIds: Set<String> = emptySet(),
     val directionFilter: TierMoveFilter = TierMoveFilter.ALL,
     val isApplying: Boolean = false,
     val progress: TierSyncBatchProgress? = null,
@@ -108,10 +109,17 @@ data class TierSyncUiState(
     val errorMessage: String? = null,
 ) {
     val visibleSuggestions: List<TierSyncSuggestion>
-        get() = suggestions.filter { it.track.trackId !in dismissedTrackIds }
+        get() = suggestions.filter {
+            it.track.trackId !in dismissedTrackIds && it.track.trackId !in stagedTrackIds
+        }
 
     val dismissedCount: Int
-        get() = suggestions.count { it.track.trackId in dismissedTrackIds }
+        get() = suggestions.count {
+            it.track.trackId in dismissedTrackIds && it.track.trackId !in stagedTrackIds
+        }
+
+    val stagedCount: Int
+        get() = suggestions.count { it.track.trackId in stagedTrackIds }
 
     val filteredSuggestions: List<TierSyncSuggestion>
         get() = when (directionFilter) {
@@ -437,8 +445,19 @@ class RankingsViewModel(
         )
     }
 
-    private val subViewStatesFlow = combine(
+    private val tierSyncControlWithStagedFlow = combine(
         tierSyncControlState,
+        container.stagedAuditCommitStore.actions,
+    ) { syncCtrl, stagedActions ->
+        val stagedIds = stagedActions
+            .flatMap { it.tierUpdates }
+            .map { it.trackId }
+            .toSet()
+        syncCtrl.copy(stagedTrackIds = stagedIds)
+    }
+
+    private val subViewStatesFlow = combine(
+        tierSyncControlWithStagedFlow,
         tier1AutoSortState,
         effectiveRotationState,
         listenMoreState,
@@ -1187,20 +1206,28 @@ class RankingsViewModel(
             )
             try {
                 val settings = container.settingsStore.current()
-                val token = if (!settings.mockDevModeEnabled && container.authManager.authState.value.isConnected) {
-                    container.authManager.getValidAccessToken(settings.clientId)
+                val result = if (settings.cacheModeEnabled && !settings.mockDevModeEnabled) {
+                    container.tierSyncEngine.stageSelectedMoves(
+                        suggestions = selected,
+                        playlistConfig = settings.playlistConfig,
+                        stagedStore = container.stagedAuditCommitStore,
+                    )
                 } else {
-                    null
+                    val token = if (!settings.mockDevModeEnabled && container.authManager.authState.value.isConnected) {
+                        container.authManager.getValidAccessToken(settings.clientId)
+                    } else {
+                        null
+                    }
+                    container.tierSyncEngine.applySelectedMoves(
+                        suggestions = selected,
+                        accessToken = token,
+                        playlistConfig = settings.playlistConfig,
+                        mockDevModeEnabled = settings.mockDevModeEnabled,
+                        onProgress = { progress ->
+                            tierSyncControlState.value = tierSyncControlState.value.copy(progress = progress)
+                        },
+                    )
                 }
-                val result = container.tierSyncEngine.applySelectedMoves(
-                    suggestions = selected,
-                    accessToken = token,
-                    playlistConfig = settings.playlistConfig,
-                    mockDevModeEnabled = settings.mockDevModeEnabled,
-                    onProgress = { progress ->
-                        tierSyncControlState.value = tierSyncControlState.value.copy(progress = progress)
-                    },
-                )
                 tierSyncControlState.value = tierSyncControlState.value.copy(
                     isApplying = false,
                     progress = null,

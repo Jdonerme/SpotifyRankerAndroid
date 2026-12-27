@@ -731,4 +731,138 @@ class SingleToAlbumUpgradeTest {
             assertTrue(afterNextScan.candidates.first { it.singleTrack.id == "s_dismiss" }.isDismissed)
             assertTrue("s_dismiss" in afterNextScan.checkedSingleIds)
         }
+
+    @Test
+    fun `matchSingleToAlbumTrack rejects same-album duplicates with null or equal track counts like Under Caffeine`() {
+        val single = normalized(
+            id = "uc_single",
+            name = "Under Caffeine",
+            artists = "Stella Jang",
+            albumId = "uc_alb_1",
+            albumName = "Under Caffeine",
+            albumType = "single",
+            albumTotalTracks = 1,
+            isrc = "KRA381900001",
+            durationMs = 192_000L,
+        )
+        val sameTitleNullTracks = normalized(
+            id = "uc_dup_null",
+            name = "Under Caffeine",
+            artists = "Stella Jang",
+            albumId = "uc_alb_2",
+            albumName = "Under Caffeine",
+            albumType = "album",
+            albumTotalTracks = null,
+            isrc = "KRA381900001",
+            durationMs = 192_000L,
+        )
+        val sameTitleOneTrack = sameTitleNullTracks.copy(id = "uc_dup_1", albumTotalTracks = 1)
+        val sameTitleThreeTracks = sameTitleNullTracks.copy(id = "uc_dup_3", albumTotalTracks = 3)
+        val sameAlbumId = sameTitleNullTracks.copy(id = "uc_same_id", albumId = "uc_alb_1", albumTotalTracks = 10)
+        val trueSelfTitledLp = sameTitleNullTracks.copy(id = "uc_real_lp", albumTotalTracks = 10)
+
+        assertNull(SingleToAlbumUpgradeEngine.matchSingleToAlbumTrack(single, sameTitleNullTracks))
+        assertNull(SingleToAlbumUpgradeEngine.matchSingleToAlbumTrack(single, sameTitleOneTrack))
+        assertNull(SingleToAlbumUpgradeEngine.matchSingleToAlbumTrack(single, sameTitleThreeTracks))
+        assertNull(SingleToAlbumUpgradeEngine.matchSingleToAlbumTrack(single, sameAlbumId))
+        assertEquals(
+            SingleToAlbumMatchBasis.ISRC,
+            SingleToAlbumUpgradeEngine.matchSingleToAlbumTrack(single, trueSelfTitledLp),
+        )
+    }
+
+    @Test
+    fun `filterEligibleCandidates requires at least one other distinct song from the target album in library`() {
+        val singleA = normalized(
+            id = "s_a",
+            name = "FIND YOU",
+            artists = "G.E.M.",
+            albumId = "s_a_alb",
+            albumName = "FIND YOU",
+            albumType = "single",
+            albumTotalTracks = 1,
+            isrc = "HKA972201001",
+            durationMs = 256_000L,
+        )
+        val albumA = normalized(
+            id = "lp_a",
+            name = "FIND YOU",
+            artists = "G.E.M.",
+            albumId = "revelation_lp",
+            albumName = "啓示錄",
+            albumType = "album",
+            albumTotalTracks = 14,
+            isrc = "HKA972201001",
+            durationMs = 256_000L,
+        )
+        val singleB = singleA.copy(
+            id = "s_b",
+            name = "GLORIA",
+            albumId = "s_b_alb",
+            albumName = "GLORIA",
+            isrc = "HKA972201002",
+        )
+        val albumB = albumA.copy(
+            id = "lp_b",
+            name = "GLORIA",
+            isrc = "HKA972201002",
+        )
+        val otherSongOnAlbum = trackEntity(
+            id = "lp_other",
+            title = "少年與海",
+            artist = "G.E.M.",
+            albumName = "啓示錄",
+            albumType = "album",
+            albumTotalTracks = 14,
+        ).copy(albumId = "revelation_lp")
+
+        val candA_t1 = com.example.data.store.SingleToAlbumCandidate(
+            id = "s_a:tier1:lp_a",
+            singleTrack = singleA,
+            albumTrack = albumA,
+            matchBasis = SingleToAlbumMatchBasis.ISRC,
+            tierKey = "tier1",
+            tierLabel = "Tier 1",
+            targetAlbumCanonicalKey = FavoriteEntityNormalizer.canonicalAlbumKey("G.E.M.", "啓示錄")!!,
+        )
+        val candA_t2 = candA_t1.copy(id = "s_a:tier2:lp_a", tierKey = "tier2", tierLabel = "Tier 2")
+        val candB = candA_t1.copy(id = "s_b:tier1:lp_b", singleTrack = singleB, albumTrack = albumB)
+
+        // Same single appearing in Tier 1 & Tier 2 is NOT two distinct songs
+        assertTrue(SingleToAlbumUpgradeEngine.filterEligibleCandidates(listOf(candA_t1, candA_t2), emptyList()).isEmpty())
+
+        // Same song already present as its own album version (lp_a) does NOT count as "another song"
+        val sameSongOnLp = trackEntity(
+            id = "lp_a",
+            title = "FIND YOU",
+            artist = "G.E.M.",
+            albumName = "啓示錄",
+            albumType = "album",
+            albumTotalTracks = 14,
+        ).copy(albumId = "revelation_lp")
+        assertTrue(SingleToAlbumUpgradeEngine.filterEligibleCandidates(listOf(candA_t1), listOf(sameSongOnLp)).isEmpty())
+
+        // Eligible when another actual album song is in library
+        assertEquals(
+            listOf("s_a"),
+            SingleToAlbumUpgradeEngine.filterEligibleCandidates(listOf(candA_t1), listOf(otherSongOnAlbum))
+                .map { it.singleTrack.id },
+        )
+
+        // Eligible when another distinct single candidate maps to the same target album
+        assertEquals(
+            listOf("s_a", "s_b"),
+            SingleToAlbumUpgradeEngine.filterEligibleCandidates(listOf(candA_t1, candB), emptyList())
+                .map { it.singleTrack.id },
+        )
+
+        // Invalid cached same-album duplicate is filtered out immediately even with another album song
+        val badCached = candA_t1.copy(
+            albumTrack = albumA.copy(albumName = "FIND YOU", albumTotalTracks = null),
+        )
+        assertTrue(
+            SingleToAlbumUpgradeEngine.filterEligibleCandidates(listOf(badCached), listOf(otherSongOnAlbum))
+                .isEmpty(),
+        )
+    }
 }

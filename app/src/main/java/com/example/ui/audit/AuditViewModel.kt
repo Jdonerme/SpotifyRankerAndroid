@@ -161,30 +161,43 @@ class AuditViewModel(
     val albumUpgradeState: StateFlow<AlbumUpgradeUiState> = combine(
         container.albumUpgradeStore.state,
         container.rankerDao.observeAlbumUpgradeCheckedCount(),
+        container.rankerDao.observeAllTracks(),
         isScanningUpgrades,
-        upgradeProgress,
-        combine(showDismissedUpgrades, lastUpgradeSummary, upgradeError) { d, s, e -> Triple(d, s, e) },
-    ) { cachePayload, dbCheckedCount, scanning, prog, (showDismissed, summary, err) ->
+        combine(upgradeProgress, showDismissedUpgrades, lastUpgradeSummary, upgradeError) { p, d, s, e ->
+            AlbumUpgradeUiFlags(p, d, s, e)
+        },
+    ) { cachePayload, dbCheckedCount, libraryTracks, scanning, flags ->
+        val eligibleCandidates = SingleToAlbumUpgradeEngine.filterEligibleCandidates(
+            candidates = cachePayload.candidates,
+            libraryTracks = libraryTracks,
+        )
         AlbumUpgradeUiState(
             isScanning = scanning,
-            progress = prog,
-            candidates = cachePayload.candidates,
+            progress = flags.progress,
+            candidates = eligibleCandidates,
             checkedCount = maxOf(dbCheckedCount, cachePayload.checkedSingleIds.size),
-            dismissedCount = cachePayload.candidates
+            dismissedCount = eligibleCandidates
                 .asSequence()
                 .filter { it.isDismissed }
                 .map { it.singleTrack.id }
                 .distinct()
                 .count(),
             lastScanAtMs = cachePayload.lastScanAtMs,
-            showDismissed = showDismissed,
-            lastSummary = summary,
-            errorMessage = err,
+            showDismissed = flags.showDismissed,
+            lastSummary = flags.summary,
+            errorMessage = flags.errorMessage,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = AlbumUpgradeUiState(),
+    )
+
+    private data class AlbumUpgradeUiFlags(
+        val progress: AlbumUpgradeScanProgress,
+        val showDismissed: Boolean,
+        val summary: AlbumUpgradeScanSummary?,
+        val errorMessage: String?,
     )
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -1020,6 +1033,8 @@ class AuditViewModel(
                     }
                     val allMigrations = actions.flatMap { it.trackMigrations }.distinctBy { it.oldTrackId }
                     val migratedCount = container.stagedAuditCommitEngine.applyTrackMigrations(allMigrations)
+                    val allTierUpdates = actions.flatMap { it.tierUpdates }
+                    container.stagedAuditCommitEngine.applyTierUpdates(allTierUpdates)
                     if (migratedCount > 0) {
                         runCatching {
                             container.favoriteEntitySeedingEngine.repairLegacyEntitiesAndRefreshFromLibrary(
@@ -1208,7 +1223,7 @@ class AuditViewModel(
 
     fun stageAllAlbumUpgrades() {
         val stagedIds = currentStagedSingleIds()
-        val eligible = container.albumUpgradeStore.state.value.candidates
+        val eligible = albumUpgradeState.value.candidates
             .filterNot { it.isDismissed || it.singleTrack.id in stagedIds }
         if (eligible.isEmpty()) return
         stageAlbumUpgradeCandidates(

@@ -277,4 +277,74 @@ class WithinTierAndStagedCommitTest {
         assertEquals(1, plan.estimatedApiCalls)
         assertTrue(plan.hasAnyWork)
     }
+
+    @Test
+    fun tierSync_buildStagedOperations_addsTargetFirstAndHandlesCumulativeBoundaries() {
+        val config = com.example.data.store.PlaylistConfig(
+            tier1Id = "pl_t1",
+            tier2Id = "pl_t2",
+            tier3Id = "pl_t3",
+            tier4Id = "pl_t4",
+            cumulative12Id = "pl_c12",
+            cumulative13Id = "pl_c13",
+        )
+        val promo = com.example.domain.TierSyncSuggestion(
+            track = makeEloTrack("promo_1", tier = 3, elo = 1750.0, rd = 90.0, matches = 10),
+            fromTier = 3,
+            toTier = 2,
+            direction = com.example.domain.TierSyncDirection.PROMOTE,
+            boundaryElo = 1650.0,
+            marginPastBoundaryElo = 100.0,
+            affectedCumulativeLabels = listOf("+Cum 1–2"),
+            isLocalTrack = false,
+        )
+        val promoOps = com.example.domain.TierSyncEngine.buildStagedOperations(promo, config)
+        assertEquals(3, promoOps.size)
+        // Destination tier ADD must come before source tier REMOVE
+        assertEquals(StagedEditOp.ADD_TO_PLAYLIST, promoOps[0].op)
+        assertEquals("pl_t2", promoOps[0].targetPlaylistId)
+        assertEquals(StagedEditOp.REMOVE_FROM_PLAYLIST, promoOps[1].op)
+        assertEquals("pl_t3", promoOps[1].targetPlaylistId)
+        assertEquals(StagedEditOp.ADD_TO_PLAYLIST, promoOps[2].op)
+        assertEquals("pl_c12", promoOps[2].targetPlaylistId)
+
+        val demo = com.example.domain.TierSyncSuggestion(
+            track = makeEloTrack("demo_1", tier = 3, elo = 1150.0, rd = 90.0, matches = 10),
+            fromTier = 3,
+            toTier = 4,
+            direction = com.example.domain.TierSyncDirection.DEMOTE,
+            boundaryElo = 1250.0,
+            marginPastBoundaryElo = 100.0,
+            affectedCumulativeLabels = listOf("−Cum 1–3"),
+            isLocalTrack = false,
+        )
+        val demoOps = com.example.domain.TierSyncEngine.buildStagedOperations(demo, config)
+        assertEquals(3, demoOps.size)
+        assertEquals(StagedEditOp.ADD_TO_PLAYLIST, demoOps[0].op)
+        assertEquals("pl_t4", demoOps[0].targetPlaylistId)
+        assertEquals(StagedEditOp.REMOVE_FROM_PLAYLIST, demoOps[1].op)
+        assertEquals("pl_t3", demoOps[1].targetPlaylistId)
+        assertEquals(StagedEditOp.REMOVE_FROM_PLAYLIST, demoOps[2].op)
+        assertEquals("pl_c13", demoOps[2].targetPlaylistId)
+
+        val plan = StagedAuditCommitEngine.buildCommitPlan(
+            listOf(
+                StagedAuditAction(
+                    id = "a1",
+                    summary = "Promote promo_1",
+                    operations = promoOps,
+                    tierUpdates = listOf(com.example.data.store.TrackTierChangeSpec("promo_1", 2, 3)),
+                ),
+                StagedAuditAction(
+                    id = "a2",
+                    summary = "Demote demo_1",
+                    operations = demoOps,
+                    tierUpdates = listOf(com.example.data.store.TrackTierChangeSpec("demo_1", 4, 3)),
+                ),
+            ),
+        )
+        assertTrue(plan.hasAnyWork)
+        assertEquals(6, plan.totalNetOps)
+        assertEquals(2, plan.playlistRemoves.first { it.playlistId == "pl_t3" }.tracks.size)
+    }
 }

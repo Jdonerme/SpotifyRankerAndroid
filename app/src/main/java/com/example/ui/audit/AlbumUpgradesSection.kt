@@ -130,7 +130,7 @@ fun LazyListScope.albumUpgradesSection(
                             upgradeState.dismissedCount > 0 ->
                                 "${upgradeState.dismissedCount} dismissed upgrade(s) are cached under Dismissed — tap Dismissed above anytime to swap or restore them."
                             upgradeState.lastScanAtMs != null ->
-                                "Every checked single is already on its studio album or has no verified LP match yet."
+                                "No eligible upgrades found. Results only show full studio albums when at least one other song from that album is in your library."
                             else ->
                                 "Scan saved singles on-demand to group them into their parent studio albums (like Revelation) and optionally stage swaps to album tracks without losing Elo or play history."
                         },

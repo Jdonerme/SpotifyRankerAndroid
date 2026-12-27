@@ -11,6 +11,7 @@ import com.example.data.store.StagedAuditCommitStore
 import com.example.data.store.StagedEditOp
 import com.example.data.store.StagedTrackOp
 import com.example.data.store.TrackIdMigrationSpec
+import com.example.data.store.TrackTierChangeSpec
 import java.util.Locale
 import kotlin.math.ceil
 import kotlinx.coroutines.delay
@@ -371,6 +372,8 @@ class StagedAuditCommitEngine(
             val allMigrations = actions.flatMap { it.trackMigrations }
                 .distinctBy { it.oldTrackId }
             val migratedCount = applyTrackMigrations(allMigrations)
+            val allTierUpdates = actions.flatMap { it.tierUpdates }
+            applyTierUpdates(allTierUpdates)
 
             stagedStore.clear()
             return StagedCommitOutcome(
@@ -386,6 +389,10 @@ class StagedAuditCommitEngine(
                 runCatching { applyTrackMigrations(completedActionMigrations) }.getOrDefault(0)
             } else {
                 0
+            }
+            val completedTierUpdates = collectFullyCompletedTierUpdates(actions, completedKeys)
+            if (completedTierUpdates.isNotEmpty()) {
+                runCatching { applyTierUpdates(completedTierUpdates) }
             }
             val remaining = pruneCompletedFromActions(actions, completedKeys)
             stagedStore.replaceAll(remaining)
@@ -522,6 +529,56 @@ class StagedAuditCommitEngine(
             }
             if (allOpsCompleted) action.trackMigrations else emptyList()
         }.distinctBy { it.oldTrackId }
+    }
+
+    /**
+     * Applies staged Promote/Demote tier updates to Room `track_elo` rows after their playlist
+     * operations succeed, keeping Rankings & Suggestions consistent with committed Spotify edits.
+     */
+    suspend fun applyTierUpdates(updates: List<TrackTierChangeSpec>): Int {
+        val dao = rankerDao ?: return 0
+        if (updates.isEmpty()) return 0
+        val nowMs = System.currentTimeMillis()
+        // Last update for a given trackId wins if the user staged multiple moves for it.
+        val deduped = linkedMapOf<String, TrackTierChangeSpec>()
+        for (spec in updates) {
+            if (spec.trackId.isNotBlank()) {
+                deduped[spec.trackId] = spec
+            }
+        }
+        var applied = 0
+        for (spec in deduped.values) {
+            dao.updateTrackTier(
+                trackId = spec.trackId,
+                newTier = spec.newTier,
+                tier1Position = spec.newTier1Position,
+                updatedAt = nowMs,
+            )
+            applied += 1
+        }
+        return applied
+    }
+
+    private fun collectFullyCompletedTierUpdates(
+        actions: List<StagedAuditAction>,
+        completedKeys: Set<CompletedOpKey>,
+    ): List<TrackTierChangeSpec> {
+        if (completedKeys.isEmpty()) return emptyList()
+        return actions.flatMap { action ->
+            if (action.tierUpdates.isEmpty()) return@flatMap emptyList()
+            val allOpsCompleted = action.operations.all { op ->
+                val targetKey = when (op.op) {
+                    StagedEditOp.ADD_TO_LIKED_SONGS, StagedEditOp.REMOVE_FROM_LIKED_SONGS -> LIKED_TARGET_KEY
+                    else -> op.targetPlaylistId.orEmpty()
+                }
+                CompletedOpKey(
+                    op = op.op,
+                    targetKey = targetKey,
+                    trackKey = trackIdentityKey(op.track),
+                ) in completedKeys
+            }
+            if (allOpsCompleted) action.tierUpdates else emptyList()
+        }
     }
 
     private data class CompletedOpKey(
