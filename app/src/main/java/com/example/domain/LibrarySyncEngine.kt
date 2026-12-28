@@ -54,6 +54,9 @@ data class LibrarySyncDiff(
     val addedCandidateEntities: List<FavoriteEntityElo> = emptyList(),
     val updatedCandidateEntities: List<FavoriteEntityElo> = emptyList(),
     val removableCandidateEntities: List<FavoriteEntityElo> = emptyList(),
+    val protectedTierLabels: List<String> = emptyList(),
+    val liveFetchedTierCount: Int = 0,
+    val snapshotHitTierCount: Int = 0,
 ) {
     val visibleChangeCount: Int
         get() = addedTracks.size +
@@ -197,6 +200,7 @@ class LibrarySyncEngine(
     suspend fun computeDiffLiveOrCached(
         accessToken: String?,
         settings: AppSettings,
+        protectedPlaylistIds: Set<String> = emptySet(),
         onProgress: suspend (String) -> Unit = {},
         nowMs: Long = System.currentTimeMillis(),
     ): LibrarySyncDiff {
@@ -208,9 +212,12 @@ class LibrarySyncEngine(
         val specs = buildTierSlotSpecs(settings)
         val tierTracksByNumber = linkedMapOf<Int, List<NormalizedTrack>>()
         val failedTiers = mutableListOf<String>()
+        val protectedTierLabels = mutableListOf<String>()
         var hadTransientNetworkError = false
         var firstTransientError: Throwable? = null
         var liveCalls = 0
+        var liveFetchedTierCount = 0
+        var snapshotHitTierCount = 0
         var usedLiveAny = false
 
         for (spec in specs) {
@@ -226,11 +233,19 @@ class LibrarySyncEngine(
                     auditRole = spec.auditRole,
                     isSinglePlaylist = settings.isSinglePlaylistMode,
                     settings = settings,
+                    protectedPlaylistIds = protectedPlaylistIds,
                     priorLiveCount = liveCalls,
                     onProgress = onProgress,
                 )
+                if (fetch.protectedStaged) {
+                    protectedTierLabels.add(spec.label)
+                }
+                if (fetch.snapshotHit) {
+                    snapshotHitTierCount += 1
+                }
                 if (!fetch.fromCache) {
                     liveCalls += 1
+                    liveFetchedTierCount += 1
                     usedLiveAny = true
                 }
                 tierTracksByNumber[spec.tierNumber] = fetch.tracks
@@ -279,7 +294,12 @@ class LibrarySyncEngine(
             existingFavoriteEntities = existingFavorites,
             favoriteEntitiesConfig = settings.favoriteEntitiesConfig,
             nowMs = nowMs,
-        ).copy(hadTransientNetworkFailure = hadTransientNetworkError)
+        ).copy(
+            hadTransientNetworkFailure = hadTransientNetworkError,
+            protectedTierLabels = protectedTierLabels.toList(),
+            liveFetchedTierCount = liveFetchedTierCount,
+            snapshotHitTierCount = snapshotHitTierCount,
+        )
 
         val enabledRules = if (!settings.isSinglePlaylistMode && prelimDiff.addedTracks.isNotEmpty()) {
             settings.modifierRules.map { it.sanitized() }.filter { it.playlistId.isNotBlank() }
@@ -301,6 +321,7 @@ class LibrarySyncEngine(
                     auditRole = null,
                     isSinglePlaylist = false,
                     settings = settings,
+                    protectedPlaylistIds = protectedPlaylistIds,
                     priorLiveCount = liveCalls,
                     onProgress = onProgress,
                 )
@@ -330,7 +351,12 @@ class LibrarySyncEngine(
             existingFavoriteEntities = existingFavorites,
             favoriteEntitiesConfig = settings.favoriteEntitiesConfig,
             nowMs = nowMs,
-        ).copy(hadTransientNetworkFailure = hadTransientNetworkError)
+        ).copy(
+            hadTransientNetworkFailure = hadTransientNetworkError,
+            protectedTierLabels = protectedTierLabels.toList(),
+            liveFetchedTierCount = liveFetchedTierCount,
+            snapshotHitTierCount = snapshotHitTierCount,
+        )
     }
 
     /**
@@ -459,6 +485,8 @@ class LibrarySyncEngine(
     private data class FetchResult(
         val tracks: List<NormalizedTrack>,
         val fromCache: Boolean,
+        val snapshotHit: Boolean = false,
+        val protectedStaged: Boolean = false,
     )
 
     private suspend fun fetchTracks(
@@ -467,6 +495,7 @@ class LibrarySyncEngine(
         auditRole: PlaylistRole?,
         isSinglePlaylist: Boolean,
         settings: AppSettings,
+        protectedPlaylistIds: Set<String> = emptySet(),
         priorLiveCount: Int,
         onProgress: suspend (String) -> Unit,
     ): FetchResult {
@@ -485,17 +514,27 @@ class LibrarySyncEngine(
         }
 
         val cacheKey = cacheStore.playlistKey(playlistId)
-        if (settings.cacheModeEnabled) {
-            val cached = cacheStore.get(cacheKey)
-            if (cached != null) {
-                return FetchResult(tracks = cached.tracks, fromCache = true)
+        val isProtectedByStagedEdits = playlistId in protectedPlaylistIds
+        if (isProtectedByStagedEdits) {
+            val localTracks = cacheStore.get(cacheKey)?.tracks
+                ?: snapshotCache.getLatestCached(playlistId)?.tracks
+            if (localTracks != null) {
+                return FetchResult(
+                    tracks = localTracks,
+                    fromCache = true,
+                    protectedStaged = true,
+                )
             }
         }
 
         if (accessToken.isNullOrBlank()) {
-            val snapshotFallback = snapshotCache.getLatestCached(playlistId)
-            if (snapshotFallback != null) {
-                return FetchResult(tracks = snapshotFallback.tracks, fromCache = true)
+            val cachedFallback = if (settings.cacheModeEnabled) {
+                cacheStore.get(cacheKey)?.tracks ?: snapshotCache.getLatestCached(playlistId)?.tracks
+            } else {
+                snapshotCache.getLatestCached(playlistId)?.tracks
+            }
+            if (cachedFallback != null) {
+                return FetchResult(tracks = cachedFallback, fromCache = true)
             }
             throw IllegalStateException("Spotify is not connected.")
         }
@@ -508,6 +547,8 @@ class LibrarySyncEngine(
             onProgress("Rate limited — waiting ${waitSec}s (retry $attempt/$max)…")
         }
 
+        // Always perform lightweight `snapshot_id` check for unprotected playlists, even in Cache Mode,
+        // so new songs added on Spotify are detected without wiping Cumulative/Liked caches.
         val meta = apiClient.fetchPlaylistMeta(
             accessToken = accessToken,
             playlistId = playlistId,
@@ -517,7 +558,27 @@ class LibrarySyncEngine(
         if (!meta.snapshotId.isNullOrBlank()) {
             val hit = snapshotCache.getIfSnapshotMatches(playlistId, meta.snapshotId)
             if (hit != null) {
-                return FetchResult(tracks = hit.tracks, fromCache = true)
+                if (settings.cacheModeEnabled && cacheStore.get(cacheKey) == null) {
+                    cacheStore.put(
+                        CachedPlaylistEntry(
+                            cacheKey = cacheKey,
+                            playlistName = meta.name ?: hit.playlistName,
+                            tracks = hit.tracks,
+                            pagesFetched = 0,
+                            cachedAtMs = hit.cachedAt,
+                        ),
+                    )
+                }
+                return FetchResult(
+                    tracks = hit.tracks,
+                    fromCache = true,
+                    snapshotHit = true,
+                )
+            }
+        } else if (settings.cacheModeEnabled) {
+            val cached = cacheStore.get(cacheKey)
+            if (cached != null) {
+                return FetchResult(tracks = cached.tracks, fromCache = true)
             }
         }
 

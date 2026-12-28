@@ -1954,7 +1954,7 @@ fun SettingsScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Cache playlists locally so repeated audits & seeds use zero API calls, and stage Audit edits for batched bulk commits to Spotify.",
+                                text = "Cache Cumulative & Liked Songs locally and stage edits for bulk commit. Unprotected Tier playlists still check snapshot_id live when connected.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -2009,28 +2009,47 @@ fun SettingsScreen(
                     HorizontalDivider(color = studio.border)
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
                             text = "${state.cacheSummary.playlistCount} playlists cached · ${state.cacheSummary.totalTracks} tracks · Updated ${formatTimestamp(state.cacheSummary.lastUpdatedMs)}",
                             style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        OutlinedButton(
-                            onClick = { viewModel.clearCachedPlaylists() },
-                            enabled = state.cacheSummary.playlistCount > 0,
-                            border = BorderStroke(1.dp, studio.borderStrong),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.testTag("clear_cache_button"),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Clear", style = MaterialTheme.typography.labelMedium)
+                            OutlinedButton(
+                                onClick = { viewModel.clearCachedTierPlaylists() },
+                                enabled = !state.settings.isSinglePlaylistMode || state.cacheSummary.playlistCount > 0,
+                                border = BorderStroke(1.dp, studio.borderStrong),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("clear_tiers_cache_button"),
+                            ) {
+                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Clear Tiers", style = MaterialTheme.typography.labelMedium)
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.clearCachedPlaylists() },
+                                enabled = state.cacheSummary.playlistCount > 0,
+                                border = BorderStroke(1.dp, studio.borderStrong),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("clear_cache_button"),
+                            ) {
+                                Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Clear All", style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
                 }

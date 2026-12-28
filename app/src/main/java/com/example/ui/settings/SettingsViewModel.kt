@@ -603,6 +603,25 @@ class SettingsViewModel(
         }
     }
 
+    fun clearCachedTierPlaylists() {
+        viewModelScope.launch {
+            val settings = container.settingsStore.current()
+            val clean = settings.playlistConfig.sanitized()
+            val tierIds = buildList {
+                if (clean.tier1Id.isNotBlank()) add(clean.tier1Id)
+                if (settings.tierCount >= 2 && clean.tier2Id.isNotBlank()) add(clean.tier2Id)
+                if (settings.tierCount >= 3 && clean.tier3Id.isNotBlank()) add(clean.tier3Id)
+                if (settings.tierCount >= 4 && clean.tier4Id.isNotBlank()) add(clean.tier4Id)
+            }.distinct()
+            for (pid in tierIds) {
+                container.cacheStore.remove(container.cacheStore.playlistKey(pid))
+                container.snapshotCache.invalidate(pid)
+            }
+            val count = tierIds.size
+            emitStatus("Cleared $count cached Tier playlist${if (count == 1) "" else "s"} — Cumulative & Liked Songs preserved.")
+        }
+    }
+
     fun clearCachedPlaylists() {
         viewModelScope.launch {
             container.cacheStore.clearAll()

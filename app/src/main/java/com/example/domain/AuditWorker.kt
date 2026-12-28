@@ -75,6 +75,8 @@ class AuditWorker(
             cacheModeEnabled = settings.cacheModeEnabled,
             mockDevModeEnabled = settings.mockDevModeEnabled,
             skipLikedSongsAudit = settings.skipLikedSongsAudit,
+            auditTiersOnly = settings.auditTiersOnly,
+            protectedPlaylistIds = container.stagedAuditCommitStore.protectedPlaylistIds(),
             onProgress = { progress ->
                 setProgress(
                     workDataOf(

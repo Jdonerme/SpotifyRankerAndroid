@@ -37,6 +37,7 @@ data class AppSettings(
     val driveBackupConfig: DriveBackupConfig = DriveBackupConfig(),
     val cacheModeEnabled: Boolean = false,
     val skipLikedSongsAudit: Boolean = false,
+    val auditTiersOnly: Boolean = false,
     val mockDevModeEnabled: Boolean = false,
     val freezeLocalDb: Boolean = false,
     val showSecondaryStats: Boolean = false,
@@ -123,6 +124,7 @@ class AppSettingsStore(
 
         val CACHE_MODE_ENABLED = booleanPreferencesKey("developer_cache_mode")
         val SKIP_LIKED_SONGS_AUDIT = booleanPreferencesKey("skip_liked_songs_audit")
+        val AUDIT_TIERS_ONLY = booleanPreferencesKey("audit_tiers_only")
         val MOCK_DEV_MODE_ENABLED = booleanPreferencesKey("offline_mock_dev_mode")
         val FREEZE_LOCAL_DB = booleanPreferencesKey("freeze_local_db")
         val SHOW_SECONDARY_STATS = booleanPreferencesKey("leaderboard_show_secondary_stats")
@@ -291,6 +293,7 @@ class AppSettingsStore(
             ),
             cacheModeEnabled = prefs[Keys.CACHE_MODE_ENABLED] ?: false,
             skipLikedSongsAudit = prefs[Keys.SKIP_LIKED_SONGS_AUDIT] ?: false,
+            auditTiersOnly = prefs[Keys.AUDIT_TIERS_ONLY] ?: false,
             mockDevModeEnabled = prefs[Keys.MOCK_DEV_MODE_ENABLED] ?: false,
             freezeLocalDb = prefs[Keys.FREEZE_LOCAL_DB] ?: false,
             showSecondaryStats = prefs[Keys.SHOW_SECONDARY_STATS] ?: false,
@@ -445,6 +448,10 @@ class AppSettingsStore(
 
     suspend fun setSkipLikedSongsAudit(skip: Boolean) {
         context.settingsDataStore.edit { it[Keys.SKIP_LIKED_SONGS_AUDIT] = skip }
+    }
+
+    suspend fun setAuditTiersOnly(tiersOnly: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AUDIT_TIERS_ONLY] = tiersOnly }
     }
 
     suspend fun setMockDevModeEnabled(enabled: Boolean) {

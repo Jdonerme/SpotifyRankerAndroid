@@ -110,14 +110,22 @@ data class AuditCompleteness(
     val cumulative12: Boolean = false,
     val cumulative13Configured: Boolean = true,
     val cumulative13: Boolean = false,
+    val cumulativeSkipped: Boolean = false,
     val likedSongsSkipped: Boolean = false,
     val likedSongs: Boolean = false,
 ) {
-    val isFullAudit: Boolean
+    val allActiveTiersComplete: Boolean
         get() = tier1 &&
             (activeTierCount < 2 || tier2) &&
             (activeTierCount < 3 || tier3) &&
-            (activeTierCount < 4 || !tier4Configured || tier4) &&
+            (activeTierCount < 4 || !tier4Configured || tier4)
+
+    val isTierOnlyAudit: Boolean
+        get() = cumulativeSkipped && allActiveTiersComplete
+
+    val isFullAudit: Boolean
+        get() = allActiveTiersComplete &&
+            !cumulativeSkipped &&
             (!cumulative12Configured || cumulative12) &&
             (!cumulative13Configured || cumulative13) &&
             (likedSongsSkipped || likedSongs)

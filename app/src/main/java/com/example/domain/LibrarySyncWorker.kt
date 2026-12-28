@@ -114,9 +114,11 @@ class LibrarySyncWorker(
         }
 
         return try {
+            val protectedIds = container.stagedAuditCommitStore.protectedPlaylistIds()
             val diff = container.librarySyncEngine.computeDiffLiveOrCached(
                 accessToken = token,
                 settings = settings,
+                protectedPlaylistIds = protectedIds,
                 onProgress = { label ->
                     setProgress(workDataOf(KEY_PROGRESS to label))
                     runCatching {
@@ -142,8 +144,17 @@ class LibrarySyncWorker(
             }
 
             if (!diff.hasAnyChanges) {
-                val msg = diff.removalsBlockedReason
-                    ?: "Rankings DB is already up to date with your Tier playlists."
+                val baseMsg = diff.removalsBlockedReason
+                    ?: when {
+                        diff.liveFetchedTierCount == 0 && diff.snapshotHitTierCount > 0 ->
+                            "Rankings DB is up to date (Tier snapshots unchanged · 0 pages)."
+                        else -> "Rankings DB is already up to date with your Tier playlists."
+                    }
+                val msg = if (diff.protectedTierLabels.isNotEmpty() && diff.removalsBlockedReason == null) {
+                    "$baseMsg ${diff.protectedTierLabels.joinToString(", ")} kept local (staged edits pending)."
+                } else {
+                    baseMsg
+                }
                 container.librarySyncEventHolder.publishUpToDate(msg)
             } else {
                 container.librarySyncEventHolder.publishDiff(diff)

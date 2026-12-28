@@ -53,14 +53,17 @@ class PlaylistAuditor(
         cacheModeEnabled: Boolean,
         mockDevModeEnabled: Boolean = false,
         skipLikedSongsAudit: Boolean = false,
+        auditTiersOnly: Boolean = false,
+        protectedPlaylistIds: Set<String> = emptySet(),
         onProgress: suspend (AuditProgress) -> Unit,
     ): AuditRunOutcome {
         val clean = config.sanitized()
         val activeTiers = tierCount.coerceIn(2, 4)
         val hasTier3 = activeTiers >= 3
         val hasTier4 = activeTiers >= 4 && clean.tier4Id.isNotBlank()
-        val hasCum12 = activeTiers >= 2 && clean.cumulative12Id.isNotBlank()
-        val hasCum13 = activeTiers >= 3 && clean.cumulative13Id.isNotBlank()
+        val hasCum12 = !auditTiersOnly && activeTiers >= 2 && clean.cumulative12Id.isNotBlank()
+        val hasCum13 = !auditTiersOnly && activeTiers >= 3 && clean.cumulative13Id.isNotBlank()
+        val effectiveSkipLiked = auditTiersOnly || skipLikedSongsAudit
 
         data class FetchSpec(
             val role: PlaylistRole,
@@ -83,7 +86,7 @@ class PlaylistAuditor(
             if (hasTier4) {
                 add(FetchSpec(PlaylistRole.TIER_4, clean.tier4Id))
             }
-            if (!skipLikedSongsAudit) {
+            if (!effectiveSkipLiked) {
                 add(FetchSpec(PlaylistRole.LIKED_SONGS, null, isLiked = true))
             }
         }
@@ -135,10 +138,26 @@ class PlaylistAuditor(
                 cacheStore.playlistKey(spec.playlistId!!)
             }
 
-            val cachedEntry = if (cacheModeEnabled) cacheStore.get(cacheKey) else null
+            val isTierPlaylist = !spec.isLiked &&
+                spec.role != PlaylistRole.CUMULATIVE_12 &&
+                spec.role != PlaylistRole.CUMULATIVE_13
+            val isProtectedStaged = !spec.isLiked &&
+                spec.playlistId != null &&
+                spec.playlistId in protectedPlaylistIds
+            // Keep staged-dirty playlists strictly local; for unprotected Tier playlists in Cache Mode,
+            // run the lightweight snapshot_id check whenever connected so new songs are still detected.
+            val useLocalCacheDirectly = isProtectedStaged ||
+                (cacheModeEnabled && (!isTierPlaylist || accessToken.isNullOrBlank()))
+
+            val cachedEntry = if (useLocalCacheDirectly) {
+                cacheStore.get(cacheKey)
+            } else {
+                null
+            }
             if (cachedEntry != null) {
                 cachedPlaylistCount += 1
                 completedCount += 1
+                val note = if (isProtectedStaged) "staged edits kept local" else "cached"
                 fetchedSlots[spec.role] = FetchedSlot(
                     role = spec.role,
                     playlistId = spec.playlistId,
@@ -146,11 +165,11 @@ class PlaylistAuditor(
                     tracks = cachedEntry.tracks,
                     pagesFetched = cachedEntry.pagesFetched,
                     status = PlaylistFetchStatus.COMPLETED_CACHED,
-                    statusNote = "cached",
+                    statusNote = note,
                 )
                 onProgress(
                     AuditProgress(
-                        currentLabel = "${spec.role.displayRole} (cached)",
+                        currentLabel = "${spec.role.displayRole} ($note)",
                         currentPage = cachedEntry.pagesFetched,
                         currentTracks = cachedEntry.tracks.size,
                         completedPlaylists = completedCount,
@@ -214,6 +233,17 @@ class PlaylistAuditor(
                     )
                     if (snapshotHit != null) {
                         val resolvedName = playlistMeta.name ?: snapshotHit.playlistName
+                        if (cacheModeEnabled && cacheStore.get(cacheKey) == null) {
+                            cacheStore.put(
+                                CachedPlaylistEntry(
+                                    cacheKey = cacheKey,
+                                    playlistName = resolvedName,
+                                    tracks = snapshotHit.tracks,
+                                    pagesFetched = 0,
+                                    cachedAtMs = snapshotHit.cachedAt,
+                                ),
+                            )
+                        }
                         cachedPlaylistCount += 1
                         completedCount += 1
                         fetchedSlots[spec.role] = FetchedSlot(
@@ -367,6 +397,7 @@ class PlaylistAuditor(
             cachedPlaylistCount = cachedPlaylistCount,
             livePlaylistCount = livePlaylistCount,
             skipLikedSongsAudit = skipLikedSongsAudit,
+            auditTiersOnly = auditTiersOnly,
         )
         return AuditRunOutcome(
             result = result,
@@ -382,6 +413,7 @@ class PlaylistAuditor(
         cachedPlaylistCount: Int,
         livePlaylistCount: Int,
         skipLikedSongsAudit: Boolean = false,
+        auditTiersOnly: Boolean = false,
     ): AuditResult {
         fun isComplete(role: PlaylistRole): Boolean {
             val s = fetchedSlots[role]?.status
@@ -392,6 +424,7 @@ class PlaylistAuditor(
         val tier4Configured = activeTierCount >= 4 && config.tier4Id.isNotBlank()
         val cum12Configured = activeTierCount >= 2 && config.cumulative12Id.isNotBlank()
         val cum13Configured = activeTierCount >= 3 && config.cumulative13Id.isNotBlank()
+        val effectiveSkipLiked = auditTiersOnly || skipLikedSongsAudit
         val completeness = AuditCompleteness(
             activeTierCount = activeTierCount,
             tier1 = isComplete(PlaylistRole.TIER_1),
@@ -400,11 +433,12 @@ class PlaylistAuditor(
             tier4Configured = tier4Configured,
             tier4 = tier4Configured && isComplete(PlaylistRole.TIER_4),
             cumulative12Configured = cum12Configured,
-            cumulative12 = cum12Configured && isComplete(PlaylistRole.CUMULATIVE_12),
+            cumulative12 = !auditTiersOnly && cum12Configured && isComplete(PlaylistRole.CUMULATIVE_12),
             cumulative13Configured = cum13Configured,
-            cumulative13 = cum13Configured && isComplete(PlaylistRole.CUMULATIVE_13),
-            likedSongsSkipped = skipLikedSongsAudit,
-            likedSongs = !skipLikedSongsAudit && isComplete(PlaylistRole.LIKED_SONGS),
+            cumulative13 = !auditTiersOnly && cum13Configured && isComplete(PlaylistRole.CUMULATIVE_13),
+            cumulativeSkipped = auditTiersOnly,
+            likedSongsSkipped = effectiveSkipLiked,
+            likedSongs = !effectiveSkipLiked && isComplete(PlaylistRole.LIKED_SONGS),
         )
 
         val tier1Tracks = fetchedSlots[PlaylistRole.TIER_1]?.tracks.orEmpty()
@@ -656,7 +690,18 @@ class PlaylistAuditor(
                     status = PlaylistFetchStatus.SKIPPED_UNCONFIGURED,
                     statusNote = "skipped",
                 )
-                role == PlaylistRole.LIKED_SONGS && skipLikedSongsAudit -> PlaylistManifestEntry(
+                (role == PlaylistRole.CUMULATIVE_12 || role == PlaylistRole.CUMULATIVE_13) && auditTiersOnly -> PlaylistManifestEntry(
+                    roleKey = role.key,
+                    roleName = role.displayRole,
+                    displayLabel = role.displayRole,
+                    ruleSummary = role.ruleSummary,
+                    playlistId = id?.takeIf { it.isNotBlank() },
+                    trackCount = 0,
+                    pagesFetched = 0,
+                    status = PlaylistFetchStatus.SKIPPED_UNCONFIGURED,
+                    statusNote = "skipped (Tier-only)",
+                )
+                role == PlaylistRole.LIKED_SONGS && effectiveSkipLiked -> PlaylistManifestEntry(
                     roleKey = role.key,
                     roleName = role.displayRole,
                     displayLabel = role.displayRole,
@@ -665,7 +710,7 @@ class PlaylistAuditor(
                     trackCount = 0,
                     pagesFetched = 0,
                     status = PlaylistFetchStatus.SKIPPED_UNCONFIGURED,
-                    statusNote = "skipped in settings",
+                    statusNote = if (auditTiersOnly) "skipped (Tier-only)" else "skipped in settings",
                 )
                 slot != null -> {
                     if (slot.status == PlaylistFetchStatus.PARTIAL) {
@@ -838,7 +883,13 @@ class PlaylistAuditor(
                 appendLine("# Spotify Ranker — Playlist Audit Report")
                 appendLine()
                 appendLine("- **Audited:** $dateStr")
-                appendLine("- **Status:** ${if (result.isPartial) "Partial Audit" else "Full Audit"}")
+                val statusText = when {
+                    result.completeness.isTierOnlyAudit && result.incompletePlaylists.isEmpty() ->
+                        "Tier-Only Audit (Cumulative & Liked skipped)"
+                    result.isPartial -> "Partial Audit"
+                    else -> "Full Audit"
+                }
+                appendLine("- **Status:** $statusText")
                 appendLine(
                     "- **Summary:** ${result.missingFromCumulative.size} Missing · " +
                         "${result.extraInCumulative.size} Extra · " +

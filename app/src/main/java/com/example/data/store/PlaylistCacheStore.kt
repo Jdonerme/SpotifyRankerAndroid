@@ -115,6 +115,14 @@ class PlaylistCacheStore(
         result
     }
 
+    suspend fun remove(cacheKey: String) = withContext(Dispatchers.IO) {
+        val file = fileForKey(cacheKey)
+        if (file.exists()) {
+            file.delete()
+        }
+        _summary.value = computeSummarySync()
+    }
+
     suspend fun clearAll() = withContext(Dispatchers.IO) {
         cacheDir.listFiles()?.forEach { file ->
             if (file.isFile && file.name.endsWith(".json")) {

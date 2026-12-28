@@ -290,6 +290,7 @@ fun AuditScreen(
                     AuditControlCard(
                         state = state,
                         onRunAudit = triggerAudit,
+                        onSetAuditTiersOnly = { viewModel.setAuditTiersOnly(it) },
                         onNavigateToSettings = onNavigateToSettings,
                     )
                 }
@@ -352,8 +353,43 @@ fun AuditScreen(
                     )
                 }
 
-                // Partial Audit Callout
-                if (result.isPartial) {
+                // Intentional Tier-Only Check Callout vs. Unexpected Partial Audit Callout
+                val isIntentionalTierOnly = result.completeness.isTierOnlyAudit && result.incompletePlaylists.isEmpty()
+                if (isIntentionalTierOnly) {
+                    item(key = "tier_only_callout") {
+                        StudioCard(
+                            containerColor = studio.skyContainer,
+                            borderColor = studio.sky.copy(alpha = 0.45f),
+                            contentPadding = 14.dp,
+                            modifier = Modifier.testTag("audit_tier_only_info_card"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.FactCheck,
+                                    contentDescription = "Tier-only check completed",
+                                    tint = studio.sky,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Column {
+                                    Text(
+                                        text = "Tier-Only Check (Cumulative & Liked Skipped)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = studio.sky,
+                                    )
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Text(
+                                        text = "Checked active Tier playlists for cross-tier duplicates, version matches, and album upgrades. Cumulative playlists and Liked Songs were skipped on purpose.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else if (result.isPartial) {
                     item(key = "partial_callout") {
                         StudioCard(
                             containerColor = studio.amberContainer,
@@ -528,35 +564,42 @@ fun AuditScreen(
                     )
                 } else if (showExactEmpty) {
                     item(key = "clean_state") {
+                        val isCleanTierOnly = result.completeness.isTierOnlyAudit && result.incompletePlaylists.isEmpty()
+                        val showAmberWarning = result.isPartial && !isCleanTierOnly
                         StudioCard(contentPadding = 20.dp) {
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 Icon(
-                                    imageVector = if (result.isPartial) Icons.Rounded.WarningAmber else Icons.Outlined.CheckCircle,
+                                    imageVector = if (showAmberWarning) Icons.Rounded.WarningAmber else Icons.Outlined.CheckCircle,
                                     contentDescription = null,
-                                    tint = if (result.isPartial) studio.amber else studio.emerald,
+                                    tint = if (showAmberWarning) studio.amber else studio.emerald,
                                     modifier = Modifier.size(36.dp),
                                 )
                                 Spacer(modifier = Modifier.height(10.dp))
                                 Text(
-                                    text = if (result.isPartial) {
-                                        "Partial Audit — No Discrepancies Found So Far"
-                                    } else {
-                                        "All Playlists Synced"
+                                    text = when {
+                                        isCleanTierOnly -> "Tier Playlists Clean"
+                                        result.isPartial -> "Partial Audit — No Discrepancies Found So Far"
+                                        else -> "All Playlists Synced"
                                     },
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = if (result.isPartial) {
-                                        "Completed checks are clean, but some playlists were not fully fetched."
-                                    } else if (result.versionDuplicates.isNotEmpty()) {
-                                        "Zero exact discrepancies. Review ${result.versionDuplicates.size} same-recording version matches in the Version Matches tab."
-                                    } else {
-                                        "Every configured Tier, Cumulative playlist, and Liked Songs superset is consistent."
+                                    text = when {
+                                        isCleanTierOnly && result.versionDuplicates.isNotEmpty() ->
+                                            "Zero exact cross-tier duplicates. Review ${result.versionDuplicates.size} same-recording version matches in the Version Matches tab."
+                                        isCleanTierOnly ->
+                                            "Zero exact cross-tier duplicates across your active Tier playlists. Switch to Full Audit anytime to check Cumulative playlists & Liked Songs."
+                                        result.isPartial ->
+                                            "Completed checks are clean, but some playlists were not fully fetched."
+                                        result.versionDuplicates.isNotEmpty() ->
+                                            "Zero exact discrepancies. Review ${result.versionDuplicates.size} same-recording version matches in the Version Matches tab."
+                                        else ->
+                                            "Every configured Tier, Cumulative playlist, and Liked Songs superset is consistent."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -738,10 +781,12 @@ fun AuditScreen(
 private fun AuditControlCard(
     state: AuditUiState,
     onRunAudit: () -> Unit,
+    onSetAuditTiersOnly: (Boolean) -> Unit,
     onNavigateToSettings: () -> Unit,
 ) {
     val studio = LocalStudioColors.current
     val isMockMode = state.settings.mockDevModeEnabled
+    val isTiersOnly = state.settings.auditTiersOnly
     val canRunFromCache = state.settings.cacheModeEnabled && state.cacheSummary.playlistCount > 0
     val canRun = isMockMode || state.authState.isConnected || canRunFromCache
 
@@ -773,7 +818,7 @@ private fun AuditControlCard(
                     text = when {
                         isMockMode -> "Deterministic mock playlists · 0 Spotify API calls"
                         state.settings.cacheModeEnabled ->
-                            "Developer Cache Mode ON · ${state.cacheSummary.playlistCount} cached · edits stage for bulk commit"
+                            "Cache Mode ON · ${state.cacheSummary.playlistCount} cached · Tiers check snapshots live"
                         else -> "Live 2026 Spotify API · snapshot_id cached · 150ms paced"
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -794,7 +839,63 @@ private fun AuditControlCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Quick Audit Scope Toggle (Full Audit vs. fast Tiers Only)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilterChip(
+                selected = !isTiersOnly,
+                onClick = { onSetAuditTiersOnly(false) },
+                enabled = !state.isRunning,
+                label = {
+                    Text(
+                        text = "Full Audit",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = studio.emeraldContainer,
+                    selectedLabelColor = studio.emerald,
+                ),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("audit_scope_full_chip"),
+            )
+            FilterChip(
+                selected = isTiersOnly,
+                onClick = { onSetAuditTiersOnly(true) },
+                enabled = !state.isRunning,
+                label = {
+                    Text(
+                        text = "Tiers Only",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = studio.skyContainer,
+                    selectedLabelColor = studio.sky,
+                ),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("audit_scope_tiers_only_chip"),
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = if (isTiersOnly) {
+                "Checks Tiers 1–${state.settings.tierCount} only — skips Cumulative & Liked Songs."
+            } else {
+                "Checks Tiers, Cumulative playlists${if (state.settings.skipLikedSongsAudit) "" else ", and Liked Songs"}."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
 
         if (canRun) {
             Button(
@@ -824,8 +925,14 @@ private fun AuditControlCard(
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
+                    val runLabel = when {
+                        isMockMode && isTiersOnly -> "Run Mock Tier-Only Audit (0 API Calls)"
+                        isMockMode -> "Run Mock Audit (0 API Calls)"
+                        isTiersOnly -> "Run Tier-Only Audit"
+                        else -> "Run Audit"
+                    }
                     Text(
-                        text = if (isMockMode) "Run Mock Audit (0 API Calls)" else "Run Audit",
+                        text = runLabel,
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }

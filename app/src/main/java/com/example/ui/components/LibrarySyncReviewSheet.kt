@@ -263,12 +263,21 @@ fun LibrarySyncReviewSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (diff.usedCachedDataOnly) {
+                val sourceBadge = when {
+                    diff.liveFetchedTierCount > 0 ->
+                        "${diff.liveFetchedTierCount} tier${if (diff.liveFetchedTierCount == 1) "" else "s"} live" to studio.emerald
+                    diff.snapshotHitTierCount > 0 ->
+                        "Snapshot cached" to studio.sky
+                    diff.usedCachedDataOnly ->
+                        "Cached · 0 API" to studio.sky
+                    else -> null
+                }
+                if (sourceBadge != null) {
                     Spacer(modifier = Modifier.width(8.dp))
                     SyncDeltaChip(
-                        label = "Cached · 0 API",
-                        accentColor = studio.sky,
-                        containerColor = studio.skyContainer,
+                        label = sourceBadge.first,
+                        accentColor = sourceBadge.second,
+                        containerColor = if (sourceBadge.second == studio.emerald) studio.emeraldContainer else studio.skyContainer,
                     )
                 }
             }
@@ -306,6 +315,13 @@ fun LibrarySyncReviewSheet(
                 SyncWarningBanner(
                     title = "Local Room DB Frozen",
                     body = "Disable \"Freeze Local Room DB\" in Settings before applying Library Sync changes.",
+                )
+            }
+
+            if (diff.protectedTierLabels.isNotEmpty()) {
+                SyncWarningBanner(
+                    title = "Staged Edits Protected",
+                    body = "${diff.protectedTierLabels.joinToString(", ")} kept local because staged edits are pending. Commit or undo staged edits to refresh from Spotify.",
                 )
             }
 

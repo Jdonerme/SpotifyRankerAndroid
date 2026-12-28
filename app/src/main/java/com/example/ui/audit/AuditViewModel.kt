@@ -210,7 +210,7 @@ class AuditViewModel(
     ) { snapshot, settings, trackCount, _, _ ->
         Triple(snapshot.result, settings, trackCount)
     }.mapLatest { (auditResult, settings, trackCount) ->
-        if (auditResult == null || auditResult.isPartial || settings.isSinglePlaylistMode || trackCount == 0) {
+        if (auditResult == null || !auditResult.completeness.allActiveTiersComplete || settings.isSinglePlaylistMode || trackCount == 0) {
             null
         } else {
             runCatching {
@@ -347,6 +347,12 @@ class AuditViewModel(
                 appContext,
                 allowOffline = currentSettings.cacheModeEnabled || currentSettings.mockDevModeEnabled,
             )
+        }
+    }
+
+    fun setAuditTiersOnly(tiersOnly: Boolean) {
+        viewModelScope.launch {
+            container.settingsStore.setAuditTiersOnly(tiersOnly)
         }
     }
 

@@ -109,10 +109,28 @@ class StagedAuditCommitStore(
         _actions.value = newActions
     }
 
+    fun protectedPlaylistIds(): Set<String> = collectProtectedPlaylistIds(_actions.value)
+
     private fun loadSync(): List<StagedAuditAction> {
         if (!queueFile.exists()) return emptyList()
         return runCatching {
             adapter.fromJson(queueFile.readText())?.actions.orEmpty()
         }.getOrDefault(emptyList())
+    }
+
+    companion object {
+        fun collectProtectedPlaylistIds(actions: List<StagedAuditAction>): Set<String> {
+            if (actions.isEmpty()) return emptySet()
+            val ids = linkedSetOf<String>()
+            for (action in actions) {
+                for (op in action.operations) {
+                    val pid = op.targetPlaylistId?.trim().orEmpty()
+                    if (pid.isNotEmpty()) {
+                        ids.add(pid)
+                    }
+                }
+            }
+            return ids
+        }
     }
 }
