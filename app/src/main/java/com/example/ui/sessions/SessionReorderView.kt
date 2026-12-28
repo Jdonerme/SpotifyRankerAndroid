@@ -204,11 +204,21 @@ fun SessionReorderView(
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onBackground,
                     )
+                    val anchorCount = arena.reorderAnchorTrackIds.size
+                    val sessionSongCount = (arena.reorderTracks.size - anchorCount).coerceAtLeast(0)
                     Text(
                         text = if (isPostCard) {
-                            "Drag handles to refine · starts sorted by Pure Elo"
+                            if (anchorCount > 0) {
+                                "Drag handles to refine · $anchorCount read-only ${if (anchorCount == 1) "anchor" else "anchors"} pinned"
+                            } else {
+                                "Drag handles to refine · starts sorted by Pure Elo"
+                            }
                         } else {
-                            "Rank #1 (best) to #${arena.reorderTracks.size} · converts to balanced pairwise Elo"
+                            if (anchorCount > 0) {
+                                "Rank $sessionSongCount session songs around $anchorCount locked ${if (anchorCount == 1) "anchor" else "anchors"}"
+                            } else {
+                                "Rank #1 (best) to #${arena.reorderTracks.size} · converts to balanced pairwise Elo"
+                            }
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -351,8 +361,13 @@ fun SessionReorderView(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
+                            val anchorCount = arena.reorderAnchorTrackIds.size
+                            val sessionSongCount = (displayTracks.size - anchorCount).coerceAtLeast(0)
                             val summaryText = buildString {
-                                append("${displayTracks.size} songs")
+                                append("$sessionSongCount ${if (sessionSongCount == 1) "song" else "songs"}")
+                                if (anchorCount > 0) {
+                                    append(" + $anchorCount ${if (anchorCount == 1) "anchor" else "anchors"}")
+                                }
                                 if (isPostCard) {
                                     if (!stats.hasChanges) {
                                         append(" · 0 swaps")
@@ -373,6 +388,7 @@ fun SessionReorderView(
                                 color = when {
                                     stats.reversedCardFlipsCount > 0 -> studio.amber
                                     stats.hasChanges -> studio.emerald
+                                    anchorCount > 0 -> studio.sky
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                                 maxLines = 1,
@@ -394,6 +410,14 @@ fun SessionReorderView(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
+                            } else if (anchorCount > 0) {
+                                Text(
+                                    text = "Anchors stay Elo-locked & don't count as matches",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = studio.muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                         AnimatedVisibility(
@@ -458,13 +482,15 @@ fun SessionReorderView(
                         ) { index, track ->
                             val isDragging = dragController.draggingKey == track.trackId
                             val posDelta = stats.positionDeltaByTrackId[track.trackId] ?: 0
-                            val isFlipped = isPostCard && track.trackId in stats.flippedTrackIds
+                            val isAnchor = track.trackId in arena.reorderAnchorTrackIds
+                            val isFlipped = isPostCard && !isAnchor && track.trackId in stats.flippedTrackIds
 
                             DraggableSessionTrackCard(
                                 rank = index + 1,
                                 track = track,
                                 positionDelta = posDelta,
                                 isFlipped = isFlipped,
+                                isAnchor = isAnchor,
                                 isDragging = false,
                                 isHiddenPlaceholder = isDragging,
                                 modifier = if (dragController.isDragging && !isDragging) Modifier.animateItem() else Modifier,
@@ -477,12 +503,14 @@ fun SessionReorderView(
                         modifier = Modifier.padding(horizontal = 16.dp),
                     ) { activeTrack, displayIndex ->
                         val posDelta = stats.positionDeltaByTrackId[activeTrack.trackId] ?: 0
-                        val isFlipped = isPostCard && activeTrack.trackId in stats.flippedTrackIds
+                        val isAnchor = activeTrack.trackId in arena.reorderAnchorTrackIds
+                        val isFlipped = isPostCard && !isAnchor && activeTrack.trackId in stats.flippedTrackIds
                         DraggableSessionTrackCard(
                             rank = displayIndex + 1,
                             track = activeTrack,
                             positionDelta = posDelta,
                             isFlipped = isFlipped,
+                            isAnchor = isAnchor,
                             isDragging = true,
                         )
                     }
@@ -560,6 +588,7 @@ private fun DraggableSessionTrackCard(
     track: TrackEloEntity,
     positionDelta: Int,
     isFlipped: Boolean,
+    isAnchor: Boolean = false,
     isDragging: Boolean,
     isHiddenPlaceholder: Boolean = false,
     modifier: Modifier = Modifier,
@@ -568,7 +597,8 @@ private fun DraggableSessionTrackCard(
 
     val borderColor by animateColorAsState(
         targetValue = when {
-            isDragging -> studio.emerald
+            isDragging -> if (isAnchor) studio.sky else studio.emerald
+            isAnchor -> studio.sky.copy(alpha = 0.55f)
             isFlipped -> studio.amber.copy(alpha = 0.65f)
             positionDelta != 0 -> studio.emerald.copy(alpha = 0.45f)
             else -> studio.borderStrong
@@ -576,7 +606,11 @@ private fun DraggableSessionTrackCard(
         label = "session_drag_border",
     )
     val containerColor by animateColorAsState(
-        targetValue = if (isDragging) studio.surfaceElevated else MaterialTheme.colorScheme.surface,
+        targetValue = when {
+            isDragging -> studio.surfaceElevated
+            isAnchor -> studio.skyContainer.copy(alpha = 0.22f)
+            else -> MaterialTheme.colorScheme.surface
+        },
         label = "session_drag_bg",
     )
 
@@ -610,18 +644,26 @@ private fun DraggableSessionTrackCard(
                 Icon(
                     imageVector = Icons.Rounded.DragIndicator,
                     contentDescription = "Drag to reorder ${track.title}",
-                    tint = if (isDragging) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = when {
+                        isDragging -> if (isAnchor) studio.sky else studio.emerald
+                        isAnchor -> studio.sky
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     modifier = Modifier.size(20.dp),
                 )
             }
 
             Text(
-                text = "#$rank",
+                text = if (isAnchor) "REF" else "#$rank",
                 style = MonoTabularStyle.copy(
                     fontSize = MaterialTheme.typography.labelMedium.fontSize,
                     fontWeight = FontWeight.Bold,
                 ),
-                color = if (rank == 1 || isDragging) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = when {
+                    isAnchor -> studio.sky
+                    rank == 1 || isDragging -> studio.emerald
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
                 textAlign = TextAlign.Start,
                 maxLines = 1,
                 modifier = Modifier.widthIn(min = 32.dp),
@@ -660,7 +702,21 @@ private fun DraggableSessionTrackCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (isFlipped) {
+                    if (isAnchor) {
+                        Surface(
+                            color = studio.skyContainer,
+                            border = BorderStroke(1.dp, studio.sky.copy(alpha = 0.45f)),
+                            shape = MaterialTheme.shapes.extraSmall,
+                            modifier = Modifier.testTag("session_anchor_badge_${track.trackId}"),
+                        ) {
+                            Text(
+                                text = "Anchor",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = studio.sky,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    } else if (isFlipped) {
                         Surface(
                             color = studio.amberContainer,
                             border = BorderStroke(1.dp, studio.amber.copy(alpha = 0.4f)),
@@ -686,9 +742,15 @@ private fun DraggableSessionTrackCard(
                         fontSize = MaterialTheme.typography.labelLarge.fontSize,
                         fontWeight = FontWeight.Bold,
                     ),
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = if (isAnchor) studio.sky else MaterialTheme.colorScheme.onSurface,
                 )
-                if (positionDelta != 0) {
+                if (isAnchor) {
+                    Text(
+                        text = "Elo locked",
+                        style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                        color = studio.sky.copy(alpha = 0.85f),
+                    )
+                } else if (positionDelta != 0) {
                     val deltaColor = if (positionDelta > 0) studio.emerald else studio.sky
                     val arrow = if (positionDelta > 0) "↑" else "↓"
                     Text(

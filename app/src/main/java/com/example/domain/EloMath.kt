@@ -243,9 +243,13 @@ object EloMath {
     }
 
     /**
-     * Converts a ranked ordering of 3-7 tracks into balanced pairwise Elo updates.
-     * Scales each pairwise K-factor by 1/(n-1) so ordering a full session has the same rating
-     * magnitude as a single high-signal comparison per track without over-inflating ratings.
+     * Converts a ranked ordering of tracks into balanced pairwise Elo updates.
+     * Scales each track's pairwise K-factor by `1 / activePairsForTrack` so ordering a full session
+     * has the same rating magnitude as a single high-signal comparison per track without over-inflating ratings.
+     *
+     * Any track IDs listed in [readOnlyAnchorIds] act as fixed reference pins: session tracks gain/lose
+     * Elo relative to them, while anchors keep their exact Elo, RD, matchCount, and Recent Form untouched
+     * (and are omitted from [OrderedRankingResult.updatedTracks]).
      */
     fun evaluateOrderedList(
         orderedTracks: List<TrackEloEntity>,
@@ -255,58 +259,115 @@ object EloMath {
         overplayThreshold: Int = 5,
         overplayLossShieldPct: Double = 0.0,
         recentFormsByTrackId: Map<String, TrackRecentForm> = emptyMap(),
+        readOnlyAnchorIds: Set<String> = emptySet(),
     ): OrderedRankingResult {
         val n = orderedTracks.size
         if (n < 2) {
-            return OrderedRankingResult(orderedTracks, emptyMap(), emptyList())
+            return OrderedRankingResult(emptyList(), emptyMap(), emptyList())
         }
 
         val clampedShield = overplayLossShieldPct.coerceIn(0.0, 90.0)
         val shieldMultiplier = 1.0 - (clampedShield / 100.0)
-        val scale = 1.0 / (n - 1).toDouble()
-        val deltaAccum = orderedTracks.associate { it.trackId to 0.0 }.toMutableMap()
-        val logs = mutableListOf<ComparisonLogEntity>()
+        val pairCountByTrack = HashMap<String, Int>(n)
+        val rdSumByTrack = HashMap<String, Double>(n)
 
         fun effectiveRdFor(track: TrackEloEntity): Double =
             recentFormsByTrackId[track.trackId]?.effectiveRd ?: track.ratingDeviation
 
         for (i in 0 until n) {
+            val winner = orderedTracks[i]
+            val winnerIsAnchor = winner.trackId in readOnlyAnchorIds
             for (j in (i + 1) until n) {
-                val winner = orderedTracks[i]
                 val loser = orderedTracks[j]
+                val loserIsAnchor = loser.trackId in readOnlyAnchorIds
+                if (winnerIsAnchor && loserIsAnchor) continue
+                if (!winnerIsAnchor) {
+                    pairCountByTrack[winner.trackId] = (pairCountByTrack[winner.trackId] ?: 0) + 1
+                    rdSumByTrack[winner.trackId] = (rdSumByTrack[winner.trackId] ?: 0.0) + effectiveRdFor(loser)
+                }
+                if (!loserIsAnchor) {
+                    pairCountByTrack[loser.trackId] = (pairCountByTrack[loser.trackId] ?: 0) + 1
+                    rdSumByTrack[loser.trackId] = (rdSumByTrack[loser.trackId] ?: 0.0) + effectiveRdFor(winner)
+                }
+            }
+        }
+
+        val deltaAccum = LinkedHashMap<String, Double>()
+        for (track in orderedTracks) {
+            if (track.trackId !in readOnlyAnchorIds && (pairCountByTrack[track.trackId] ?: 0) > 0) {
+                deltaAccum[track.trackId] = 0.0
+            }
+        }
+        val logs = mutableListOf<ComparisonLogEntity>()
+
+        for (i in 0 until n) {
+            val winner = orderedTracks[i]
+            val winnerIsAnchor = winner.trackId in readOnlyAnchorIds
+            for (j in (i + 1) until n) {
+                val loser = orderedTracks[j]
+                val loserIsAnchor = loser.trackId in readOnlyAnchorIds
+                if (winnerIsAnchor && loserIsAnchor) continue
+
                 val expWinner = expectedScore(winner.elo, loser.elo)
                 val expLoser = 1.0 - expWinner
-
-                val kW = kFactorFor(winner.matchCount, effectiveRdFor(winner)) * scale
-                val kL = kFactorFor(loser.matchCount, effectiveRdFor(loser)) * scale
                 val upsetGap = (loser.elo - winner.elo).coerceAtLeast(0.0)
 
-                val adjDW = kW * (1.0 - expWinner) * upsetMultiplierFor(upsetGap, winner.matchCount)
-                val winnerReliability = TrackFormCalculator.opponentReliabilityFor(winner.matchCount)
-                val adjDL = if (winnerReliability < 1.0) {
-                    kL * (0.0 - expLoser) * winnerReliability
+                val kW = if (winnerIsAnchor) {
+                    0.0
                 } else {
-                    kL * (0.0 - expLoser) * upsetMultiplierFor(upsetGap, loser.matchCount)
+                    kFactorFor(winner.matchCount, effectiveRdFor(winner)) /
+                        (pairCountByTrack[winner.trackId] ?: (n - 1)).toDouble()
+                }
+                val kL = if (loserIsAnchor) {
+                    0.0
+                } else {
+                    kFactorFor(loser.matchCount, effectiveRdFor(loser)) /
+                        (pairCountByTrack[loser.trackId] ?: (n - 1)).toDouble()
                 }
 
-                val dW = adjDW * TrackFormCalculator.momentumMultiplierFor(
-                    netForm = recentFormsByTrackId[winner.trackId]?.netForm ?: 0,
-                    delta = adjDW,
-                )
-                val rawDL = adjDL * TrackFormCalculator.momentumMultiplierFor(
-                    netForm = recentFormsByTrackId[loser.trackId]?.netForm ?: 0,
-                    delta = adjDL,
-                )
-
-                val loserPlays = recentPlaysByTrack[loser.trackId] ?: 0
-                val dL = if (clampedShield > 0.0 && loserPlays > overplayThreshold && rawDL < 0.0) {
-                    rawDL * shieldMultiplier
+                val dW = if (winnerIsAnchor) {
+                    0.0
                 } else {
-                    rawDL
+                    val adjDW = kW * (1.0 - expWinner) * upsetMultiplierFor(upsetGap, winner.matchCount)
+                    adjDW * TrackFormCalculator.momentumMultiplierFor(
+                        netForm = recentFormsByTrackId[winner.trackId]?.netForm ?: 0,
+                        delta = adjDW,
+                    )
                 }
 
-                deltaAccum[winner.trackId] = (deltaAccum[winner.trackId] ?: 0.0) + dW
-                deltaAccum[loser.trackId] = (deltaAccum[loser.trackId] ?: 0.0) + dL
+                val dL = if (loserIsAnchor) {
+                    0.0
+                } else {
+                    val winnerReliability = TrackFormCalculator.opponentReliabilityFor(winner.matchCount)
+                    val adjDL = if (winnerReliability < 1.0) {
+                        kL * (0.0 - expLoser) * winnerReliability
+                    } else {
+                        kL * (0.0 - expLoser) * upsetMultiplierFor(upsetGap, loser.matchCount)
+                    }
+                    val rawDL = adjDL * TrackFormCalculator.momentumMultiplierFor(
+                        netForm = recentFormsByTrackId[loser.trackId]?.netForm ?: 0,
+                        delta = adjDL,
+                    )
+                    val loserPlays = recentPlaysByTrack[loser.trackId] ?: 0
+                    if (clampedShield > 0.0 && loserPlays > overplayThreshold && rawDL < 0.0) {
+                        rawDL * shieldMultiplier
+                    } else {
+                        rawDL
+                    }
+                }
+
+                if (!winnerIsAnchor) {
+                    deltaAccum[winner.trackId] = (deltaAccum[winner.trackId] ?: 0.0) + dW
+                }
+                if (!loserIsAnchor) {
+                    deltaAccum[loser.trackId] = (deltaAccum[loser.trackId] ?: 0.0) + dL
+                }
+
+                val kEff = when {
+                    winnerIsAnchor -> kL
+                    loserIsAnchor -> kW
+                    else -> (kW + kL) / 2.0
+                }
 
                 logs.add(
                     ComparisonLogEntity(
@@ -316,16 +377,18 @@ object EloMath {
                         isTie = false,
                         winnerEloDelta = dW,
                         loserEloDelta = dL,
-                        kFactor = (kW + kL) / 2.0,
+                        kFactor = kEff,
                         createdAt = nowMs,
                     ),
                 )
             }
         }
 
-        val avgOpponentRd = orderedTracks.map { effectiveRdFor(it) }.average()
-        val updated = orderedTracks.map { track ->
+        val updated = orderedTracks.mapNotNull { track ->
+            if (track.trackId in readOnlyAnchorIds) return@mapNotNull null
+            val pairCount = pairCountByTrack[track.trackId] ?: return@mapNotNull null
             val delta = deltaAccum[track.trackId] ?: 0.0
+            val avgOpponentRd = (rdSumByTrack[track.trackId] ?: (effectiveRdFor(track) * pairCount)) / pairCount.toDouble()
             track.copy(
                 elo = track.elo + delta,
                 ratingDeviation = nextRatingDeviation(effectiveRdFor(track), avgOpponentRd),

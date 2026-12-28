@@ -47,6 +47,7 @@ data class AppSettings(
     val lastOfflinePlayLoggedMs: Long? = null,
     val lastOfflinePlayTitle: String? = null,
     val activeRankingSessionId: String? = null,
+    val orderSessionAnchorCount: Int = DEFAULT_ORDER_SESSION_ANCHOR_COUNT,
 ) {
     /** Selecting 1 playlist tier automatically operates in Single-Playlist Mode. */
     val isSinglePlaylistMode: Boolean
@@ -82,6 +83,18 @@ data class AppSettings(
             minutes <= 720 -> 360
             else -> 1440
         }
+
+        const val DEFAULT_ORDER_SESSION_ANCHOR_COUNT = 0
+        const val MAX_ORDER_SESSION_ANCHOR_COUNT = 2
+
+        val ORDER_SESSION_ANCHOR_OPTIONS: List<Pair<Int, String>> = listOf(
+            0 to "Off",
+            1 to "1 Anchor",
+            2 to "2 Anchors",
+        )
+
+        fun normalizeOrderSessionAnchorCount(count: Int): Int =
+            count.coerceIn(0, MAX_ORDER_SESSION_ANCHOR_COUNT)
 
         fun formatSyncInterval(minutes: Int): String = when {
             minutes <= 0 -> "Off"
@@ -180,6 +193,7 @@ class AppSettingsStore(
         val LAST_OFFLINE_PLAY_LOGGED_MS = longPreferencesKey("last_offline_play_logged_ms")
         val LAST_OFFLINE_PLAY_TITLE = stringPreferencesKey("last_offline_play_title")
         val ACTIVE_RANKING_SESSION_ID = stringPreferencesKey("active_ranking_session_id")
+        val ORDER_SESSION_ANCHOR_COUNT = intPreferencesKey("order_session_anchor_count")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -303,6 +317,9 @@ class AppSettingsStore(
             lastOfflinePlayLoggedMs = prefs[Keys.LAST_OFFLINE_PLAY_LOGGED_MS],
             lastOfflinePlayTitle = prefs[Keys.LAST_OFFLINE_PLAY_TITLE],
             activeRankingSessionId = prefs[Keys.ACTIVE_RANKING_SESSION_ID]?.takeIf { it.isNotBlank() },
+            orderSessionAnchorCount = AppSettings.normalizeOrderSessionAnchorCount(
+                prefs[Keys.ORDER_SESSION_ANCHOR_COUNT] ?: AppSettings.DEFAULT_ORDER_SESSION_ANCHOR_COUNT,
+            ),
         )
     }
 
@@ -563,6 +580,13 @@ class AppSettingsStore(
             } else {
                 prefs[Keys.ACTIVE_RANKING_SESSION_ID] = clean
             }
+        }
+    }
+
+    suspend fun setOrderSessionAnchorCount(count: Int) {
+        val normalized = AppSettings.normalizeOrderSessionAnchorCount(count)
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.ORDER_SESSION_ANCHOR_COUNT] = normalized
         }
     }
 }

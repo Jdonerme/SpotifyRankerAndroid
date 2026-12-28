@@ -87,6 +87,7 @@ object PostSessionReorderEngine {
         initialTracks: List<TrackEloEntity>,
         finalTracks: List<TrackEloEntity>,
         sessionVotes: Map<String, SessionPairVote>,
+        readOnlyAnchorIds: Set<String> = emptySet(),
     ): SessionReorderDraftStats {
         if (initialTracks.size < 2 || finalTracks.size < 2) return SessionReorderDraftStats()
 
@@ -111,9 +112,12 @@ object PostSessionReorderEngine {
         for (i in 0 until finalTracks.size) {
             val winnerId = finalTracks[i].trackId
             val winnerInit = initialIndex[winnerId] ?: continue
+            val winnerIsAnchor = winnerId in readOnlyAnchorIds
             for (j in (i + 1) until finalTracks.size) {
                 val loserId = finalTracks[j].trackId
                 val loserInit = initialIndex[loserId] ?: continue
+                val loserIsAnchor = loserId in readOnlyAnchorIds
+                if (winnerIsAnchor && loserIsAnchor) continue
 
                 // Only evaluate pairs whose relative order flipped vs. the initial Elo-sorted list
                 if (winnerInit <= loserInit) continue
@@ -126,8 +130,8 @@ object PostSessionReorderEngine {
                     prior.winnerTrackId == winnerId -> agreedSkipped += 1
                     else -> {
                         reversed += 1
-                        flippedIds.add(winnerId)
-                        flippedIds.add(loserId)
+                        if (!winnerIsAnchor) flippedIds.add(winnerId)
+                        if (!loserIsAnchor) flippedIds.add(loserId)
                     }
                 }
             }
@@ -153,9 +157,10 @@ object PostSessionReorderEngine {
         recentPlaysByTrack: Map<String, Int> = emptyMap(),
         overplayThreshold: Int = 5,
         overplayLossShieldPct: Double = 0.0,
+        readOnlyAnchorIds: Set<String> = emptySet(),
     ): PostSessionOrderResult {
         val voteMap = buildSessionVoteMap(sessionLogs)
-        val stats = analyzeDraft(initialTracks, finalTracks, voteMap)
+        val stats = analyzeDraft(initialTracks, finalTracks, voteMap, readOnlyAnchorIds = readOnlyAnchorIds)
         if (!stats.hasChanges) {
             return PostSessionOrderResult(
                 updatedTracks = emptyList(),
@@ -176,9 +181,12 @@ object PostSessionReorderEngine {
         for (i in 0 until finalTracks.size) {
             val winner = finalTracks[i]
             val winnerInit = initialIndex[winner.trackId] ?: continue
+            val winnerIsAnchor = winner.trackId in readOnlyAnchorIds
             for (j in (i + 1) until finalTracks.size) {
                 val loser = finalTracks[j]
                 val loserInit = initialIndex[loser.trackId] ?: continue
+                val loserIsAnchor = loser.trackId in readOnlyAnchorIds
+                if (winnerIsAnchor && loserIsAnchor) continue
                 if (winnerInit <= loserInit) continue
 
                 val prior = voteMap[pairKey(winner.trackId, loser.trackId)]
@@ -191,10 +199,14 @@ object PostSessionReorderEngine {
                 if (weight <= 0.0) continue
 
                 activePairs.add(ActiveCrossedPair(winner = winner, loser = loser, weightMultiplier = weight))
-                activePairCountByTrack[winner.trackId] = (activePairCountByTrack[winner.trackId] ?: 0) + 1
-                activePairCountByTrack[loser.trackId] = (activePairCountByTrack[loser.trackId] ?: 0) + 1
-                rdSumByTrack[winner.trackId] = (rdSumByTrack[winner.trackId] ?: 0.0) + loser.ratingDeviation
-                rdSumByTrack[loser.trackId] = (rdSumByTrack[loser.trackId] ?: 0.0) + winner.ratingDeviation
+                if (!winnerIsAnchor) {
+                    activePairCountByTrack[winner.trackId] = (activePairCountByTrack[winner.trackId] ?: 0) + 1
+                    rdSumByTrack[winner.trackId] = (rdSumByTrack[winner.trackId] ?: 0.0) + loser.ratingDeviation
+                }
+                if (!loserIsAnchor) {
+                    activePairCountByTrack[loser.trackId] = (activePairCountByTrack[loser.trackId] ?: 0) + 1
+                    rdSumByTrack[loser.trackId] = (rdSumByTrack[loser.trackId] ?: 0.0) + winner.ratingDeviation
+                }
             }
         }
 
@@ -216,27 +228,54 @@ object PostSessionReorderEngine {
         for (pair in activePairs) {
             val winner = pair.winner
             val loser = pair.loser
+            val winnerIsAnchor = winner.trackId in readOnlyAnchorIds
+            val loserIsAnchor = loser.trackId in readOnlyAnchorIds
             val expWinner = EloMath.expectedScore(winner.elo, loser.elo)
             val expLoser = 1.0 - expWinner
-
-            val winnerScale = pair.weightMultiplier / (activePairCountByTrack[winner.trackId] ?: 1).toDouble()
-            val loserScale = pair.weightMultiplier / (activePairCountByTrack[loser.trackId] ?: 1).toDouble()
-
-            val kW = EloMath.kFactorFor(winner.matchCount, winner.ratingDeviation) * winnerScale
-            val kL = EloMath.kFactorFor(loser.matchCount, loser.ratingDeviation) * loserScale
             val upsetGap = (loser.elo - winner.elo).coerceAtLeast(0.0)
 
-            val dW = kW * (1.0 - expWinner) * EloMath.upsetMultiplierFor(upsetGap, winner.matchCount)
-            val rawDL = kL * (0.0 - expLoser) * EloMath.upsetMultiplierFor(upsetGap, loser.matchCount)
-            val loserPlays = recentPlaysByTrack[loser.trackId] ?: 0
-            val dL = if (clampedShield > 0.0 && loserPlays > overplayThreshold && rawDL < 0.0) {
-                rawDL * shieldMultiplier
+            val kW = if (winnerIsAnchor) {
+                0.0
             } else {
-                rawDL
+                val winnerScale = pair.weightMultiplier / (activePairCountByTrack[winner.trackId] ?: 1).toDouble()
+                EloMath.kFactorFor(winner.matchCount, winner.ratingDeviation) * winnerScale
+            }
+            val kL = if (loserIsAnchor) {
+                0.0
+            } else {
+                val loserScale = pair.weightMultiplier / (activePairCountByTrack[loser.trackId] ?: 1).toDouble()
+                EloMath.kFactorFor(loser.matchCount, loser.ratingDeviation) * loserScale
             }
 
-            deltaAccum[winner.trackId] = (deltaAccum[winner.trackId] ?: 0.0) + dW
-            deltaAccum[loser.trackId] = (deltaAccum[loser.trackId] ?: 0.0) + dL
+            val dW = if (winnerIsAnchor) {
+                0.0
+            } else {
+                kW * (1.0 - expWinner) * EloMath.upsetMultiplierFor(upsetGap, winner.matchCount)
+            }
+            val dL = if (loserIsAnchor) {
+                0.0
+            } else {
+                val rawDL = kL * (0.0 - expLoser) * EloMath.upsetMultiplierFor(upsetGap, loser.matchCount)
+                val loserPlays = recentPlaysByTrack[loser.trackId] ?: 0
+                if (clampedShield > 0.0 && loserPlays > overplayThreshold && rawDL < 0.0) {
+                    rawDL * shieldMultiplier
+                } else {
+                    rawDL
+                }
+            }
+
+            if (!winnerIsAnchor) {
+                deltaAccum[winner.trackId] = (deltaAccum[winner.trackId] ?: 0.0) + dW
+            }
+            if (!loserIsAnchor) {
+                deltaAccum[loser.trackId] = (deltaAccum[loser.trackId] ?: 0.0) + dL
+            }
+
+            val kEff = when {
+                winnerIsAnchor -> kL
+                loserIsAnchor -> kW
+                else -> (kW + kL) / 2.0
+            }
 
             logs.add(
                 ComparisonLogEntity(
@@ -246,7 +285,7 @@ object PostSessionReorderEngine {
                     isTie = false,
                     winnerEloDelta = dW,
                     loserEloDelta = dL,
-                    kFactor = (kW + kL) / 2.0,
+                    kFactor = kEff,
                     createdAt = nowMs,
                 ),
             )
@@ -255,6 +294,7 @@ object PostSessionReorderEngine {
         val previousTracks = mutableListOf<TrackEloEntity>()
         val updatedTracks = mutableListOf<TrackEloEntity>()
         for (track in finalTracks) {
+            if (track.trackId in readOnlyAnchorIds) continue
             val count = activePairCountByTrack[track.trackId] ?: continue
             val delta = deltaAccum[track.trackId] ?: 0.0
             val avgOpponentRd = (rdSumByTrack[track.trackId] ?: (track.ratingDeviation * count)) / count.toDouble()

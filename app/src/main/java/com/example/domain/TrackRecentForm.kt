@@ -155,9 +155,16 @@ object TrackFormCalculator {
         nowMs: Long = System.currentTimeMillis(),
         window: Int = RECENT_FORM_WINDOW,
     ): TrackRecentForm {
-        val eligible = logsForTrack.filter {
-            !isExcludedPlacementLog(it) &&
-                (it.winnerTrackId == track.trackId || it.loserTrackId == track.trackId)
+        val eligible = logsForTrack.filter { log ->
+            if (isExcludedPlacementLog(log)) return@filter false
+            val isWinner = log.winnerTrackId == track.trackId
+            val isLoser = log.loserTrackId == track.trackId
+            if (!isWinner && !isLoser) return@filter false
+            // Read-only reference anchors in Order Session have 0.0 Elo delta on their side;
+            // skip them so reference pins never accumulate Recent Form or RD resets.
+            val isReadOnlyAnchorSide = !log.isTie &&
+                ((isWinner && log.winnerEloDelta == 0.0) || (isLoser && log.loserEloDelta == 0.0))
+            !isReadOnlyAnchorSide
         }
 
         val events = ArrayList<FormEvent>(eligible.size)

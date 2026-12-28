@@ -198,6 +198,7 @@ interface RankerDao {
         "SELECT * FROM comparison_log " +
             "WHERE winnerTrackId = :trackId " +
             "AND (sessionId IS NULL OR sessionId NOT IN ('__binary_search_placement__', '__drag_reorder__')) " +
+            "AND (isTie = 1 OR winnerEloDelta != 0.0) " +
             "AND NOT (sessionId IS NULL AND isTie = 0 AND (winnerEloDelta = 0.0 OR loserEloDelta = 0.0)) " +
             "ORDER BY createdAt DESC, id DESC LIMIT :limit",
     )
@@ -207,6 +208,7 @@ interface RankerDao {
         "SELECT * FROM comparison_log " +
             "WHERE loserTrackId = :trackId " +
             "AND (sessionId IS NULL OR sessionId NOT IN ('__binary_search_placement__', '__drag_reorder__')) " +
+            "AND (isTie = 1 OR loserEloDelta != 0.0) " +
             "AND NOT (sessionId IS NULL AND isTie = 0 AND (winnerEloDelta = 0.0 OR loserEloDelta = 0.0)) " +
             "ORDER BY createdAt DESC, id DESC LIMIT :limit",
     )

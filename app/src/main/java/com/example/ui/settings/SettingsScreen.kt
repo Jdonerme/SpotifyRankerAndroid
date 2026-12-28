@@ -1390,6 +1390,59 @@ fun SettingsScreen(
                         testTag = "input_p3_overplay_threshold",
                     )
 
+                    Spacer(modifier = Modifier.height(14.dp))
+                    HorizontalDivider(color = studio.border)
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Text(
+                        text = "SESSION ORDERING ANCHORS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = studio.sky,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Include 1 or 2 read-only library anchor songs in Order Session so all-high or all-low sessions can calibrate up or down together. Anchors keep their Elo, matches, and Recent Form untouched (saves immediately).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val currentAnchors = state.settings.orderSessionAnchorCount
+                        AppSettings.ORDER_SESSION_ANCHOR_OPTIONS.forEach { (count, label) ->
+                            val selected = currentAnchors == count
+                            Surface(
+                                onClick = { viewModel.setOrderSessionAnchorCount(count) },
+                                shape = MaterialTheme.shapes.small,
+                                color = if (selected) studio.skyContainer else studio.surfaceElevated,
+                                border = BorderStroke(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) studio.sky else studio.borderStrong,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("order_session_anchors_option_$count"),
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        ),
+                                        color = if (selected) studio.sky else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     if (!isSinglePlaylist) {
                         Spacer(modifier = Modifier.height(14.dp))
                         HorizontalDivider(color = studio.border)

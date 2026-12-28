@@ -58,6 +58,11 @@ object PairwiseMatchmaker {
     const val RANDOM_CANDIDATE_BAND_SIZE = 6
     const val ANCHOR_CALIBRATED_MAX_RD = 145.0
     const val ANCHOR_CALIBRATED_MIN_MATCHES = 5
+    const val MIN_CALIBRATED_ANCHOR_POOL = 10
+    const val CLUSTERED_SESSION_STD_DEV_ELO = 75.0
+    const val CLUSTER_PROBE_MIN_ELO = 180.0
+    const val CLUSTER_PROBE_MAX_ELO = 360.0
+    const val CLUSTER_PROBE_TARGET_ELO = 260.0
     const val MIN_SESSION_BURST_COMPARISONS = 6
     const val MAX_SESSION_BURST_COMPARISONS = 50
 
@@ -136,6 +141,128 @@ object PairwiseMatchmaker {
         track.matchCount < UNDER_RANKED_MATCH_THRESHOLD
 
     /**
+     * Population standard deviation of Pure Elo across [tracks].
+     * Used to detect tightly clustered listening sessions (e.g., an all-top-tier or all-bottom-tier
+     * playlist) purely from Elo distribution without ever referencing tiers.
+     */
+    fun computeEloStdDev(tracks: List<TrackEloEntity>): Double {
+        if (tracks.size < 2) return 0.0
+        val mean = tracks.sumOf { it.elo } / tracks.size.toDouble()
+        val variance = tracks.sumOf { t ->
+            val d = t.elo - mean
+            d * d
+        } / tracks.size.toDouble()
+        return kotlin.math.sqrt(variance)
+    }
+
+    /**
+     * Picks 1 or 2 tier-blind library reference anchors for Order Session so tightly clustered
+     * sessions can calibrate up or down against the global Elo ladder without modifying the
+     * anchor tracks' own Elo, matchCount, RD, or Recent Form.
+     *
+     * - 1 anchor: targets the session's median Elo.
+     * - 2 anchors: brackets the session (1 upper-side anchor near `max(median + 80, Q75)`,
+     *   1 lower-side anchor near `min(median - 80, Q25)`).
+     * - Rotates least-recently-shown candidates and only restricts preference to calibrated tracks
+     *   when at least [MIN_CALIBRATED_ANCHOR_POOL] calibrated tracks exist in the band, avoiding
+     *   over-representing a small subset of songs.
+     */
+    fun selectOrderSessionAnchors(
+        sessionTracks: List<TrackEloEntity>,
+        allTracks: List<TrackEloEntity>,
+        recentLogs: List<ComparisonLogEntity> = emptyList(),
+        desiredCount: Int = 1,
+        nowMs: Long = System.currentTimeMillis(),
+        trackCooldownComparisons: Int = TRACK_COOLDOWN_COMPARISONS,
+    ): List<TrackEloEntity> {
+        val count = desiredCount.coerceIn(0, 2)
+        if (count == 0 || sessionTracks.isEmpty()) return emptyList()
+
+        val sessionIdSet = sessionTracks.mapTo(HashSet(sessionTracks.size)) { it.trackId }
+        val candidates = allTracks
+            .distinctBy { it.trackId }
+            .filter { it.trackId !in sessionIdSet }
+        if (candidates.isEmpty()) return emptyList()
+
+        val sortedSessionElos = sessionTracks.map { it.elo }.sorted()
+        val medianElo = if (sortedSessionElos.size % 2 == 1) {
+            sortedSessionElos[sortedSessionElos.size / 2]
+        } else {
+            (sortedSessionElos[sortedSessionElos.size / 2 - 1] + sortedSessionElos[sortedSessionElos.size / 2]) / 2.0
+        }
+        val q25Elo = sortedSessionElos[(sortedSessionElos.size - 1) / 4]
+        val q75Elo = sortedSessionElos[((sortedSessionElos.size - 1) * 3) / 4]
+
+        val recency = buildTrackRecencyMap(recentLogs)
+        fun ageOf(trackId: String): Int = recency[trackId] ?: Int.MAX_VALUE
+        fun onCooldown(trackId: String): Boolean = ageOf(trackId) < trackCooldownComparisons
+
+        val picked = mutableListOf<TrackEloEntity>()
+        val pickedIds = HashSet<String>()
+
+        fun pickNear(
+            targetElo: Double,
+            bandWindow: Double,
+            directionFilter: ((TrackEloEntity) -> Boolean)? = null,
+        ): TrackEloEntity? {
+            val windows = listOf(bandWindow, bandWindow * 1.75, Double.MAX_VALUE)
+            for (window in windows) {
+                val basePool = candidates.filter { c ->
+                    c.trackId !in pickedIds &&
+                        abs(c.elo - targetElo) <= window &&
+                        (directionFilter == null || window == Double.MAX_VALUE || directionFilter(c))
+                }
+                if (basePool.isEmpty()) continue
+                val calibratedCount = basePool.count { isCalibratedAnchor(it) }
+                val preferCalibrated = calibratedCount >= MIN_CALIBRATED_ANCHOR_POOL
+                val chosen = basePool.minWithOrNull(
+                    compareBy<TrackEloEntity> { onCooldown(it.trackId) }
+                        .thenBy { if (preferCalibrated) !isCalibratedAnchor(it) else false }
+                        .thenByDescending { ageOf(it.trackId) }
+                        .thenBy { abs(it.elo - targetElo) },
+                )
+                if (chosen != null) return chosen
+            }
+            return null
+        }
+
+        if (count == 1) {
+            pickNear(targetElo = medianElo, bandWindow = ANCHOR_ELO_WINDOW)?.let {
+                picked.add(it)
+                pickedIds.add(it.trackId)
+            }
+        } else {
+            val upperTarget = maxOf(medianElo + 80.0, q75Elo)
+            val lowerTarget = minOf(medianElo - 80.0, q25Elo)
+            pickNear(
+                targetElo = upperTarget,
+                bandWindow = ANCHOR_ELO_WINDOW,
+                directionFilter = { it.elo >= medianElo - 10.0 },
+            )?.let {
+                picked.add(it)
+                pickedIds.add(it.trackId)
+            }
+            pickNear(
+                targetElo = lowerTarget,
+                bandWindow = ANCHOR_ELO_WINDOW,
+                directionFilter = { it.elo <= medianElo + 10.0 },
+            )?.let {
+                picked.add(it)
+                pickedIds.add(it.trackId)
+            }
+            // Fallback if library had only one side of median
+            if (picked.size < count) {
+                pickNear(targetElo = medianElo, bandWindow = ANCHOR_ELO_WINDOW)?.let {
+                    picked.add(it)
+                    pickedIds.add(it.trackId)
+                }
+            }
+        }
+
+        return picked.sortedByDescending { it.elo }
+    }
+
+    /**
      * Generates a blended matchup burst for a listening session (minimum 6 for short sessions,
      * scaling to at least 1 comparison per distinct session track) while respecting the
      * 15-comparison per-track cooldown (with graceful spacing fallback on small sessions)
@@ -205,9 +332,20 @@ object PairwiseMatchmaker {
             }
         }
 
-        // Step 1: Close In-Session Pairs (<= 150 Elo), max ~half the burst so anchors get room too.
-        // Prioritize uncovered and under-ranked (< 5 matches) session tracks first.
-        val maxCloseInSession = (desiredCount / 2).coerceAtLeast(2)
+        // Detect tightly clustered sessions (e.g., all-high-Elo or all-low-Elo playlists) purely
+        // from Elo spread so external anchors get extra weight and directional probes.
+        val isTightlyClustered = distinctSession.size >= 3 &&
+            computeEloStdDev(distinctSession) <= CLUSTERED_SESSION_STD_DEV_ELO
+        val sessionMeanElo = distinctSession.sumOf { it.elo } / distinctSession.size.toDouble()
+
+        // Step 1: Close In-Session Pairs (<= 150 Elo).
+        // Normally capped at ~half the burst; when a session is tightly clustered, cap at ~1/3
+        // so external anchors carry ~2/3 and keep the cluster anchored to the global ladder.
+        val maxCloseInSession = if (isTightlyClustered) {
+            (desiredCount / 3).coerceAtLeast(1)
+        } else {
+            (desiredCount / 2).coerceAtLeast(2)
+        }
         val remainingClose = inSessionPairs
             .filter { (a, b) -> abs(a.elo - b.elo) <= CLOSE_WINDOW_ELO }
             .toMutableList()
@@ -237,23 +375,69 @@ object PairwiseMatchmaker {
             tryAdd(nextPair.first, nextPair.second, MatchupBucket.IN_SESSION_CLOSE)
         }
 
-        // Step 2a: Least-recently-shown nearby library anchors (<= 200 Elo) for UNCOVERED session tracks first
+        // Step 2: External library anchors — guard against over-representing a small calibrated set
+        // by only preferring calibrated tracks when >= MIN_CALIBRATED_ANCHOR_POOL exist in-band.
         val libraryNonSession = distinctAll.filter { it.trackId !in sessionIdSet }
-        fun findNearbyLibraryAnchor(sessionTrack: TrackEloEntity): TrackEloEntity? {
+        fun findLibraryAnchorInPool(
+            sessionTrack: TrackEloEntity,
+            pool: List<TrackEloEntity>,
+            targetElo: Double = sessionTrack.elo,
+        ): TrackEloEntity? {
+            if (pool.isEmpty()) return null
+            val preferCalibrated = pool.count { isCalibratedAnchor(it) } >= MIN_CALIBRATED_ANCHOR_POOL
             val anchorComparator = compareBy<TrackEloEntity> {
                 canonicalPairKey(sessionTrack.trackId, it.trackId) in cooldown
             }.thenBy { isOnTrackCooldown(it.trackId) }
-                .thenBy { !isCalibratedAnchor(it) }
+                .thenBy { if (preferCalibrated) !isCalibratedAnchor(it) else false }
                 .thenByDescending { trackAge(it.trackId) }
-                .thenBy { abs(it.elo - sessionTrack.elo) }
+                .thenBy { abs(it.elo - targetElo) }
 
-            return libraryNonSession
-                .asSequence()
-                .filter { candidate ->
-                    abs(candidate.elo - sessionTrack.elo) <= ANCHOR_ELO_WINDOW &&
+            return pool.minWithOrNull(anchorComparator)
+        }
+
+        fun findNearbyLibraryAnchor(sessionTrack: TrackEloEntity): TrackEloEntity? {
+            val inBand = libraryNonSession.filter { candidate ->
+                abs(candidate.elo - sessionTrack.elo) <= ANCHOR_ELO_WINDOW &&
+                    canonicalPairKey(sessionTrack.trackId, candidate.trackId) !in pickedKeys
+            }
+            return findLibraryAnchorInPool(sessionTrack, inBand, targetElo = sessionTrack.elo)
+        }
+
+        // Step 2-Cluster: For tightly clustered sessions, inject up to 2 directional probes
+        // (1 upward +180..+360 Elo, 1 downward -180..-360 Elo from session mean) so the entire
+        // cluster can drift upward or downward naturally if taste for that playlist shifted.
+        if (isTightlyClustered && result.size < desiredCount && libraryNonSession.isNotEmpty()) {
+            val probeCandidates = distinctSession.sortedWith(
+                compareBy<TrackEloEntity> { it.trackId in pairedSessionIds }
+                    .thenBy { isOnTrackCooldown(it.trackId) }
+                    .thenByDescending { trackAge(it.trackId) }
+                    .thenByDescending { it.ratingDeviation },
+            )
+            val usedProbeSessionIds = HashSet<String>()
+
+            fun tryAddDirectionalProbe(upward: Boolean) {
+                if (result.size >= desiredCount) return
+                val sessionTrack = probeCandidates.firstOrNull { it.trackId !in usedProbeSessionIds }
+                    ?: probeCandidates.firstOrNull()
+                    ?: return
+                val targetElo = if (upward) {
+                    sessionMeanElo + CLUSTER_PROBE_TARGET_ELO
+                } else {
+                    sessionMeanElo - CLUSTER_PROBE_TARGET_ELO
+                }
+                val probePool = libraryNonSession.filter { candidate ->
+                    val diff = if (upward) candidate.elo - sessionMeanElo else sessionMeanElo - candidate.elo
+                    diff in CLUSTER_PROBE_MIN_ELO..CLUSTER_PROBE_MAX_ELO &&
                         canonicalPairKey(sessionTrack.trackId, candidate.trackId) !in pickedKeys
                 }
-                .minWithOrNull(anchorComparator)
+                val anchor = findLibraryAnchorInPool(sessionTrack, probePool, targetElo = targetElo)
+                if (anchor != null && tryAdd(sessionTrack, anchor, MatchupBucket.LIBRARY_ANCHOR)) {
+                    usedProbeSessionIds.add(sessionTrack.trackId)
+                }
+            }
+
+            tryAddDirectionalProbe(upward = true)
+            tryAddDirectionalProbe(upward = false)
         }
 
         val uncoveredForNearbyAnchors = distinctSession

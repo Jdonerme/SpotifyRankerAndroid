@@ -489,6 +489,19 @@ class SettingsViewModel(
         }
     }
 
+    fun setOrderSessionAnchorCount(count: Int) {
+        viewModelScope.launch {
+            val normalized = AppSettings.normalizeOrderSessionAnchorCount(count)
+            container.settingsStore.setOrderSessionAnchorCount(normalized)
+            val msg = when (normalized) {
+                0 -> "Order Session reference anchors turned off."
+                1 -> "Order Session will include 1 read-only reference anchor."
+                else -> "Order Session will include $normalized read-only reference anchors."
+            }
+            emitStatus(msg, sectionKey = "tuning")
+        }
+    }
+
     fun setBackgroundSyncMinutes(context: Context, minutes: Int) {
         viewModelScope.launch {
             val normalized = AppSettings.normalizeBackgroundSyncMinutes(minutes)
