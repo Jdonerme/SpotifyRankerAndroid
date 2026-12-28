@@ -302,7 +302,7 @@ class SettingsViewModel(
     fun resetPlaylistDefaults() {
         viewModelScope.launch {
             container.settingsStore.updatePlaylistConfig(PlaylistConfig())
-            emitStatus("Playlist IDs restored to defaults.")
+            emitStatus("Playlist IDs cleared.")
         }
     }
 
@@ -357,7 +357,15 @@ class SettingsViewModel(
                 )
                 return@launch
             }
-            if (cleanRule.playlistId.isBlank()) {
+            val effectiveRulePlaylistId = if (settings.mockDevModeEnabled) {
+                com.example.data.mock.OfflineMockDataProvider.resolveMockModifierPlaylistId(
+                    cleanRule.id,
+                    cleanRule.playlistId,
+                )
+            } else {
+                cleanRule.playlistId
+            }
+            if (effectiveRulePlaylistId.isBlank()) {
                 emitStatus(
                     "This modifier rule has no Spotify playlist ID configured.",
                     isError = true,

@@ -77,7 +77,12 @@ class TierSyncEngine(
         if (suggestions.isEmpty()) {
             return TierSyncBatchResult(0, 0, emptyList(), usedMockData = mockDevModeEnabled)
         }
-        val clean = playlistConfig.sanitized()
+        val rawClean = playlistConfig.sanitized()
+        val clean = if (mockDevModeEnabled) {
+            OfflineMockDataProvider.resolveMockPlaylistConfig(rawClean)
+        } else {
+            rawClean
+        }
         var applied = 0
         var skipped = 0
         val failures = mutableListOf<String>()

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -93,15 +94,22 @@ fun AuditScreen(
     val albumUpgradeState by viewModel.albumUpgradeState.collectAsStateWithLifecycle()
     val postAuditDriftDiff by viewModel.postAuditDriftDiff.collectAsStateWithLifecycle()
     val librarySyncState by viewModel.librarySyncState.collectAsStateWithLifecycle()
+    val cumulativeSyncState by viewModel.cumulativeSyncState.collectAsStateWithLifecycle()
     val studio = LocalStudioColors.current
     val clipboardManager = LocalClipboardManager.current
     var manifestExpanded by rememberSaveable { mutableStateOf(false) }
     var stagedPreviewExpanded by rememberSaveable { mutableStateOf(false) }
     var showDiscardStagedDialog by remember { mutableStateOf(false) }
+    var showConfirmAutoPopulateDialog by remember { mutableStateOf(false) }
     var copiedNotice by remember { mutableStateOf(false) }
+    var copiedCumulativeReportNotice by remember { mutableStateOf(false) }
     val triggerAudit = rememberSyncActionWithNotificationPermission { viewModel.runAudit() }
 
-    val effectiveBusyActionKey = state.busyActionKey ?: if (state.isCommittingStaged) "__committing__" else null
+    val effectiveBusyActionKey = state.busyActionKey ?: when {
+        state.isCommittingStaged -> "__committing__"
+        cumulativeSyncState.isRunning -> "__auto_populate__"
+        else -> null
+    }
 
     if (librarySyncState.pendingDiff != null) {
         LibrarySyncReviewSheet(
@@ -142,6 +150,18 @@ fun AuditScreen(
                     Text("Cancel")
                 }
             },
+        )
+    }
+
+    if (showConfirmAutoPopulateDialog) {
+        ConfirmAutoPopulateCumulativeDialog(
+            settings = state.settings,
+            onConfirm = {
+                showConfirmAutoPopulateDialog = false
+                copiedCumulativeReportNotice = false
+                viewModel.autoPopulateCumulativePlaylists()
+            },
+            onDismiss = { showConfirmAutoPopulateDialog = false },
         )
     }
 
@@ -289,9 +309,30 @@ fun AuditScreen(
                 item(key = "control_card") {
                     AuditControlCard(
                         state = state,
+                        cumulativeSyncState = cumulativeSyncState,
                         onRunAudit = triggerAudit,
                         onSetAuditTiersOnly = { viewModel.setAuditTiersOnly(it) },
+                        onRequestAutoPopulateCumulative = { showConfirmAutoPopulateDialog = true },
                         onNavigateToSettings = onNavigateToSettings,
+                    )
+                }
+            }
+
+            // Cumulative Auto-Populate Report Card (including Local Files Requiring Manual Action)
+            val cumulativeReport = cumulativeSyncState.report
+            if (cumulativeReport != null) {
+                item(key = "cumulative_auto_populate_report") {
+                    CumulativeAutoPopulateReportCard(
+                        report = cumulativeReport,
+                        copiedNotice = copiedCumulativeReportNotice,
+                        onCopyReport = {
+                            clipboardManager.setText(AnnotatedString(cumulativeReport.buildPlainTextReport()))
+                            copiedCumulativeReportNotice = true
+                        },
+                        onDismiss = {
+                            copiedCumulativeReportNotice = false
+                            viewModel.dismissCumulativeReport()
+                        },
                     )
                 }
             }
@@ -780,8 +821,10 @@ fun AuditScreen(
 @Composable
 private fun AuditControlCard(
     state: AuditUiState,
+    cumulativeSyncState: CumulativeAutoPopulateUiState,
     onRunAudit: () -> Unit,
     onSetAuditTiersOnly: (Boolean) -> Unit,
+    onRequestAutoPopulateCumulative: () -> Unit,
     onNavigateToSettings: () -> Unit,
 ) {
     val studio = LocalStudioColors.current
@@ -789,6 +832,10 @@ private fun AuditControlCard(
     val isTiersOnly = state.settings.auditTiersOnly
     val canRunFromCache = state.settings.cacheModeEnabled && state.cacheSummary.playlistCount > 0
     val canRun = isMockMode || state.authState.isConnected || canRunFromCache
+    val canAutoPopulate = isMockMode || state.authState.isConnected
+    val cleanPlaylistConfig = state.settings.playlistConfig.sanitized()
+    val missingCumulativePlaylist = cleanPlaylistConfig.cumulative12Id.isBlank() ||
+        (state.settings.tierCount >= 3 && cleanPlaylistConfig.cumulative13Id.isBlank())
 
     StudioCard(
         borderColor = if (isMockMode) studio.amber.copy(alpha = 0.45f) else studio.border,
@@ -900,7 +947,7 @@ private fun AuditControlCard(
         if (canRun) {
             Button(
                 onClick = onRunAudit,
-                enabled = !state.isRunning,
+                enabled = !state.isRunning && !cumulativeSyncState.isRunning,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = studio.emerald,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -954,6 +1001,97 @@ private fun AuditControlCard(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Configure Spotify in Settings", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+
+        if (canAutoPopulate) {
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onRequestAutoPopulateCumulative,
+                enabled = !state.isRunning && !state.isCommittingStaged && !cumulativeSyncState.isRunning,
+                border = BorderStroke(1.dp, studio.sky.copy(alpha = 0.65f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.sky),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("auto_populate_cumulative_button"),
+            ) {
+                if (cumulativeSyncState.isRunning) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = studio.sky,
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Populating Cumulative…", style = MaterialTheme.typography.labelLarge)
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoFixHigh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (missingCumulativePlaylist) {
+                            "Create & Auto-Populate Cumulative"
+                        } else {
+                            "Auto-Populate Cumulative from Tiers"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = if (missingCumulativePlaylist) {
+                    "Tiers are source of truth · missing Cumulative playlist(s) will be created and saved to Settings."
+                } else {
+                    "Syncs Cumulative playlists to match active Tiers (adds missing, removes extra, reports local files)."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        if (cumulativeSyncState.isRunning) {
+            Spacer(modifier = Modifier.height(12.dp))
+            val fraction = (cumulativeSyncState.progress.completedSteps.toFloat() /
+                cumulativeSyncState.progress.totalSteps.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+            LinearProgressIndicator(
+                progress = { fraction },
+                color = studio.sky,
+                trackColor = studio.surfaceElevated,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp),
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = cumulativeSyncState.progress.message.ifBlank { "Syncing cumulative playlists…" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "${cumulativeSyncState.progress.completedSteps} of ${cumulativeSyncState.progress.totalSteps}",
+                    style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                    color = studio.sky,
+                )
+            }
+            if (!cumulativeSyncState.progress.rateLimitNote.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = cumulativeSyncState.progress.rateLimitNote.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = studio.amber,
+                )
             }
         }
 

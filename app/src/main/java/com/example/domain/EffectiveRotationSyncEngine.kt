@@ -78,7 +78,7 @@ data class EffectiveRotationExecutionResult(
  * Auto-managed Effective Score Rotation Playlist Engine:
  * - Pulls the **Top N** tracks across all tiers sorted strictly by **Effective Score**
  *   (`pureElo + RecentPlayBoost`).
- * - Syncs an existing dedicated Spotify playlist (default `1mOPWtsgLUKYJiLUI866Ep`) using:
+ * - Syncs a user-configured dedicated Spotify playlist using:
  *   1. Batched removals (100 URIs per DELETE call) for tracks outside Top N or duplicates,
  *   2. Batched additions (100 URIs per POST call) in exact target Effective Score order,
  *   3. Minimal LIS in-place `PUT /items` moves (`range_start`, `insert_before`) so retained

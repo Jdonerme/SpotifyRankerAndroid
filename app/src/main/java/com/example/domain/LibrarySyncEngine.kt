@@ -119,15 +119,20 @@ class LibrarySyncEngine(
                 ),
             )
         }
+        val effective = if (settings.mockDevModeEnabled) {
+            OfflineMockDataProvider.resolveMockPlaylistConfig(clean)
+        } else {
+            clean
+        }
         val activeTiers = settings.tierCount.coerceIn(2, 4)
         return buildList {
-            add(TierSlotSpec(1, "Tier 1", clean.tier1Id, PlaylistRole.TIER_1))
-            add(TierSlotSpec(2, "Tier 2", clean.tier2Id, PlaylistRole.TIER_2))
+            add(TierSlotSpec(1, "Tier 1", effective.tier1Id, PlaylistRole.TIER_1))
+            add(TierSlotSpec(2, "Tier 2", effective.tier2Id, PlaylistRole.TIER_2))
             if (activeTiers >= 3) {
-                add(TierSlotSpec(3, "Tier 3", clean.tier3Id, PlaylistRole.TIER_3))
+                add(TierSlotSpec(3, "Tier 3", effective.tier3Id, PlaylistRole.TIER_3))
             }
-            if (activeTiers >= 4 && clean.tier4Id.isNotBlank()) {
-                add(TierSlotSpec(4, "Tier 4", clean.tier4Id, PlaylistRole.TIER_4))
+            if (activeTiers >= 4 && effective.tier4Id.isNotBlank()) {
+                add(TierSlotSpec(4, "Tier 4", effective.tier4Id, PlaylistRole.TIER_4))
             }
         }
     }
@@ -302,7 +307,19 @@ class LibrarySyncEngine(
         )
 
         val enabledRules = if (!settings.isSinglePlaylistMode && prelimDiff.addedTracks.isNotEmpty()) {
-            settings.modifierRules.map { it.sanitized() }.filter { it.playlistId.isNotBlank() }
+            settings.modifierRules.map { raw ->
+                val cleanRule = raw.sanitized()
+                if (settings.mockDevModeEnabled) {
+                    cleanRule.copy(
+                        playlistId = OfflineMockDataProvider.resolveMockModifierPlaylistId(
+                            cleanRule.id,
+                            cleanRule.playlistId,
+                        ),
+                    )
+                } else {
+                    cleanRule
+                }
+            }.filter { it.playlistId.isNotBlank() }
         } else {
             emptyList()
         }
@@ -682,12 +699,20 @@ class LibrarySyncEngine(
             val useSingleNeutral = isSinglePlaylistMode &&
                 singlePlaylistSeedStyle != AppSettings.SEED_STYLE_PLAYLIST_ORDER
 
-            // Pass 0: Build deduplicated desired tracks (highest tier / lowest tier number wins)
+            val nonLocalMirrorKeys = VersionDuplicateDetector.collectNonLocalMirrorKeys(
+                tierTracksByNumber.values.flatten(),
+            )
+
+            // Pass 0: Build deduplicated desired tracks (highest tier / lowest tier number wins;
+            // local files that duplicate a non-local Spotify track by artist + title are ignored)
             for (tierNum in sortedTiers) {
                 val rawList = tierTracksByNumber[tierNum].orEmpty()
                 val uniqueInTier = mutableListOf<NormalizedTrack>()
                 val seenInTier = mutableSetOf<String>()
                 for (track in rawList) {
+                    if (VersionDuplicateDetector.isIgnoredLocalMirror(track, nonLocalMirrorKeys)) {
+                        continue
+                    }
                     if (seenInTier.add(track.id)) {
                         uniqueInTier.add(track)
                     }
@@ -746,14 +771,18 @@ class LibrarySyncEngine(
                 }
             }
 
-            // Index modifier rules by normalized track IDs (including linkedFromId)
+            // Index modifier rules by normalized track IDs (including linkedFromId and local-file mirror keys)
             val ruleTrackIdSets = modifierTracksByRule.map { (rule, tracks) ->
                 val idSet = HashSet<String>(tracks.size * 2)
+                val localKeys = HashSet<VersionDuplicateDetector.LocalMirrorKey>()
                 for (t in tracks) {
                     idSet.add(t.id)
                     t.linkedFromId?.let { idSet.add(it) }
+                    if (VersionDuplicateDetector.isLocalTrack(t)) {
+                        localKeys.addAll(VersionDuplicateDetector.buildLocalMirrorKeys(t))
+                    }
                 }
-                rule.sanitized() to idSet
+                Triple(rule.sanitized(), idSet, localKeys)
             }
 
             val existingById = existingTracks.associateBy { it.trackId }
@@ -788,12 +817,18 @@ class LibrarySyncEngine(
 
             val existingByIsrc = mutableMapOf<String, MutableList<TrackEloEntity>>()
             val existingByRecKey = mutableMapOf<RecordingKey, MutableList<TrackEloEntity>>()
+            val existingLocalByMirrorKey = mutableMapOf<VersionDuplicateDetector.LocalMirrorKey, MutableList<TrackEloEntity>>()
             for (entity in unmatchedExisting) {
                 normalizeIsrc(knownIsrcByTrackId[entity.trackId])?.let { isrc ->
                     existingByIsrc.getOrPut(isrc) { mutableListOf() }.add(entity)
                 }
                 buildRecordingKey(entity.artist, entity.title, entity.albumName)?.let { key ->
                     existingByRecKey.getOrPut(key) { mutableListOf() }.add(entity)
+                }
+                if (VersionDuplicateDetector.isLocalTrack(entity)) {
+                    for (mirrorKey in VersionDuplicateDetector.buildLocalMirrorKeys(entity)) {
+                        existingLocalByMirrorKey.getOrPut(mirrorKey) { mutableListOf() }.add(entity)
+                    }
                 }
             }
 
@@ -813,8 +848,19 @@ class LibrarySyncEngine(
                 } else {
                     null
                 }
+                // Pass 2c: Local-file -> non-local Spotify migration by artist + song title (ignoring duration)
+                val localToSpotifyMatch = if (isrcMatch == null && recKeyMatch == null && !VersionDuplicateDetector.isLocalTrack(desired.track)) {
+                    VersionDuplicateDetector.buildLocalMirrorKeys(desired.track)
+                        .asSequence()
+                        .mapNotNull { key ->
+                            existingLocalByMirrorKey[key]?.firstOrNull { it.trackId !in matchedExistingIds }
+                        }
+                        .firstOrNull()
+                } else {
+                    null
+                }
 
-                val versionMatch = isrcMatch ?: recKeyMatch
+                val versionMatch = isrcMatch ?: recKeyMatch ?: localToSpotifyMatch
                 if (versionMatch != null && matchedExistingIds.add(versionMatch.trackId)) {
                     matchedPairs.add(desired to versionMatch)
                 } else {
@@ -929,9 +975,15 @@ class LibrarySyncEngine(
 
                 var modifierDelta = 0.0
                 val matchedRuleNames = mutableListOf<String>()
-                for ((rule, idSet) in ruleTrackIdSets) {
+                val trackMirrorKeys = if (!VersionDuplicateDetector.isLocalTrack(track)) {
+                    VersionDuplicateDetector.buildLocalMirrorKeys(track)
+                } else {
+                    emptyList()
+                }
+                for ((rule, idSet, localKeys) in ruleTrackIdSets) {
                     val matchesRule = track.id in idSet ||
-                        (track.linkedFromId != null && track.linkedFromId in idSet)
+                        (track.linkedFromId != null && track.linkedFromId in idSet) ||
+                        (localKeys.isNotEmpty() && trackMirrorKeys.any { it in localKeys })
                     if (!matchesRule) continue
                     if (rule.excludeTier1 && desired.tierNumber == 1) continue
                     modifierDelta += rule.eloDelta

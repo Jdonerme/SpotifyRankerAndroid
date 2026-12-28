@@ -92,6 +92,8 @@ class SpotifyApiClient(
     private val tracksBatchAdapter = moshi.adapter(SpotifyTracksBatchResponseDto::class.java)
     private val searchTracksAdapter = moshi.adapter(SpotifySearchTracksResponseDto::class.java)
     private val albumTracksAdapter = moshi.adapter(SpotifyAlbumTracksPageDto::class.java)
+    private val createPlaylistBodyAdapter = moshi.adapter(SpotifyCreatePlaylistBodyDto::class.java)
+    private val createdPlaylistAdapter = moshi.adapter(SpotifyCreatedPlaylistDto::class.java)
     private val booleanListAdapter = moshi.adapter<List<Boolean>>(
         Types.newParameterizedType(List::class.java, Boolean::class.javaObjectType),
     )
@@ -121,6 +123,78 @@ class SpotifyApiClient(
             )
             dto.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: dto.id
         }.getOrNull()
+    }
+
+    suspend fun fetchCurrentUserId(
+        accessToken: String,
+        onRateLimitWait: RateLimitWaitListener? = null,
+    ): String {
+        val dto = fetchJson(
+            url = "$SPOTIFY_API_BASE/me",
+            accessToken = accessToken,
+            onRateLimitWait = onRateLimitWait,
+            parse = { userProfileAdapter.fromJson(it) },
+        )
+        return dto.id?.trim()?.takeIf { it.isNotEmpty() }
+            ?: throw SpotifyApiException("Could not determine your Spotify user ID from /v1/me.")
+    }
+
+    data class CreatedPlaylistResult(
+        val id: String,
+        val name: String,
+        val snapshotId: String?,
+    )
+
+    /**
+     * Creates a new Spotify playlist for the current user.
+     * Prefers the 2026 `POST /v1/me/playlists` endpoint with fallback to the legacy
+     * `POST /v1/users/{user_id}/playlists` endpoint when `/me/playlists` returns 404/405.
+     */
+    suspend fun createPlaylist(
+        accessToken: String,
+        name: String,
+        description: String = "",
+        isPublic: Boolean = false,
+        onRateLimitWait: RateLimitWaitListener? = null,
+    ): CreatedPlaylistResult {
+        val cleanName = name.trim().ifEmpty { "Spotify Ranker Playlist" }
+        val bodyJson = createPlaylistBodyAdapter.toJson(
+            SpotifyCreatePlaylistBodyDto(
+                name = cleanName,
+                description = description.trim(),
+                public = isPublic,
+            ),
+        )
+        val responseBody = try {
+            writeRequestForBody(
+                url = "$SPOTIFY_API_BASE/me/playlists",
+                method = "POST",
+                accessToken = accessToken,
+                jsonBody = bodyJson,
+            )
+        } catch (err: SpotifyApiException) {
+            if (err.status == 404 || err.status == 405) {
+                val userId = fetchCurrentUserId(accessToken, onRateLimitWait)
+                delay(PAGE_PACE_DELAY_MS)
+                writeRequestForBody(
+                    url = "$SPOTIFY_API_BASE/users/${encodePathSegment(userId)}/playlists",
+                    method = "POST",
+                    accessToken = accessToken,
+                    jsonBody = bodyJson,
+                )
+            } else {
+                throw err
+            }
+        }
+
+        val parsed = runCatching { createdPlaylistAdapter.fromJson(responseBody) }.getOrNull()
+        val createdId = parsed?.id?.trim()?.takeIf { it.isNotEmpty() }
+            ?: throw SpotifyApiException("Spotify created the playlist but returned no playlist ID.")
+        return CreatedPlaylistResult(
+            id = createdId,
+            name = parsed.name?.trim()?.takeIf { it.isNotEmpty() } ?: cleanName,
+            snapshotId = parsed.snapshotId?.trim()?.takeIf { it.isNotEmpty() },
+        )
     }
 
     data class PlaylistMeta(

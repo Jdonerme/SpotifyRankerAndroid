@@ -50,20 +50,91 @@ object VersionDuplicateDetector {
         RegexOption.IGNORE_CASE,
     )
 
+    private val ARTIST_FEAT_REGEX = Regex(
+        """\s+(?:feat\.?|ft\.?|featuring)\s+.+$""",
+        RegexOption.IGNORE_CASE,
+    )
+
     data class TierTrackEntry(
         val tier: TierOption,
         val track: NormalizedTrack,
     )
 
+    /**
+     * Artist + base song title key used for matching a local file replacement against a
+     * non-local Spotify track regardless of track duration differences.
+     */
+    data class LocalMirrorKey(
+        val artistKey: String,
+        val baseTitle: String,
+    )
+
+    fun isLocalTrack(track: NormalizedTrack): Boolean =
+        track.isLocal || track.uri.startsWith("spotify:local:") || track.id.startsWith("local:")
+
+    fun isLocalTrack(track: com.example.data.db.TrackEloEntity): Boolean =
+        track.uri.startsWith("spotify:local:") ||
+            track.trackId.startsWith("spotify:local:") ||
+            track.trackId.startsWith("local:")
+
+    fun buildLocalMirrorKeys(artists: String, title: String): List<LocalMirrorKey> {
+        val baseTitle = normalizeBaseTitle(title)
+        if (baseTitle.isEmpty()) return emptyList()
+        val primaryArtist = normalizePrimaryArtist(artists)
+        val fullArtist = normalizeFullArtists(artists)
+        return buildList(2) {
+            if (primaryArtist.isNotEmpty() && primaryArtist != "unknown artist") {
+                add(LocalMirrorKey(artistKey = primaryArtist, baseTitle = baseTitle))
+            }
+            if (fullArtist.isNotEmpty() && fullArtist != "unknown artist" && fullArtist != primaryArtist) {
+                add(LocalMirrorKey(artistKey = fullArtist, baseTitle = baseTitle))
+            }
+        }
+    }
+
+    fun buildLocalMirrorKeys(track: NormalizedTrack): List<LocalMirrorKey> =
+        buildLocalMirrorKeys(track.artists, track.name)
+
+    fun buildLocalMirrorKeys(track: com.example.data.db.TrackEloEntity): List<LocalMirrorKey> =
+        buildLocalMirrorKeys(track.artist, track.title)
+
+    fun collectNonLocalMirrorKeys(tracks: Iterable<NormalizedTrack>): Set<LocalMirrorKey> {
+        val keys = HashSet<LocalMirrorKey>()
+        for (track in tracks) {
+            if (!isLocalTrack(track)) {
+                keys.addAll(buildLocalMirrorKeys(track))
+            }
+        }
+        return keys
+    }
+
+    fun isIgnoredLocalMirror(
+        track: NormalizedTrack,
+        nonLocalMirrorKeys: Set<LocalMirrorKey>,
+    ): Boolean {
+        if (!isLocalTrack(track) || nonLocalMirrorKeys.isEmpty()) return false
+        return buildLocalMirrorKeys(track).any { it in nonLocalMirrorKeys }
+    }
+
     fun detect(tierEntries: List<TierTrackEntry>): List<VersionDuplicateGroup> {
         if (tierEntries.size < 2) return emptyList()
+
+        // Special duplicate rule: if a local file matches a non-local Spotify track by artist
+        // and song title (even if duration differs), ignore the local file completely.
+        val nonLocalMirrorKeys = collectNonLocalMirrorKeys(tierEntries.map { it.track })
+        val effectiveEntries = if (nonLocalMirrorKeys.isEmpty()) {
+            tierEntries
+        } else {
+            tierEntries.filterNot { isIgnoredLocalMirror(it.track, nonLocalMirrorKeys) }
+        }
+        if (effectiveEntries.size < 2) return emptyList()
 
         val groups = mutableListOf<VersionDuplicateGroup>()
         val claimedTrackIds = mutableSetOf<String>()
 
         // Pass 1: Exact ISRC match (>= 2 distinct track IDs)
         val byIsrc = linkedMapOf<String, MutableList<TierTrackEntry>>()
-        for (entry in tierEntries) {
+        for (entry in effectiveEntries) {
             val isrc = entry.track.isrc?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() } ?: continue
             byIsrc.getOrPut(isrc) { mutableListOf() }.add(entry)
         }
@@ -94,7 +165,7 @@ object VersionDuplicateDetector {
         )
 
         val buckets = linkedMapOf<BucketKey, MutableList<TierTrackEntry>>()
-        for (entry in tierEntries) {
+        for (entry in effectiveEntries) {
             if (entry.track.id in claimedTrackIds) continue
             val artistKey = normalizePrimaryArtist(entry.track.artists)
             val titleKey = normalizeBaseTitle(entry.track.name)
@@ -124,11 +195,11 @@ object VersionDuplicateDetector {
             for (cluster in clusters) {
                 val distinctIds = cluster.map { it.track.id }.toSet()
                 if (distinctIds.size < 2) continue
-                val hasLocalOrMissingIsrc = cluster.any { it.track.isLocal || it.track.isrc.isNullOrBlank() }
+                val hasLocalOrMissingIsrc = cluster.any { isLocalTrack(it.track) || it.track.isrc.isNullOrBlank() }
                 if (!hasLocalOrMissingIsrc) continue
 
-                val hasLocal = cluster.any { it.track.isLocal }
-                val hasSpotify = cluster.any { !it.track.isLocal }
+                val hasLocal = cluster.any { isLocalTrack(it.track) }
+                val hasSpotify = cluster.any { !isLocalTrack(it.track) }
                 val reason = if (hasLocal && hasSpotify) {
                     VersionMatchReason.LOCAL_MATCH
                 } else {
@@ -140,7 +211,7 @@ object VersionDuplicateDetector {
                     VersionMatchReason.ISRC -> ""
                 }
                 val occurrences = deduplicateOccurrences(cluster)
-                val primary = occurrences.firstOrNull { !it.track.isLocal }?.track
+                val primary = occurrences.firstOrNull { !isLocalTrack(it.track) }?.track
                     ?: occurrences.first().track
                 heuristicIdx += 1
                 groups.add(
@@ -198,8 +269,24 @@ object VersionDuplicateDetector {
     }
 
     internal fun normalizePrimaryArtist(artists: String): String {
-        val first = artists.substringBefore(',').trim()
+        val firstCommaSafe = FavoriteEntityNormalizer.splitLegacyArtistString(artists).firstOrNull()
+            ?: artists.substringBefore(',')
+        val first = firstCommaSafe
+            .substringBefore(';')
+            .substringBefore(" / ")
+            .replace(ARTIST_FEAT_REGEX, "")
+            .trim()
         var clean = stripDiacritics(first).lowercase(Locale.US).trim()
+        if (clean.startsWith("the ")) {
+            clean = clean.removePrefix("the ").trim()
+        }
+        clean = NON_ALNUM_REGEX.replace(clean, " ")
+        return MULTI_SPACE_REGEX.replace(clean, " ").trim()
+    }
+
+    internal fun normalizeFullArtists(artists: String): String {
+        val strippedFeat = artists.replace(ARTIST_FEAT_REGEX, " ").trim()
+        var clean = stripDiacritics(strippedFeat).lowercase(Locale.US).trim()
         if (clean.startsWith("the ")) {
             clean = clean.removePrefix("the ").trim()
         }

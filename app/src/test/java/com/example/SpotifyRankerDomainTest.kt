@@ -101,14 +101,12 @@ class SpotifyRankerDomainTest {
             ),
         )
 
-        assertEquals(2, groups.size)
+        // Pass 1 ISRC duplicate is flagged, while localFile mirroring spotifyRemaster is ignored!
+        assertEquals(1, groups.size)
         val isrcGroup = groups.first { it.reason == VersionMatchReason.ISRC }
         assertTrue(isrcGroup.reasonLabel.contains("USABC1234567"))
         assertEquals(2, isrcGroup.occurrences.size)
-
-        val localGroup = groups.first { it.reason == VersionMatchReason.LOCAL_MATCH }
-        assertEquals(2, localGroup.occurrences.size)
-        assertFalse(localGroup.occurrences.any { it.track.id == "track_live" })
+        assertFalse(groups.any { it.reason == VersionMatchReason.LOCAL_MATCH })
     }
 
     @Test
@@ -146,8 +144,12 @@ class SpotifyRankerDomainTest {
     fun `offline mock provider supplies realistic audit discrepancies, version duplicates, and resets cleanly`() =
         kotlinx.coroutines.runBlocking {
             val provider = com.example.data.mock.OfflineMockDataProvider()
-            val config = com.example.data.store.PlaylistConfig()
-            val modifiers = com.example.data.store.ModifierPlaylistConfig()
+            val config = com.example.data.mock.OfflineMockDataProvider.resolveMockPlaylistConfig(
+                com.example.data.store.PlaylistConfig(),
+            )
+            val modifiers = com.example.data.store.ModifierPlaylistConfig(
+                promoteId = com.example.data.mock.OfflineMockDataProvider.MOCK_MOD_PROMOTE_ID,
+            )
 
             val t1 = provider.getAuditPlaylist(PlaylistRole.TIER_1).tracks
             val t2 = provider.getAuditPlaylist(PlaylistRole.TIER_2).tracks
@@ -183,7 +185,7 @@ class SpotifyRankerDomainTest {
             provider.reset()
             assertTrue(provider.getAuditPlaylist(PlaylistRole.CUMULATIVE_12).tracks.any { it.id == "m_extra_01" })
 
-            // VersionDuplicateDetector finds both Pass 1 (ISRC) and Pass 2 (Local) in mock tiers, skipping Live
+            // VersionDuplicateDetector flags Pass 1 (ISRC) in mock tiers while ignoring local mirror of Spotify track & skipping Live
             val tierEntries = listOf(
                 TierOption("tier1", "Tier 1", config.tier1Id) to t1,
                 TierOption("tier2", "Tier 2", config.tier2Id) to t2,
@@ -192,15 +194,15 @@ class SpotifyRankerDomainTest {
                 tracks.map { VersionDuplicateDetector.TierTrackEntry(tier, it) }
             }
             val versionGroups = VersionDuplicateDetector.detect(tierEntries)
-            assertEquals(2, versionGroups.size)
+            assertEquals(1, versionGroups.size)
             assertTrue(versionGroups.any { it.reason == VersionMatchReason.ISRC })
-            assertTrue(versionGroups.any { it.reason == VersionMatchReason.LOCAL_MATCH })
+            assertFalse(versionGroups.any { it.reason == VersionMatchReason.LOCAL_MATCH })
 
             // Liked songs is intentionally missing a local track and a regular track
             assertFalse(liked.any { it.id == "m_t2_08" })
             assertFalse(liked.any { it.isLocal })
 
-            // Modifiers resolve via configured IDs
+            // Modifiers resolve via mock/configured IDs
             val promote = provider.getPlaylistByConfiguredId(modifiers.promoteId, config, modifiers)
             assertTrue((promote?.tracks?.size ?: 0) >= 4)
         }
@@ -958,9 +960,9 @@ class SpotifyRankerDomainTest {
         assertTrue(postSyncPlan.suggestedRemovals.isEmpty())
         assertEquals(3, postSyncPlan.currentQueueCount)
 
-        // Default Discovery Queue playlist ID, Top 100 size, 2-year (730d) lookback, and 5-play remove threshold
+        // Default Discovery Queue starts blank on fresh install, with Top 100 size, 2-year (730d) lookback, and 5-play remove threshold
         val defaultDiscovery = com.example.data.store.ListenMoreConfig()
-        assertEquals("0rYK5saq445vqLcCfUYL3i", defaultDiscovery.targetPlaylistId)
+        assertEquals("", defaultDiscovery.targetPlaylistId)
         assertEquals(100, defaultDiscovery.targetQueueSize)
         assertEquals(100, defaultDiscovery.sanitized().targetQueueSize)
         assertEquals(730, defaultDiscovery.neglectedDays)
@@ -1033,9 +1035,9 @@ class SpotifyRankerDomainTest {
     }
 
     @Test
-    fun `effectiveRotationConfig defaults to playlist 1mOPWtsgLUKYJiLUI866Ep and Top 1000 with safe sanitization`() {
+    fun `effectiveRotationConfig defaults to blank playlist and Top 1000 with safe sanitization`() {
         val defaults = com.example.data.store.EffectiveRotationConfig()
-        assertEquals("1mOPWtsgLUKYJiLUI866Ep", defaults.targetPlaylistId)
+        assertEquals("", defaults.targetPlaylistId)
         assertEquals(1000, defaults.topN)
 
         val sanitizedUrl = com.example.data.store.EffectiveRotationConfig(

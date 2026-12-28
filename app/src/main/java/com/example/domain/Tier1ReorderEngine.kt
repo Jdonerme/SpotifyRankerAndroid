@@ -282,19 +282,32 @@ class Tier1ReorderEngine(
 
     private suspend fun persistTier1Positions(orderedItems: List<IndexedPlaylistItem>) {
         val now = System.currentTimeMillis()
+        val nonLocalMirrorKeys = orderedItems
+            .filterNot { isLocalItem(it) }
+            .flatMap { VersionDuplicateDetector.buildLocalMirrorKeys(it.artist, it.title) }
+            .toSet()
         val seen = HashSet<String>(orderedItems.size)
-        orderedItems.forEachIndexed { idx, item ->
+        var position = 0
+        for (item in orderedItems) {
+            val isIgnoredMirror = isLocalItem(item) &&
+                nonLocalMirrorKeys.isNotEmpty() &&
+                VersionDuplicateDetector.buildLocalMirrorKeys(item.artist, item.title).any { it in nonLocalMirrorKeys }
+            if (isIgnoredMirror) continue
             if (seen.add(item.trackId)) {
                 rankerDao.updateTier1Position(
                     trackId = item.trackId,
-                    position = idx,
+                    position = position,
                     updatedAt = now,
                 )
+                position += 1
             }
         }
     }
 
     companion object {
+        private fun isLocalItem(item: IndexedPlaylistItem): Boolean =
+            item.isLocal || item.uri.startsWith("spotify:local:") || item.trackId.startsWith("local:")
+
         fun computeTargetOrder(
             currentItems: List<IndexedPlaylistItem>,
             tracksById: Map<String, TrackEloEntity>,
@@ -303,25 +316,53 @@ class Tier1ReorderEngine(
             useEffectiveScore: Boolean,
             weightedPlaysByTrack: Map<String, Double>? = null,
         ): List<IndexedPlaylistItem> {
-            return currentItems.sortedWith(
-                compareByDescending<IndexedPlaylistItem> { item ->
-                    val entity = tracksById[item.trackId]
-                    if (entity == null) {
-                        Double.NEGATIVE_INFINITY
-                    } else if (useEffectiveScore) {
-                        val recentPlays = recentPlaysByTrack[item.trackId] ?: 0
-                        val weightedPlays = weightedPlaysByTrack?.get(item.trackId)
-                            ?: if (weightedPlaysByTrack != null) 0.0 else recentPlays.toDouble()
-                        EffectiveScoreEngine.compute(
-                            track = entity,
-                            recentPlays = recentPlays,
-                            tuning = tuning,
-                            weightedRecentPlays = weightedPlays,
-                        ).effectiveScore
-                    } else {
-                        entity.elo
+            val nonLocalEntityByMirrorKey = HashMap<VersionDuplicateDetector.LocalMirrorKey, TrackEloEntity>()
+            for (entity in tracksById.values) {
+                if (!VersionDuplicateDetector.isLocalTrack(entity)) {
+                    for (key in VersionDuplicateDetector.buildLocalMirrorKeys(entity)) {
+                        nonLocalEntityByMirrorKey.putIfAbsent(key, entity)
                     }
-                }.thenBy { it.originalIndex },
+                }
+            }
+
+            fun resolveEntity(item: IndexedPlaylistItem): Pair<TrackEloEntity?, Boolean> {
+                if (isLocalItem(item)) {
+                    val mirroredNonLocal = VersionDuplicateDetector
+                        .buildLocalMirrorKeys(item.artist, item.title)
+                        .firstNotNullOfOrNull { nonLocalEntityByMirrorKey[it] }
+                    if (mirroredNonLocal != null) {
+                        return mirroredNonLocal to true
+                    }
+                }
+                return tracksById[item.trackId] to false
+            }
+
+            fun scoreFor(entity: TrackEloEntity?): Double {
+                if (entity == null) return Double.NEGATIVE_INFINITY
+                return if (useEffectiveScore) {
+                    val recentPlays = recentPlaysByTrack[entity.trackId] ?: 0
+                    val weightedPlays = weightedPlaysByTrack?.get(entity.trackId)
+                        ?: if (weightedPlaysByTrack != null) 0.0 else recentPlays.toDouble()
+                    EffectiveScoreEngine.compute(
+                        track = entity,
+                        recentPlays = recentPlays,
+                        tuning = tuning,
+                        weightedRecentPlays = weightedPlays,
+                    ).effectiveScore
+                } else {
+                    entity.elo
+                }
+            }
+
+            val scored = currentItems.associateWith { item ->
+                val (entity, isLocalMirror) = resolveEntity(item)
+                scoreFor(entity) to isLocalMirror
+            }
+
+            return currentItems.sortedWith(
+                compareByDescending<IndexedPlaylistItem> { scored.getValue(it).first }
+                    .thenBy { scored.getValue(it).second }
+                    .thenBy { it.originalIndex },
             )
         }
 

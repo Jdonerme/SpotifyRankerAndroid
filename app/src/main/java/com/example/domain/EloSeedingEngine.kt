@@ -171,7 +171,12 @@ class EloSeedingEngine(
             )
         }
 
-        val cleanPlaylists = playlistConfig.sanitized()
+        val rawCleanPlaylists = playlistConfig.sanitized()
+        val cleanPlaylists = if (mockDevModeEnabled) {
+            OfflineMockDataProvider.resolveMockPlaylistConfig(rawCleanPlaylists)
+        } else {
+            rawCleanPlaylists
+        }
         val cleanModifiers = modifierConfig.sanitized()
         val activeTiers = tierCount.coerceIn(2, 4)
 
@@ -191,10 +196,15 @@ class EloSeedingEngine(
             val rounded = kotlin.math.round(rule.eloDelta).toInt()
             val sign = if (rounded >= 0) "+" else ""
             val suffix = if (rule.excludeTier1) ", non-T1" else ""
+            val effectivePlaylistId = if (mockDevModeEnabled) {
+                OfflineMockDataProvider.resolveMockModifierPlaylistId(rule.id, rule.playlistId)
+            } else {
+                rule.playlistId
+            }
             ModifierSeedSpec(
                 key = "${rule.id}_$index",
                 label = "${rule.name} ($sign$rounded$suffix)",
-                playlistId = rule.playlistId,
+                playlistId = effectivePlaylistId,
                 delta = rule.eloDelta,
                 excludeTier1 = rule.excludeTier1,
             )
@@ -211,9 +221,12 @@ class EloSeedingEngine(
 
         val draftsById = linkedMapOf<String, SeedTrackDraft>()
         val linkedIdToCanonical = mutableMapOf<String, String>()
+        val nonLocalDraftByMirrorKey = mutableMapOf<VersionDuplicateDetector.LocalMirrorKey, SeedTrackDraft>()
         val crossTierDuplicates = linkedMapOf<String, String>()
         var cachedCount = 0
         var liveCount = 0
+
+        val fetchedTiers = mutableListOf<Triple<Int, TierSeedSpec, FetchResult>>()
 
         // Step A: Fetch Tier 1..4 sequentially
         for ((idx, spec) in tierSpecs.withIndex()) {
@@ -250,10 +263,31 @@ class EloSeedingEngine(
             )
 
             if (fetched.fromCache) cachedCount += 1 else liveCount += 1
+            fetchedTiers.add(Triple(idx, spec, fetched))
 
+            val uniqueCount = fetched.tracks.mapTo(mutableSetOf()) { it.id }.size
+            steps[idx] = steps[idx].copy(
+                status = if (fetched.fromCache) SeedStepStatus.DONE_CACHED else SeedStepStatus.DONE_LIVE,
+                detail = buildString {
+                    append("$uniqueCount tracks")
+                    if (!fetched.sourceNote.isNullOrBlank()) append(" · ${fetched.sourceNote}")
+                },
+            )
+            emitProgress(idx)
+        }
+
+        // Ignore local files that duplicate any non-local Spotify track across active tiers
+        val nonLocalMirrorKeys = VersionDuplicateDetector.collectNonLocalMirrorKeys(
+            fetchedTiers.flatMap { it.third.tracks },
+        )
+
+        for ((_, spec, fetched) in fetchedTiers) {
             val uniqueInTier = mutableListOf<NormalizedTrack>()
             val seenInTier = mutableSetOf<String>()
             for (track in fetched.tracks) {
+                if (VersionDuplicateDetector.isIgnoredLocalMirror(track, nonLocalMirrorKeys)) {
+                    continue
+                }
                 if (seenInTier.add(track.id)) {
                     uniqueInTier.add(track)
                 }
@@ -279,23 +313,20 @@ class EloSeedingEngine(
                     spec.fixedBaseElo ?: TIER_4_BASE_ELO
                 }
 
-                draftsById[track.id] = SeedTrackDraft(
+                val draft = SeedTrackDraft(
                     track = track,
                     currentTier = spec.tierNumber,
                     tier1Position = if (spec.tierNumber == 1) pos else null,
                     baseElo = baseElo,
                 )
+                draftsById[track.id] = draft
                 track.linkedFromId?.let { linkedIdToCanonical[it] = track.id }
+                if (!VersionDuplicateDetector.isLocalTrack(track)) {
+                    for (key in VersionDuplicateDetector.buildLocalMirrorKeys(track)) {
+                        nonLocalDraftByMirrorKey.putIfAbsent(key, draft)
+                    }
+                }
             }
-
-            steps[idx] = steps[idx].copy(
-                status = if (fetched.fromCache) SeedStepStatus.DONE_CACHED else SeedStepStatus.DONE_LIVE,
-                detail = buildString {
-                    append("${uniqueInTier.size} tracks")
-                    if (!fetched.sourceNote.isNullOrBlank()) append(" · ${fetched.sourceNote}")
-                },
-            )
-            emitProgress(idx)
         }
 
         if (draftsById.isEmpty()) {
@@ -341,6 +372,7 @@ class EloSeedingEngine(
                 if (fetched.fromCache) cachedCount += 1 else liveCount += 1
 
                 val seenModifierIds = mutableSetOf<String>()
+                val appliedCanonicalIds = mutableSetOf<String>()
                 var appliedHere = 0
                 var skippedHere = 0
 
@@ -349,11 +381,18 @@ class EloSeedingEngine(
                     val target = draftsById[track.id]
                         ?: track.linkedFromId?.let { draftsById[it] }
                         ?: linkedIdToCanonical[track.id]?.let { draftsById[it] }
+                        ?: if (VersionDuplicateDetector.isLocalTrack(track)) {
+                            VersionDuplicateDetector.buildLocalMirrorKeys(track)
+                                .firstNotNullOfOrNull { nonLocalDraftByMirrorKey[it] }
+                        } else {
+                            null
+                        }
 
                     if (target == null) {
                         skippedHere += 1
                         continue
                     }
+                    if (!appliedCanonicalIds.add(target.track.id)) continue
 
                     if (spec.excludeTier1 && target.currentTier == 1) {
                         continue
@@ -537,9 +576,13 @@ class EloSeedingEngine(
             )
         }
 
+        val nonLocalMirrorKeys = VersionDuplicateDetector.collectNonLocalMirrorKeys(fetched.tracks)
         val uniqueTracks = mutableListOf<NormalizedTrack>()
         val seenIds = mutableSetOf<String>()
         for (track in fetched.tracks) {
+            if (VersionDuplicateDetector.isIgnoredLocalMirror(track, nonLocalMirrorKeys)) {
+                continue
+            }
             if (seenIds.add(track.id)) {
                 uniqueTracks.add(track)
             }
@@ -754,7 +797,12 @@ class EloSeedingEngine(
         }
 
         val cleanRule = rule.sanitized()
-        if (cleanRule.playlistId.isBlank()) {
+        val effectivePlaylistId = if (mockDevModeEnabled) {
+            OfflineMockDataProvider.resolveMockModifierPlaylistId(cleanRule.id, cleanRule.playlistId)
+        } else {
+            cleanRule.playlistId
+        }
+        if (effectivePlaylistId.isBlank()) {
             throw IllegalStateException("This modifier rule has no Spotify playlist ID configured.")
         }
 
@@ -780,7 +828,7 @@ class EloSeedingEngine(
 
         val fetched = fetchPlaylistTracks(
             accessToken = accessToken,
-            playlistId = cleanRule.playlistId,
+            playlistId = effectivePlaylistId,
             playlistConfig = playlistConfig.sanitized(),
             modifierConfig = modifierConfig.sanitized(),
             cacheModeEnabled = cacheModeEnabled,
@@ -934,6 +982,14 @@ class EloSeedingEngine(
             val cleanRule = rule.sanitized()
             val existingById = existingTracks.associateBy { it.trackId }
             val existingByUri = existingTracks.associateBy { it.uri }
+            val nonLocalByMirrorKey = HashMap<VersionDuplicateDetector.LocalMirrorKey, TrackEloEntity>()
+            for (entity in existingTracks) {
+                if (!VersionDuplicateDetector.isLocalTrack(entity)) {
+                    for (key in VersionDuplicateDetector.buildLocalMirrorKeys(entity)) {
+                        nonLocalByMirrorKey.putIfAbsent(key, entity)
+                    }
+                }
+            }
 
             val seenPlaylistIds = mutableSetOf<String>()
             val appliedTrackIds = mutableSetOf<String>()
@@ -946,6 +1002,12 @@ class EloSeedingEngine(
                 val existing = existingById[track.id]
                     ?: track.linkedFromId?.let { existingById[it] }
                     ?: existingByUri[track.uri]
+                    ?: if (VersionDuplicateDetector.isLocalTrack(track)) {
+                        VersionDuplicateDetector.buildLocalMirrorKeys(track)
+                            .firstNotNullOfOrNull { nonLocalByMirrorKey[it] }
+                    } else {
+                        null
+                    }
 
                 if (existing == null) {
                     notInDatabaseCount += 1

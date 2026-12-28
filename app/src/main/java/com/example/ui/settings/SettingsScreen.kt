@@ -1037,7 +1037,7 @@ fun SettingsScreen(
                             label = "Cumulative 1–2 Playlist ID (Optional · Tier 1 ∪ Tier 2)",
                             value = cum12Input,
                             onValueChange = { cum12Input = it },
-                            placeholder = "Optional",
+                            placeholder = "Leave blank to auto-create from Audit",
                             testTag = "input_cum12",
                         )
                         if (tierCount >= 3) {
@@ -1046,7 +1046,7 @@ fun SettingsScreen(
                                 label = "Cumulative 1–3 Playlist ID (Optional · Tiers 1–3)",
                                 value = cum13Input,
                                 onValueChange = { cum13Input = it },
-                                placeholder = "Optional",
+                                placeholder = "Leave blank to auto-create from Audit",
                                 testTag = "input_cum13",
                             )
                         }
@@ -1095,7 +1095,7 @@ fun SettingsScreen(
                             ) {
                                 Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Defaults", style = MaterialTheme.typography.labelMedium)
+                                Text("Clear", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }

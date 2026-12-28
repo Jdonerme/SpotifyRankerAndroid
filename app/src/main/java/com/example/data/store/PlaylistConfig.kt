@@ -21,12 +21,12 @@ data class PlaylistConfig(
     )
 
     companion object {
-        const val DEFAULT_TIER_1_ID = "3OuY5SBIb6QQUTUPE38rVw"
-        const val DEFAULT_TIER_2_ID = "3snlbMRwf8QgHFyAhypHFb"
-        const val DEFAULT_TIER_3_ID = "0eFhsfXXkBEprT6I8wsN9Q"
+        const val DEFAULT_TIER_1_ID = ""
+        const val DEFAULT_TIER_2_ID = ""
+        const val DEFAULT_TIER_3_ID = ""
         const val DEFAULT_TIER_4_ID = ""
-        const val DEFAULT_CUMULATIVE_12_ID = "1Rz7T2I45c2BsWPtgwOgXU"
-        const val DEFAULT_CUMULATIVE_13_ID = "26qkIrdsW11IJinhck996S"
+        const val DEFAULT_CUMULATIVE_12_ID = ""
+        const val DEFAULT_CUMULATIVE_13_ID = ""
     }
 }
 
@@ -120,11 +120,11 @@ data class ModifierPlaylistConfig(
     )
 
     companion object {
-        const val DEFAULT_PROMOTE_ID = "5HtJMjWoRFFidKAV1Pae3v"
-        const val DEFAULT_RANK_TODO_ID = "5eCVSJIrnIaH2IoaEHDf1w"
-        const val DEFAULT_HISTORIC_FAVORITES_ID = "4hzcjVX5SKitewE9BFtVQ3"
-        const val DEFAULT_LISTEN_MORE_ID = "4V7UtXvswVZ1MIrgZejAkk"
-        const val DEFAULT_DEMOTE_ID = "3u4sAe45gV96WFOvZXPeSv"
+        const val DEFAULT_PROMOTE_ID = ""
+        const val DEFAULT_RANK_TODO_ID = ""
+        const val DEFAULT_HISTORIC_FAVORITES_ID = ""
+        const val DEFAULT_LISTEN_MORE_ID = ""
+        const val DEFAULT_DEMOTE_ID = ""
     }
 }
 
@@ -186,7 +186,7 @@ data class ListenMoreConfig(
     )
 
     companion object {
-        const val DEFAULT_TARGET_PLAYLIST_ID = "0rYK5saq445vqLcCfUYL3i"
+        const val DEFAULT_TARGET_PLAYLIST_ID = ""
         const val DEFAULT_TARGET_QUEUE_SIZE = 100
         const val DEFAULT_LOOKBACK_DAYS = 730
     }
@@ -208,7 +208,7 @@ data class EffectiveRotationConfig(
     )
 
     companion object {
-        const val DEFAULT_TARGET_PLAYLIST_ID = "1mOPWtsgLUKYJiLUI866Ep"
+        const val DEFAULT_TARGET_PLAYLIST_ID = ""
         const val DEFAULT_TOP_N = 1000
     }
 }
@@ -266,8 +266,8 @@ data class FavoriteEntitiesConfig(
     )
 
     companion object {
-        const val DEFAULT_FAVORITE_ALBUMS_PLAYLIST_ID = "0luc1yQ7XTkkoXNarpB5dO"
-        const val DEFAULT_FAVORITE_ARTISTS_PLAYLIST_ID = "4W0H3HWFBn1u8laMRENmVM"
+        const val DEFAULT_FAVORITE_ALBUMS_PLAYLIST_ID = ""
+        const val DEFAULT_FAVORITE_ARTISTS_PLAYLIST_ID = ""
         const val DEFAULT_MIN_SONGS_FOR_ALBUM = 3
         const val DEFAULT_MIN_SONGS_FOR_ARTIST = 5
         const val DEFAULT_MIN_MATCHES_FOR_SUGGESTION = 3

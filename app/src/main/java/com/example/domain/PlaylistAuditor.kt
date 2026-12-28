@@ -57,7 +57,12 @@ class PlaylistAuditor(
         protectedPlaylistIds: Set<String> = emptySet(),
         onProgress: suspend (AuditProgress) -> Unit,
     ): AuditRunOutcome {
-        val clean = config.sanitized()
+        val rawClean = config.sanitized()
+        val clean = if (mockDevModeEnabled) {
+            OfflineMockDataProvider.resolveMockPlaylistConfig(rawClean)
+        } else {
+            rawClean
+        }
         val activeTiers = tierCount.coerceIn(2, 4)
         val hasTier3 = activeTiers >= 3
         val hasTier4 = activeTiers >= 4 && clean.tier4Id.isNotBlank()
@@ -449,6 +454,22 @@ class PlaylistAuditor(
         val cum13Tracks = if (cum13Configured) fetchedSlots[PlaylistRole.CUMULATIVE_13]?.tracks.orEmpty() else emptyList()
         val likedTracks = fetchedSlots[PlaylistRole.LIKED_SONGS]?.tracks.orEmpty()
 
+        // Special duplicate rule: when a local file mirrors a non-local Spotify track
+        // (matching artist + song title regardless of duration), ignore the local file in audit checks.
+        val nonLocalMirrorKeys = VersionDuplicateDetector.collectNonLocalMirrorKeys(
+            tier1Tracks + tier2Tracks + tier3Tracks + tier4Tracks + cum12Tracks + cum13Tracks + likedTracks,
+        )
+        fun List<NormalizedTrack>.withoutIgnoredLocalMirrors(): List<NormalizedTrack> =
+            if (nonLocalMirrorKeys.isEmpty()) this
+            else filterNot { VersionDuplicateDetector.isIgnoredLocalMirror(it, nonLocalMirrorKeys) }
+
+        val evalTier1Tracks = tier1Tracks.withoutIgnoredLocalMirrors()
+        val evalTier2Tracks = tier2Tracks.withoutIgnoredLocalMirrors()
+        val evalTier3Tracks = tier3Tracks.withoutIgnoredLocalMirrors()
+        val evalTier4Tracks = tier4Tracks.withoutIgnoredLocalMirrors()
+        val evalCum12Tracks = cum12Tracks.withoutIgnoredLocalMirrors()
+        val evalCum13Tracks = cum13Tracks.withoutIgnoredLocalMirrors()
+
         val labelFor: (PlaylistRole) -> String = { role ->
             formatRoleLabel(role, fetchedSlots[role]?.playlistName)
         }
@@ -466,12 +487,12 @@ class PlaylistAuditor(
             null
         }
 
-        val tier1Ids = buildIdentitySet(tier1Tracks)
-        val tier2Ids = buildIdentitySet(tier2Tracks)
-        val tier3Ids = buildIdentitySet(tier3Tracks)
-        val tier4Ids = buildIdentitySet(tier4Tracks)
-        val cum12Ids = buildIdentitySet(cum12Tracks)
-        val cum13Ids = buildIdentitySet(cum13Tracks)
+        val tier1Ids = buildIdentitySet(evalTier1Tracks)
+        val tier2Ids = buildIdentitySet(evalTier2Tracks)
+        val tier3Ids = buildIdentitySet(evalTier3Tracks)
+        val tier4Ids = buildIdentitySet(evalTier4Tracks)
+        val cum12Ids = buildIdentitySet(evalCum12Tracks)
+        val cum13Ids = buildIdentitySet(evalCum13Tracks)
         val likedIds = buildIdentitySet(likedTracks)
 
         val completedChecks = mutableListOf<String>()
@@ -481,8 +502,8 @@ class PlaylistAuditor(
         // Missing from Cumulative 1-2 (only if cumulative12 completed)
         if (completeness.cumulative12) {
             val sourceMap = linkedMapOf<String, Pair<NormalizedTrack, MutableList<TierOption>>>()
-            collectIntoSourceOptionMap(sourceMap, tier1Tracks, tier1Opt)
-            collectIntoSourceOptionMap(sourceMap, tier2Tracks, tier2Opt)
+            collectIntoSourceOptionMap(sourceMap, evalTier1Tracks, tier1Opt)
+            collectIntoSourceOptionMap(sourceMap, evalTier2Tracks, tier2Opt)
             for ((trackId, pair) in sourceMap) {
                 val (track, sourceOpts) = pair
                 if (!matchesSet(track, cum12Ids)) {
@@ -506,10 +527,10 @@ class PlaylistAuditor(
         }
 
         // Extra in Cumulative 1-2 (only if BOTH tier1 and tier2 completed)
-        if (completeness.tier1 && completeness.tier2 && cum12Tracks.isNotEmpty()) {
+        if (completeness.tier1 && completeness.tier2 && evalCum12Tracks.isNotEmpty()) {
             val union12 = tier1Ids + tier2Ids
             val seenExtra = mutableSetOf<String>()
-            for (track in cum12Tracks) {
+            for (track in evalCum12Tracks) {
                 if (!matchesSet(track, union12) && seenExtra.add(track.id)) {
                     val existingLowerTiers = buildList {
                         if (tier3Opt != null && matchesSet(track, tier3Ids)) add(tier3Opt)
@@ -536,9 +557,9 @@ class PlaylistAuditor(
         // Missing from Cumulative 1-3 (only if cumulative13 configured & completed)
         if (completeness.cumulative13 && tier3Opt != null) {
             val sourceMap = linkedMapOf<String, Pair<NormalizedTrack, MutableList<TierOption>>>()
-            collectIntoSourceOptionMap(sourceMap, tier1Tracks, tier1Opt)
-            collectIntoSourceOptionMap(sourceMap, tier2Tracks, tier2Opt)
-            collectIntoSourceOptionMap(sourceMap, tier3Tracks, tier3Opt)
+            collectIntoSourceOptionMap(sourceMap, evalTier1Tracks, tier1Opt)
+            collectIntoSourceOptionMap(sourceMap, evalTier2Tracks, tier2Opt)
+            collectIntoSourceOptionMap(sourceMap, evalTier3Tracks, tier3Opt)
             for ((trackId, pair) in sourceMap) {
                 val (track, sourceOpts) = pair
                 if (!matchesSet(track, cum13Ids)) {
@@ -562,10 +583,10 @@ class PlaylistAuditor(
         }
 
         // Extra in Cumulative 1-3 (only if tier1, tier2, and tier3 all completed)
-        if (completeness.tier1 && completeness.tier2 && completeness.tier3 && tier3Opt != null && cum13Tracks.isNotEmpty()) {
+        if (completeness.tier1 && completeness.tier2 && completeness.tier3 && tier3Opt != null && evalCum13Tracks.isNotEmpty()) {
             val union13 = tier1Ids + tier2Ids + tier3Ids
             val seenExtra = mutableSetOf<String>()
-            for (track in cum13Tracks) {
+            for (track in evalCum13Tracks) {
                 if (!matchesSet(track, union13) && seenExtra.add(track.id)) {
                     val existingLowerTiers = buildList {
                         if (tier4Opt != null && matchesSet(track, tier4Ids)) add(tier4Opt)
@@ -591,13 +612,13 @@ class PlaylistAuditor(
         // Missing from Liked Songs (only if likedSongs completed; never flags extra)
         if (completeness.likedSongs) {
             val sourceMap = linkedMapOf<String, Pair<NormalizedTrack, MutableList<TierOption>>>()
-            collectIntoSourceOptionMap(sourceMap, tier1Tracks, tier1Opt)
-            collectIntoSourceOptionMap(sourceMap, tier2Tracks, tier2Opt)
+            collectIntoSourceOptionMap(sourceMap, evalTier1Tracks, tier1Opt)
+            collectIntoSourceOptionMap(sourceMap, evalTier2Tracks, tier2Opt)
             if (tier3Opt != null) {
-                collectIntoSourceOptionMap(sourceMap, tier3Tracks, tier3Opt)
+                collectIntoSourceOptionMap(sourceMap, evalTier3Tracks, tier3Opt)
             }
             if (tier4Opt != null) {
-                collectIntoSourceOptionMap(sourceMap, tier4Tracks, tier4Opt)
+                collectIntoSourceOptionMap(sourceMap, evalTier4Tracks, tier4Opt)
             }
             for ((trackId, pair) in sourceMap) {
                 val (track, sourceOpts) = pair
@@ -621,10 +642,10 @@ class PlaylistAuditor(
 
         // Exact Duplicates Across Tiers & Same-Recording Version Duplicates (>= 2 tiers with data)
         val tierBuckets = buildList {
-            if (tier1Tracks.isNotEmpty()) add(tier1Opt to tier1Tracks)
-            if (tier2Tracks.isNotEmpty()) add(tier2Opt to tier2Tracks)
-            if (tier3Opt != null && tier3Tracks.isNotEmpty()) add(tier3Opt to tier3Tracks)
-            if (tier4Opt != null && tier4Tracks.isNotEmpty()) add(tier4Opt to tier4Tracks)
+            if (evalTier1Tracks.isNotEmpty()) add(tier1Opt to evalTier1Tracks)
+            if (evalTier2Tracks.isNotEmpty()) add(tier2Opt to evalTier2Tracks)
+            if (tier3Opt != null && evalTier3Tracks.isNotEmpty()) add(tier3Opt to evalTier3Tracks)
+            if (tier4Opt != null && evalTier4Tracks.isNotEmpty()) add(tier4Opt to evalTier4Tracks)
         }
 
         val duplicatesList = mutableListOf<DuplicateTrackDiscrepancy>()

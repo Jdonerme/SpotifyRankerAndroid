@@ -13,6 +13,7 @@ import com.example.data.store.AuditResultStore
 import com.example.data.store.PlaylistCacheStore
 import com.example.data.store.PlaylistSnapshotCache
 import com.example.data.store.StagedAuditCommitStore
+import com.example.domain.CumulativeSyncEngine
 import com.example.domain.DriveBackupEngine
 import com.example.domain.EffectiveRotationSyncEngine
 import com.example.domain.EloSeedingEngine
@@ -124,6 +125,14 @@ class AppContainer(context: Context) {
         cacheStore = cacheStore,
         snapshotCache = snapshotCache,
         mockDataProvider = mockDataProvider,
+    )
+
+    val cumulativeSyncEngine: CumulativeSyncEngine = CumulativeSyncEngine(
+        apiClient = apiClient,
+        cacheStore = cacheStore,
+        snapshotCache = snapshotCache,
+        mockDataProvider = mockDataProvider,
+        settingsStore = settingsStore,
     )
 
     val eloSeedingEngine: EloSeedingEngine = EloSeedingEngine(

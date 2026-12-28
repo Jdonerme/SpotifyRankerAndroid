@@ -99,7 +99,7 @@ object OfflinePlayMatcher {
             .toSet()
         if (targetArtistNorm.isEmpty() && targetArtists.isEmpty()) return null
 
-        val candidates = catalog.filter { entity ->
+        val rawCandidates = catalog.filter { entity ->
             val entityTitleKey = FavoriteEntityNormalizer.normalizeTrackTitleKey(entity.title)
             val entityTitleNorm = FavoriteEntityNormalizer.normalizeToken(entity.title)
             val titleMatches = (targetTitleKey.isNotEmpty() && entityTitleKey == targetTitleKey) ||
@@ -116,8 +116,27 @@ object OfflinePlayMatcher {
                 (targetArtists.isNotEmpty() && entityArtists.any { it in targetArtists })
         }
 
+        val candidates = if (rawCandidates.any { !VersionDuplicateDetector.isLocalTrack(it) }) {
+            rawCandidates
+        } else {
+            val targetMirrorKeys = VersionDuplicateDetector.buildLocalMirrorKeys(metadata.artist, metadata.title).toSet()
+            if (targetMirrorKeys.isEmpty()) {
+                rawCandidates
+            } else {
+                val mirrorMatches = catalog.filter { entity ->
+                    VersionDuplicateDetector.buildLocalMirrorKeys(entity).any { it in targetMirrorKeys }
+                }
+                (rawCandidates + mirrorMatches).distinctBy { it.trackId }
+            }
+        }
+
         if (candidates.isEmpty()) return null
         if (candidates.size == 1) return candidates.first()
+
+        // Prefer non-local Spotify tracks over local file duplicates if both exist in catalog
+        val nonLocalCandidates = candidates.filterNot { VersionDuplicateDetector.isLocalTrack(it) }
+        val preferredPool = if (nonLocalCandidates.isNotEmpty()) nonLocalCandidates else candidates
+        if (preferredPool.size == 1) return preferredPool.first()
 
         val targetAlbumNorm = metadata.album
             ?.trim()
@@ -125,7 +144,7 @@ object OfflinePlayMatcher {
             ?.let { FavoriteEntityNormalizer.normalizeToken(FavoriteEntityNormalizer.stripEditionSuffixes(it)) }
 
         if (!targetAlbumNorm.isNullOrEmpty()) {
-            val albumMatches = candidates.filter { entity ->
+            val albumMatches = preferredPool.filter { entity ->
                 val entityAlbum = entity.albumName?.trim()?.takeIf { it.isNotEmpty() } ?: return@filter false
                 val entityAlbumNorm = FavoriteEntityNormalizer.normalizeToken(
                     FavoriteEntityNormalizer.stripEditionSuffixes(entityAlbum),
@@ -141,7 +160,7 @@ object OfflinePlayMatcher {
             }
         }
 
-        return candidates.maxWithOrNull(
+        return preferredPool.maxWithOrNull(
             compareBy<TrackEloEntity> { it.matchCount }
                 .thenByDescending { it.elo }
                 .thenBy { it.trackId },

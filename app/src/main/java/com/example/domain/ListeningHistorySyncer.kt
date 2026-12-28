@@ -137,6 +137,14 @@ class ListeningHistorySyncer(
         }
 
         val tracksById = seededTracks.associateBy { it.trackId }.toMutableMap()
+        val nonLocalByMirrorKey = HashMap<VersionDuplicateDetector.LocalMirrorKey, String>()
+        for (track in seededTracks) {
+            if (!VersionDuplicateDetector.isLocalTrack(track)) {
+                for (key in VersionDuplicateDetector.buildLocalMirrorKeys(track)) {
+                    nonLocalByMirrorKey.putIfAbsent(key, track.trackId)
+                }
+            }
+        }
         val existingEvents = rankerDao.getAllPlayEventsOnce()
         val existingSessions = rankerDao.getAllSessionsOnce()
         val existingPending = existingSessions.filter { it.status == RankingSessionEntity.STATUS_PENDING }
@@ -147,6 +155,10 @@ class ListeningHistorySyncer(
 
         for (item in fetchedItems.sortedBy { it.playedAtMs }) {
             val matchedTrackId = when {
+                VersionDuplicateDetector.isLocalTrack(item.track) ->
+                    VersionDuplicateDetector.buildLocalMirrorKeys(item.track)
+                        .firstNotNullOfOrNull { nonLocalByMirrorKey[it] }
+                        ?: item.track.id.takeIf { it in tracksById }
                 item.track.id in tracksById -> item.track.id
                 item.track.linkedFromId != null && item.track.linkedFromId in tracksById -> item.track.linkedFromId
                 else -> null

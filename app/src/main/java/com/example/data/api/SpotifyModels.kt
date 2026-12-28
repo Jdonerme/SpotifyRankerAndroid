@@ -216,3 +216,18 @@ data class SpotifyAlbumTracksPageDto(
     val items: List<SpotifyTrackDto>? = null,
     val total: Int? = null,
 )
+
+@JsonClass(generateAdapter = true)
+data class SpotifyCreatePlaylistBodyDto(
+    val name: String,
+    val description: String = "",
+    val public: Boolean = false,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyCreatedPlaylistDto(
+    val id: String? = null,
+    val name: String? = null,
+    @Json(name = "snapshot_id") val snapshotId: String? = null,
+)
+

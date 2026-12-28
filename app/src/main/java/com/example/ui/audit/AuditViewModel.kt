@@ -23,6 +23,8 @@ import com.example.domain.AlbumUpgradeScanSummary
 import com.example.domain.AuditProgress
 import com.example.domain.AuditResult
 import com.example.domain.AuditWorker
+import com.example.domain.CumulativeAutoPopulateReport
+import com.example.domain.CumulativeSyncProgress
 import com.example.domain.DuplicateTrackDiscrepancy
 import com.example.domain.ExtraTrackDiscrepancy
 import com.example.domain.LibrarySyncDiff
@@ -34,6 +36,7 @@ import com.example.domain.StagedAuditCommitEngine
 import com.example.domain.StagedCommitPlan
 import com.example.domain.StagedCommitProgress
 import com.example.domain.TierOption
+import com.example.domain.VersionDuplicateDetector
 import com.example.domain.VersionDuplicateGroup
 import com.example.domain.VersionDuplicateOccurrence
 import com.example.ui.components.LibrarySyncUiState
@@ -135,6 +138,12 @@ data class AuditUiState(
     val commitProgress: StagedCommitProgress = StagedCommitProgress(),
 )
 
+data class CumulativeAutoPopulateUiState(
+    val isRunning: Boolean = false,
+    val progress: CumulativeSyncProgress = CumulativeSyncProgress(),
+    val report: CumulativeAutoPopulateReport? = null,
+)
+
 class AuditViewModel(
     private val appContext: Context,
     private val container: AppContainer,
@@ -150,6 +159,8 @@ class AuditViewModel(
     private val librarySyncRefreshTrigger = MutableStateFlow(0L)
     private val _librarySyncState = MutableStateFlow(LibrarySyncUiState())
     val librarySyncState: StateFlow<LibrarySyncUiState> = _librarySyncState.asStateFlow()
+    private val _cumulativeSyncState = MutableStateFlow(CumulativeAutoPopulateUiState())
+    val cumulativeSyncState: StateFlow<CumulativeAutoPopulateUiState> = _cumulativeSyncState.asStateFlow()
 
     private val isScanningUpgrades = MutableStateFlow(false)
     private val upgradeProgress = MutableStateFlow(AlbumUpgradeScanProgress())
@@ -353,6 +364,96 @@ class AuditViewModel(
     fun setAuditTiersOnly(tiersOnly: Boolean) {
         viewModelScope.launch {
             container.settingsStore.setAuditTiersOnly(tiersOnly)
+        }
+    }
+
+    fun dismissCumulativeReport() {
+        _cumulativeSyncState.value = _cumulativeSyncState.value.copy(report = null)
+    }
+
+    fun autoPopulateCumulativePlaylists() {
+        if (_cumulativeSyncState.value.isRunning || isCommittingStaged.value || busyActionKey.value != null) {
+            return
+        }
+        viewModelScope.launch {
+            _cumulativeSyncState.value = CumulativeAutoPopulateUiState(
+                isRunning = true,
+                progress = CumulativeSyncProgress(message = "Preparing cumulative sync…"),
+                report = null,
+            )
+            feedbackState.value = null to false
+            try {
+                val settings = container.settingsStore.current()
+                val token = if (settings.mockDevModeEnabled) {
+                    null
+                } else {
+                    container.authManager.getValidAccessToken(settings.clientId)
+                }
+                val protectedIds = container.stagedAuditCommitStore.actions.value
+                    .flatMap { it.operations }
+                    .mapNotNull { it.targetPlaylistId?.takeIf(String::isNotBlank) }
+                    .toSet()
+
+                val report = container.cumulativeSyncEngine.autoPopulate(
+                    accessToken = token,
+                    settings = settings,
+                    protectedPlaylistIds = protectedIds,
+                    onProgress = { progress ->
+                        _cumulativeSyncState.value = _cumulativeSyncState.value.copy(progress = progress)
+                    },
+                )
+                writeForbiddenFlag.value = false
+                _cumulativeSyncState.value = CumulativeAutoPopulateUiState(
+                    isRunning = false,
+                    report = report,
+                )
+
+                // Prune resolved non-local cumulative discrepancies from the latest Audit snapshot
+                val syncedRoleKeys = report.items
+                    .filter { it.isSuccess }
+                    .map { it.role.key }
+                    .toSet()
+                if (syncedRoleKeys.isNotEmpty()) {
+                    container.auditResultStore.updateResult { current ->
+                        current.copy(
+                            missingFromCumulative = current.missingFromCumulative.filterNot { m ->
+                                m.targetRoleKey in syncedRoleKeys && !VersionDuplicateDetector.isLocalTrack(m.track)
+                            },
+                            extraInCumulative = current.extraInCumulative.filterNot { e ->
+                                e.cumulativeRoleKey in syncedRoleKeys && !VersionDuplicateDetector.isLocalTrack(e.track)
+                            },
+                        )
+                    }
+                }
+
+                val summaryParts = buildList {
+                    if (report.createdCount > 0) {
+                        add("created ${report.createdCount} playlist${if (report.createdCount == 1) "" else "s"} & saved to Settings")
+                    }
+                    if (report.totalAdded > 0) add("+${report.totalAdded} added")
+                    if (report.totalRemoved > 0) add("-${report.totalRemoved} removed")
+                    val localCount = report.allLocalFileActions.size
+                    if (localCount > 0) add("$localCount local file${if (localCount == 1) "" else "s"} need manual action")
+                }
+                val message = when {
+                    report.hasErrors -> "Cumulative sync finished with errors — review report below."
+                    summaryParts.isEmpty() -> "Cumulative playlists are already in sync with your Tiers."
+                    else -> "Cumulative sync complete: ${summaryParts.joinToString(" · ")}."
+                }
+                feedbackState.value = message to report.hasErrors
+            } catch (err: CancellationException) {
+                _cumulativeSyncState.value = CumulativeAutoPopulateUiState()
+                throw err
+            } catch (err: SpotifyApiException) {
+                if (err.status == 403) {
+                    writeForbiddenFlag.value = true
+                }
+                _cumulativeSyncState.value = CumulativeAutoPopulateUiState()
+                feedbackState.value = (err.message ?: "Cumulative auto-populate failed.") to true
+            } catch (err: Exception) {
+                _cumulativeSyncState.value = CumulativeAutoPopulateUiState()
+                feedbackState.value = (err.message ?: "Cumulative auto-populate failed.") to true
+            }
         }
     }
 

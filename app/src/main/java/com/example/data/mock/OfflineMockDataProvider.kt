@@ -41,6 +41,11 @@ class OfflineMockDataProvider {
     private var favoriteArtists: MutableList<NormalizedTrack> = mutableListOf()
     private var mockFavAlbumsSnapSeq: Int = 1
     private var mockFavArtistsSnapSeq: Int = 1
+    private var mockCum12DisplayName: String = "Top Mix 1-2"
+    private var mockCum13DisplayName: String = "Master Mix 1-3"
+    private var createdCum12Ids: MutableSet<String> = mutableSetOf()
+    private var createdCum13Ids: MutableSet<String> = mutableSetOf()
+    private var mockCreatedSeq: Int = 0
 
     init {
         resetSync()
@@ -56,8 +61,8 @@ class OfflineMockDataProvider {
             PlaylistRole.TIER_2 -> MockPlaylistData("Heavy Rotation", tier2.toList())
             PlaylistRole.TIER_3 -> MockPlaylistData("Solid Cuts", tier3.toList())
             PlaylistRole.TIER_4 -> MockPlaylistData("Deep Bench", tier4.toList())
-            PlaylistRole.CUMULATIVE_12 -> MockPlaylistData("Top Mix 1-2", cumulative12.toList())
-            PlaylistRole.CUMULATIVE_13 -> MockPlaylistData("Master Mix 1-3", cumulative13.toList())
+            PlaylistRole.CUMULATIVE_12 -> MockPlaylistData(mockCum12DisplayName, cumulative12.toList())
+            PlaylistRole.CUMULATIVE_13 -> MockPlaylistData(mockCum13DisplayName, cumulative13.toList())
             PlaylistRole.LIKED_SONGS -> MockPlaylistData("Liked Songs", likedSongs.toList())
         }
     }
@@ -67,22 +72,79 @@ class OfflineMockDataProvider {
         playlistConfig: PlaylistConfig,
         modifierConfig: ModifierPlaylistConfig = ModifierPlaylistConfig(),
     ): MockPlaylistData? = mutex.withLock {
+        if (playlistId.isBlank()) return@withLock null
         val cleanP = playlistConfig.sanitized()
         val cleanM = modifierConfig.sanitized()
-        when (playlistId) {
-            cleanP.tier1Id -> MockPlaylistData("All-Time Favorites", tier1.toList())
-            cleanP.tier2Id -> MockPlaylistData("Heavy Rotation", tier2.toList())
-            cleanP.tier3Id -> MockPlaylistData("Solid Cuts", tier3.toList())
-            cleanP.tier4Id -> MockPlaylistData("Deep Bench", tier4.toList())
-            cleanP.cumulative12Id -> MockPlaylistData("Top Mix 1-2", cumulative12.toList())
-            cleanP.cumulative13Id -> MockPlaylistData("Master Mix 1-3", cumulative13.toList())
-            cleanM.promoteId, ModifierPlaylistConfig.DEFAULT_PROMOTE_ID -> MockPlaylistData("Promote?", modPromote)
-            cleanM.rankTodoId, ModifierPlaylistConfig.DEFAULT_RANK_TODO_ID -> MockPlaylistData("rank todo", modRankTodo)
-            cleanM.historicFavoritesId, ModifierPlaylistConfig.DEFAULT_HISTORIC_FAVORITES_ID -> MockPlaylistData("Historic Favorites", modHistoric)
-            cleanM.listenMoreId, ModifierPlaylistConfig.DEFAULT_LISTEN_MORE_ID -> MockPlaylistData("Songs to Listen to More", modListenMore.toList())
-            cleanM.demoteId, ModifierPlaylistConfig.DEFAULT_DEMOTE_ID -> MockPlaylistData("Demote?", modDemote)
+        when {
+            playlistId == MOCK_TIER_1_ID || (cleanP.tier1Id.isNotBlank() && playlistId == cleanP.tier1Id) ->
+                MockPlaylistData("All-Time Favorites", tier1.toList())
+            playlistId == MOCK_TIER_2_ID || (cleanP.tier2Id.isNotBlank() && playlistId == cleanP.tier2Id) ->
+                MockPlaylistData("Heavy Rotation", tier2.toList())
+            playlistId == MOCK_TIER_3_ID || (cleanP.tier3Id.isNotBlank() && playlistId == cleanP.tier3Id) ->
+                MockPlaylistData("Solid Cuts", tier3.toList())
+            playlistId == MOCK_TIER_4_ID || (cleanP.tier4Id.isNotBlank() && playlistId == cleanP.tier4Id) ->
+                MockPlaylistData("Deep Bench", tier4.toList())
+            playlistId == MOCK_CUM_12_ID || playlistId in createdCum12Ids ||
+                (cleanP.cumulative12Id.isNotBlank() && playlistId == cleanP.cumulative12Id) ->
+                MockPlaylistData(mockCum12DisplayName, cumulative12.toList())
+            playlistId == MOCK_CUM_13_ID || playlistId in createdCum13Ids ||
+                (cleanP.cumulative13Id.isNotBlank() && playlistId == cleanP.cumulative13Id) ->
+                MockPlaylistData(mockCum13DisplayName, cumulative13.toList())
+            playlistId == MOCK_MOD_PROMOTE_ID || (cleanM.promoteId.isNotBlank() && playlistId == cleanM.promoteId) ->
+                MockPlaylistData("Promote?", modPromote)
+            playlistId == MOCK_MOD_RANK_TODO_ID || (cleanM.rankTodoId.isNotBlank() && playlistId == cleanM.rankTodoId) ->
+                MockPlaylistData("rank todo", modRankTodo)
+            playlistId == MOCK_MOD_HISTORIC_ID || (cleanM.historicFavoritesId.isNotBlank() && playlistId == cleanM.historicFavoritesId) ->
+                MockPlaylistData("Historic Favorites", modHistoric)
+            playlistId == MOCK_MOD_LISTEN_MORE_ID || (cleanM.listenMoreId.isNotBlank() && playlistId == cleanM.listenMoreId) ->
+                MockPlaylistData("Songs to Listen to More", modListenMore.toList())
+            playlistId == MOCK_MOD_DEMOTE_ID || (cleanM.demoteId.isNotBlank() && playlistId == cleanM.demoteId) ->
+                MockPlaylistData("Demote?", modDemote)
             else -> null
         }
+    }
+
+    suspend fun createMockCumulativePlaylist(role: PlaylistRole, name: String): String = mutex.withLock {
+        mockCreatedSeq += 1
+        when (role) {
+            PlaylistRole.CUMULATIVE_12 -> {
+                val id = "mock_cum12_created_$mockCreatedSeq"
+                createdCum12Ids.add(id)
+                mockCum12DisplayName = name
+                cumulative12.clear()
+                id
+            }
+            PlaylistRole.CUMULATIVE_13 -> {
+                val id = "mock_cum13_created_$mockCreatedSeq"
+                createdCum13Ids.add(id)
+                mockCum13DisplayName = name
+                cumulative13.clear()
+                id
+            }
+            else -> throw IllegalArgumentException("Expected cumulative playlist role, got $role")
+        }
+    }
+
+    suspend fun addTracksToCumulativeMock(role: PlaylistRole, tracks: List<NormalizedTrack>) = mutex.withLock {
+        val target = when (role) {
+            PlaylistRole.CUMULATIVE_12 -> cumulative12
+            PlaylistRole.CUMULATIVE_13 -> cumulative13
+            else -> return@withLock
+        }
+        for (track in tracks) {
+            if (target.none { it.id == track.id || it.uri == track.uri }) {
+                target.add(track)
+            }
+        }
+    }
+
+    suspend fun removeTracksFromCumulativeMock(role: PlaylistRole, uris: Set<String>) = mutex.withLock {
+        val target = when (role) {
+            PlaylistRole.CUMULATIVE_12 -> cumulative12
+            PlaylistRole.CUMULATIVE_13 -> cumulative13
+            else -> return@withLock
+        }
+        target.removeAll { it.uri in uris }
     }
 
     suspend fun getMockSinglePlaylist(): MockPlaylistData = mutex.withLock {
@@ -108,14 +170,17 @@ class OfflineMockDataProvider {
         track: NormalizedTrack,
         config: PlaylistConfig,
     ) = mutex.withLock {
+        if (playlistId.isBlank()) return@withLock
         val clean = config.sanitized()
-        val target = when (playlistId) {
-            clean.tier1Id -> tier1
-            clean.tier2Id -> tier2
-            clean.tier3Id -> tier3
-            clean.tier4Id -> tier4
-            clean.cumulative12Id -> cumulative12
-            clean.cumulative13Id -> cumulative13
+        val target = when {
+            playlistId == MOCK_TIER_1_ID || (clean.tier1Id.isNotBlank() && playlistId == clean.tier1Id) -> tier1
+            playlistId == MOCK_TIER_2_ID || (clean.tier2Id.isNotBlank() && playlistId == clean.tier2Id) -> tier2
+            playlistId == MOCK_TIER_3_ID || (clean.tier3Id.isNotBlank() && playlistId == clean.tier3Id) -> tier3
+            playlistId == MOCK_TIER_4_ID || (clean.tier4Id.isNotBlank() && playlistId == clean.tier4Id) -> tier4
+            playlistId == MOCK_CUM_12_ID || playlistId in createdCum12Ids ||
+                (clean.cumulative12Id.isNotBlank() && playlistId == clean.cumulative12Id) -> cumulative12
+            playlistId == MOCK_CUM_13_ID || playlistId in createdCum13Ids ||
+                (clean.cumulative13Id.isNotBlank() && playlistId == clean.cumulative13Id) -> cumulative13
             else -> null
         } ?: return@withLock
         if (target.none { it.id == track.id }) {
@@ -142,14 +207,17 @@ class OfflineMockDataProvider {
         track: NormalizedTrack,
         config: PlaylistConfig,
     ) = mutex.withLock {
+        if (playlistId.isBlank()) return@withLock
         val clean = config.sanitized()
-        val target = when (playlistId) {
-            clean.tier1Id -> tier1
-            clean.tier2Id -> tier2
-            clean.tier3Id -> tier3
-            clean.tier4Id -> tier4
-            clean.cumulative12Id -> cumulative12
-            clean.cumulative13Id -> cumulative13
+        val target = when {
+            playlistId == MOCK_TIER_1_ID || (clean.tier1Id.isNotBlank() && playlistId == clean.tier1Id) -> tier1
+            playlistId == MOCK_TIER_2_ID || (clean.tier2Id.isNotBlank() && playlistId == clean.tier2Id) -> tier2
+            playlistId == MOCK_TIER_3_ID || (clean.tier3Id.isNotBlank() && playlistId == clean.tier3Id) -> tier3
+            playlistId == MOCK_TIER_4_ID || (clean.tier4Id.isNotBlank() && playlistId == clean.tier4Id) -> tier4
+            playlistId == MOCK_CUM_12_ID || playlistId in createdCum12Ids ||
+                (clean.cumulative12Id.isNotBlank() && playlistId == clean.cumulative12Id) -> cumulative12
+            playlistId == MOCK_CUM_13_ID || playlistId in createdCum13Ids ||
+                (clean.cumulative13Id.isNotBlank() && playlistId == clean.cumulative13Id) -> cumulative13
             else -> null
         } ?: return@withLock
         target.removeAll { it.id == track.id || it.uri == track.uri }
@@ -346,6 +414,11 @@ class OfflineMockDataProvider {
         }
 
     private fun resetSync() {
+        mockCum12DisplayName = "Top Mix 1-2"
+        mockCum13DisplayName = "Master Mix 1-3"
+        createdCum12Ids.clear()
+        createdCum13Ids.clear()
+        mockCreatedSeq = 0
         // Flagship Tier 1 (10 handcrafted + 90 generated = 100 tracks -> linear 1800 down to 1600)
         val t1Midnight = mockTrack("m_t1_01", "Midnight Skyline", "Solaris Drive", "Nocturne", 224_000, "USMOCK000001")
         val t1Velvet = mockTrack("m_t1_02", "Velvet Static", "Glass Harbor", "Afterglow", 205_000, "USMOCK000002")
@@ -577,6 +650,47 @@ class OfflineMockDataProvider {
 
     companion object {
         const val TARGET_UNIQUE_TIERED_TRACKS = 1000
+
+        const val MOCK_TIER_1_ID = "mock_tier_1"
+        const val MOCK_TIER_2_ID = "mock_tier_2"
+        const val MOCK_TIER_3_ID = "mock_tier_3"
+        const val MOCK_TIER_4_ID = "mock_tier_4"
+        const val MOCK_CUM_12_ID = "mock_cum_12"
+        const val MOCK_CUM_13_ID = "mock_cum_13"
+
+        const val MOCK_MOD_PROMOTE_ID = "mock_mod_promote"
+        const val MOCK_MOD_RANK_TODO_ID = "mock_mod_rank_todo"
+        const val MOCK_MOD_HISTORIC_ID = "mock_mod_historic"
+        const val MOCK_MOD_LISTEN_MORE_ID = "mock_mod_listen_more"
+        const val MOCK_MOD_DEMOTE_ID = "mock_mod_demote"
+
+        /**
+         * Fills blank playlist IDs with stable internal mock IDs ONLY for Offline Mock Dev Mode
+         * so fresh installs with empty user settings can immediately test mock audits and seeding.
+         */
+        fun resolveMockPlaylistConfig(config: PlaylistConfig): PlaylistConfig {
+            val clean = config.sanitized()
+            return clean.copy(
+                tier1Id = clean.tier1Id.ifBlank { MOCK_TIER_1_ID },
+                tier2Id = clean.tier2Id.ifBlank { MOCK_TIER_2_ID },
+                tier3Id = clean.tier3Id.ifBlank { MOCK_TIER_3_ID },
+                tier4Id = clean.tier4Id.ifBlank { MOCK_TIER_4_ID },
+                cumulative12Id = clean.cumulative12Id.ifBlank { MOCK_CUM_12_ID },
+                cumulative13Id = clean.cumulative13Id.ifBlank { MOCK_CUM_13_ID },
+            )
+        }
+
+        fun resolveMockModifierPlaylistId(ruleId: String, configuredId: String): String {
+            if (configuredId.isNotBlank()) return configuredId
+            return when (ruleId.trim().lowercase(Locale.US)) {
+                "promote" -> MOCK_MOD_PROMOTE_ID
+                "rank_todo" -> MOCK_MOD_RANK_TODO_ID
+                "historic_favorites" -> MOCK_MOD_HISTORIC_ID
+                "listen_more" -> MOCK_MOD_LISTEN_MORE_ID
+                "demote" -> MOCK_MOD_DEMOTE_ID
+                else -> ""
+            }
+        }
 
         private val TITLE_ADJECTIVES = listOf(
             "Amber", "Arctic", "Astral", "Autumn", "Broken", "Cedar", "Cinder", "Cobalt",
