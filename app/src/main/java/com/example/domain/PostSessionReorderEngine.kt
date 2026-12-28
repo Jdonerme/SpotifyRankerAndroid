@@ -2,6 +2,18 @@ package com.example.domain
 
 import com.example.data.db.ComparisonLogEntity
 import com.example.data.db.TrackEloEntity
+import kotlin.math.abs
+
+enum class SessionOrderSource {
+    SAVED_ORDER,
+    SESSION_VOTES,
+    CURRENT_ELO,
+}
+
+data class ResolvedSessionOrder(
+    val orderedTracks: List<TrackEloEntity>,
+    val source: SessionOrderSource,
+)
 
 data class SessionPairVote(
     val winnerTrackId: String,
@@ -75,6 +87,163 @@ object PostSessionReorderEngine {
             )
         }
         return map
+    }
+
+    /**
+     * Resolves how a session's tracks should be ordered when opening it from Session History or
+     * re-opening Order Session:
+     * 1. [SessionOrderSource.SAVED_ORDER]: Exact order saved from the last Order Session commit
+     *    (even if individual songs' global Elo has drifted since then).
+     * 2. [SessionOrderSource.SESSION_VOTES]: Constraint-preserving topological sort of the
+     *    session's latest non-tie pairwise comparison logs (recovers pre-migration Order Sessions
+     *    and respects Card Mode winners above losers, breaking unconstrained ties by Pure Elo).
+     * 3. [SessionOrderSource.CURRENT_ELO]: Fallback for unranked/dismissed sessions.
+     */
+    fun resolveSessionDisplayOrder(
+        sessionTracks: List<TrackEloEntity>,
+        savedOrderedTrackIds: List<String> = emptyList(),
+        sessionLogs: List<ComparisonLogEntity> = emptyList(),
+    ): ResolvedSessionOrder {
+        val distinctTracks = sessionTracks.distinctBy { it.trackId }
+        val eloSorted = distinctTracks.sortedWith(
+            compareByDescending<TrackEloEntity> { it.elo }.thenBy { it.trackId },
+        )
+        if (distinctTracks.size < 2) {
+            return ResolvedSessionOrder(eloSorted, SessionOrderSource.CURRENT_ELO)
+        }
+
+        val byId = distinctTracks.associateBy { it.trackId }
+
+        // Priority 1: Explicit saved order from a previous Order Session commit
+        if (savedOrderedTrackIds.isNotEmpty()) {
+            val matchedSaved = savedOrderedTrackIds.distinct().mapNotNull { byId[it] }
+            if (matchedSaved.size >= 2) {
+                val matchedIds = matchedSaved.mapTo(HashSet(matchedSaved.size)) { it.trackId }
+                val remaining = eloSorted.filter { it.trackId !in matchedIds }
+                return ResolvedSessionOrder(
+                    orderedTracks = matchedSaved + remaining,
+                    source = SessionOrderSource.SAVED_ORDER,
+                )
+            }
+        }
+
+        // Priority 2: Reconstruct session ranking from latest non-tie pairwise votes within this session
+        val voteMap = buildSessionVoteMap(sessionLogs)
+        val outgoing = HashMap<String, MutableSet<String>>(distinctTracks.size)
+        val inDegree = HashMap<String, Int>(distinctTracks.size)
+        val netWins = HashMap<String, Int>(distinctTracks.size)
+        for (track in distinctTracks) {
+            outgoing[track.trackId] = LinkedHashSet()
+            inDegree[track.trackId] = 0
+            netWins[track.trackId] = 0
+        }
+
+        var edgeCount = 0
+        for (vote in voteMap.values) {
+            if (vote.isTie) continue
+            val winnerId = vote.winnerTrackId
+            val loserId = vote.loserTrackId
+            if (winnerId == loserId || winnerId !in byId || loserId !in byId) continue
+            if (outgoing.getValue(winnerId).add(loserId)) {
+                inDegree[loserId] = inDegree.getValue(loserId) + 1
+                netWins[winnerId] = netWins.getValue(winnerId) + 1
+                netWins[loserId] = netWins.getValue(loserId) - 1
+                edgeCount += 1
+            }
+        }
+
+        if (edgeCount == 0) {
+            return ResolvedSessionOrder(eloSorted, SessionOrderSource.CURRENT_ELO)
+        }
+
+        val remainingIds = eloSorted.mapTo(LinkedHashSet(eloSorted.size)) { it.trackId }
+        val orderedIds = ArrayList<String>(distinctTracks.size)
+
+        while (remainingIds.isNotEmpty()) {
+            val readyNext = remainingIds
+                .asSequence()
+                .filter { inDegree.getValue(it) == 0 }
+                .minWithOrNull(
+                    compareByDescending<String> { byId.getValue(it).elo }
+                        .thenByDescending { netWins.getValue(it) }
+                        .thenBy { it },
+                )
+
+            val chosen = readyNext ?: remainingIds.minWith(
+                compareByDescending<String> { netWins.getValue(it) }
+                    .thenByDescending { byId.getValue(it).elo }
+                    .thenBy { it },
+            )
+
+            orderedIds.add(chosen)
+            remainingIds.remove(chosen)
+            for (loserId in outgoing.getValue(chosen)) {
+                if (loserId in remainingIds) {
+                    inDegree[loserId] = (inDegree.getValue(loserId) - 1).coerceAtLeast(0)
+                }
+            }
+        }
+
+        return ResolvedSessionOrder(
+            orderedTracks = orderedIds.map { byId.getValue(it) },
+            source = SessionOrderSource.SESSION_VOTES,
+        )
+    }
+
+    /**
+     * Inserts read-only library anchor tracks into an already ordered session list WITHOUT
+     * disturbing the relative order of [orderedSessionTracks]. Each anchor is placed at the
+     * boundary that best matches its Elo relative to the session tracks.
+     */
+    fun insertAnchorsPreservingOrder(
+        orderedSessionTracks: List<TrackEloEntity>,
+        anchors: List<TrackEloEntity>,
+    ): List<TrackEloEntity> {
+        if (anchors.isEmpty()) return orderedSessionTracks
+        val sessionIds = orderedSessionTracks.mapTo(HashSet(orderedSessionTracks.size)) { it.trackId }
+        val validAnchors = anchors
+            .distinctBy { it.trackId }
+            .filter { it.trackId !in sessionIds }
+            .sortedByDescending { it.elo }
+        if (validAnchors.isEmpty()) return orderedSessionTracks
+
+        val result = orderedSessionTracks.toMutableList()
+        for (anchor in validAnchors) {
+            var bestIdx = 0
+            var bestAgreement = -1
+            var bestDist = Double.MAX_VALUE
+
+            for (idx in 0..result.size) {
+                var agreement = 0
+                for (i in 0 until idx) {
+                    if (result[i].elo >= anchor.elo) agreement++
+                }
+                for (i in idx until result.size) {
+                    if (result[i].elo <= anchor.elo) agreement++
+                }
+
+                val dist = if (result.isEmpty()) {
+                    0.0
+                } else {
+                    val above = if (idx > 0) result[idx - 1].elo else null
+                    val below = if (idx < result.size) result[idx].elo else null
+                    val refElo = when {
+                        above != null && below != null -> (above + below) / 2.0
+                        above != null -> above
+                        else -> below!!
+                    }
+                    abs(anchor.elo - refElo)
+                }
+
+                if (agreement > bestAgreement || (agreement == bestAgreement && dist < bestDist)) {
+                    bestAgreement = agreement
+                    bestDist = dist
+                    bestIdx = idx
+                }
+            }
+            result.add(bestIdx, anchor)
+        }
+        return result
     }
 
     private data class ActiveCrossedPair(

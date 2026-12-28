@@ -142,12 +142,12 @@ object GuideRegistry {
                     body = "Turn on '1 Anchor' or '2 Anchors' under Settings → Session Ordering Anchors. In Order Session, 1–2 locked library songs appear with a blue Anchor badge. Drag all your great new album tracks above the anchor: every album track rises together while the anchor's own Elo, matches, and form stay completely unchanged.",
                 ),
                 GuideExample(
-                    title = "Post-Card Order Finalization",
-                    body = "After finishing a Session Burst in Card Mode, tap 'Order Session List' to tweak any close pairs. Pairs that already agree with your card votes are skipped (zero double-counting), while any reversed pair applies a gentle 0.5x correction.",
+                    title = "Post-Card Finalization & Reopening Past Sessions",
+                    body = "After finishing a Session Burst or reopening any past session from Session History, 'Order Session List' starts in that specific session's saved order (or its card-vote ranking)—not just today's global Pure Elo. Unchanged pairs generate zero updates, pairs that already agree with session votes are skipped (no double-counting), and any newly reversed pair applies a gentle 0.5x correction.",
                 ),
             ),
             liveDefaultSummary = "Default batch cap: ${ListeningHistorySyncer.MAX_BATCH_TRACKS} tracks (configurable 10–100) · Burst: ${PairwiseMatchmaker.MIN_SESSION_BURST_COMPARISONS}–cap cards · Cluster threshold: ≤ ${PairwiseMatchmaker.CLUSTERED_SESSION_STD_DEV_ELO.roundToInt()} Elo std dev",
-            keywords = listOf("session", "card mode", "burst", "order session", "anchor", "reference", "cluster", "reorder", "batch", "batch size", "limit"),
+            keywords = listOf("session", "card mode", "burst", "order session", "anchor", "reference", "cluster", "reorder", "batch", "batch size", "limit", "history", "saved order"),
         ),
         GuideTopic(
             id = GuideTopicId.QUICK_COMPARE_AND_BINARY_SEARCH,

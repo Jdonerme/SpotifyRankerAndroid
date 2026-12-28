@@ -12,8 +12,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -122,7 +123,7 @@ fun PastSessionDetailSheet(
 
             HorizontalDivider(color = studio.border)
 
-            // Tracks preview sorted by current Pure Elo
+            // Tracks ordered by this session's saved/card ranking (or Pure Elo if unranked)
             if (detail.tracks.isEmpty()) {
                 Text(
                     text = "No seeded tracks remain for this session.",
@@ -131,8 +132,13 @@ fun PastSessionDetailSheet(
                     modifier = Modifier.padding(vertical = 8.dp),
                 )
             } else {
+                val sectionLabel = when (detail.orderSource) {
+                    com.example.domain.SessionOrderSource.SAVED_ORDER -> "SESSION RANKING (SAVED ORDER)"
+                    com.example.domain.SessionOrderSource.SESSION_VOTES -> "SESSION RANKING (FROM CARD VOTES)"
+                    com.example.domain.SessionOrderSource.CURRENT_ELO -> "SESSION TRACKS (BY PURE ELO)"
+                }
                 Text(
-                    text = "SESSION TRACKS (BY PURE ELO)",
+                    text = sectionLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = studio.muted,
                 )
@@ -142,15 +148,28 @@ fun PastSessionDetailSheet(
                         .heightIn(max = 260.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(
+                    itemsIndexed(
                         items = detail.tracks,
-                        key = { it.trackId },
-                    ) { track ->
+                        key = { _, it -> it.trackId },
+                    ) { index, track ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            Text(
+                                text = "#${index + 1}",
+                                style = MonoTabularStyle.copy(
+                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = if (index == 0 && detail.orderSource != com.example.domain.SessionOrderSource.CURRENT_ELO) {
+                                    studio.emerald
+                                } else {
+                                    studio.muted
+                                },
+                                modifier = Modifier.widthIn(min = 24.dp),
+                            )
                             AlbumArtworkThumbnail(
                                 imageUrl = track.albumArtUrl,
                                 contentDescription = "${track.title} artwork",

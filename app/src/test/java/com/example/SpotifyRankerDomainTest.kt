@@ -2513,6 +2513,197 @@ class SpotifyRankerDomainTest {
         assertEquals(15, splitFor20.eventReassignments.size)
     }
 
+    @Test
+    fun `resolveSessionDisplayOrder prefers saved session order over drifted global Elo and encodes cleanly`() {
+        val encoded = com.example.data.db.RankingSessionEntity.encodeOrderedTrackIds(
+            listOf("s3", "s1", "s2", "s1", ""),
+        )
+        assertEquals("s3\ns1\ns2", encoded)
+        val sessionEntity = com.example.data.db.RankingSessionEntity(
+            sessionId = "sess_saved",
+            startedAt = 1_000L,
+            endedAt = 2_000L,
+            orderedTrackIds = encoded,
+        )
+        assertEquals(listOf("s3", "s1", "s2"), sessionEntity.parsedOrderedTrackIds())
+
+        // Later global Elo drifts in the exact opposite order: s2 (1900) > s1 (1700) > s3 (1500), plus a new track s4 (1600)
+        val tracks = listOf(
+            sampleTrackElo("s2", "Song 2", tier = 1, elo = 1900.0, rd = 80.0, matches = 12),
+            sampleTrackElo("s1", "Song 1", tier = 1, elo = 1700.0, rd = 90.0, matches = 10),
+            sampleTrackElo("s4", "Song 4", tier = 2, elo = 1600.0, rd = 140.0, matches = 3),
+            sampleTrackElo("s3", "Song 3", tier = 2, elo = 1500.0, rd = 100.0, matches = 8),
+        )
+        val resolved = com.example.domain.PostSessionReorderEngine.resolveSessionDisplayOrder(
+            sessionTracks = tracks,
+            savedOrderedTrackIds = sessionEntity.parsedOrderedTrackIds(),
+            sessionLogs = emptyList(),
+        )
+        assertEquals(com.example.domain.SessionOrderSource.SAVED_ORDER, resolved.source)
+        assertEquals(listOf("s3", "s1", "s2", "s4"), resolved.orderedTracks.map { it.trackId })
+    }
+
+    @Test
+    fun `resolveSessionDisplayOrder reconstructs session order from card votes and breaks cycles deterministically`() {
+        // Track A has highest global Elo (1800), B=1650, C=1500, D=1400.
+        // In-session card mode: C upset A, and D upset B -> expected session order starts with C ahead of A and D ahead of B.
+        val a = sampleTrackElo("a", "Track A", tier = 1, elo = 1800.0, rd = 90.0, matches = 10)
+        val b = sampleTrackElo("b", "Track B", tier = 1, elo = 1650.0, rd = 95.0, matches = 8)
+        val c = sampleTrackElo("c", "Track C", tier = 2, elo = 1500.0, rd = 130.0, matches = 4)
+        val d = sampleTrackElo("d", "Track D", tier = 2, elo = 1400.0, rd = 150.0, matches = 2)
+
+        val logs = listOf(
+            com.example.data.db.ComparisonLogEntity(
+                id = 1L,
+                sessionId = "sess_votes",
+                winnerTrackId = "c",
+                loserTrackId = "a",
+                isTie = false,
+                winnerEloDelta = 20.0,
+                loserEloDelta = -20.0,
+                kFactor = 24.0,
+                createdAt = 1_000L,
+            ),
+            com.example.data.db.ComparisonLogEntity(
+                id = 2L,
+                sessionId = "sess_votes",
+                winnerTrackId = "d",
+                loserTrackId = "b",
+                isTie = false,
+                winnerEloDelta = 18.0,
+                loserEloDelta = -18.0,
+                kFactor = 24.0,
+                createdAt = 2_000L,
+            ),
+        )
+        val resolved = com.example.domain.PostSessionReorderEngine.resolveSessionDisplayOrder(
+            sessionTracks = listOf(a, b, c, d),
+            savedOrderedTrackIds = emptyList(),
+            sessionLogs = logs,
+        )
+        assertEquals(com.example.domain.SessionOrderSource.SESSION_VOTES, resolved.source)
+        val orderIds = resolved.orderedTracks.map { it.trackId }
+        assertTrue("Expected C ahead of A", orderIds.indexOf("c") < orderIds.indexOf("a"))
+        assertTrue("Expected D ahead of B", orderIds.indexOf("d") < orderIds.indexOf("b"))
+
+        // 3-way cycle (a > b > c > a) still returns all 3 tracks deterministically without dropping any
+        val cycleLogs = listOf(
+            com.example.data.db.ComparisonLogEntity(
+                id = 1L,
+                sessionId = "sess_cycle",
+                winnerTrackId = "a",
+                loserTrackId = "b",
+                isTie = false,
+                winnerEloDelta = 10.0,
+                loserEloDelta = -10.0,
+                kFactor = 20.0,
+                createdAt = 100L,
+            ),
+            com.example.data.db.ComparisonLogEntity(
+                id = 2L,
+                sessionId = "sess_cycle",
+                winnerTrackId = "b",
+                loserTrackId = "c",
+                isTie = false,
+                winnerEloDelta = 10.0,
+                loserEloDelta = -10.0,
+                kFactor = 20.0,
+                createdAt = 200L,
+            ),
+            com.example.data.db.ComparisonLogEntity(
+                id = 3L,
+                sessionId = "sess_cycle",
+                winnerTrackId = "c",
+                loserTrackId = "a",
+                isTie = false,
+                winnerEloDelta = 10.0,
+                loserEloDelta = -10.0,
+                kFactor = 20.0,
+                createdAt = 300L,
+            ),
+        )
+        val cycleResolved = com.example.domain.PostSessionReorderEngine.resolveSessionDisplayOrder(
+            sessionTracks = listOf(a, b, c),
+            savedOrderedTrackIds = emptyList(),
+            sessionLogs = cycleLogs,
+        )
+        assertEquals(com.example.domain.SessionOrderSource.SESSION_VOTES, cycleResolved.source)
+        assertEquals(setOf("a", "b", "c"), cycleResolved.orderedTracks.map { it.trackId }.toSet())
+
+        // No saved order and no non-tie in-session logs -> falls back to CURRENT_ELO
+        val fallback = com.example.domain.PostSessionReorderEngine.resolveSessionDisplayOrder(
+            sessionTracks = listOf(d, b, a, c),
+            savedOrderedTrackIds = emptyList(),
+            sessionLogs = emptyList(),
+        )
+        assertEquals(com.example.domain.SessionOrderSource.CURRENT_ELO, fallback.source)
+        assertEquals(listOf("a", "b", "c", "d"), fallback.orderedTracks.map { it.trackId })
+    }
+
+    @Test
+    fun `insertAnchorsPreservingOrder keeps session order intact and reopening saved order avoids double counting`() {
+        // Saved session order deliberately disagrees with current global Elo: [s3 (1400), s1 (1750), s2 (1550)]
+        val s3 = sampleTrackElo("s3", "Session Favorite", tier = 2, elo = 1400.0, rd = 120.0, matches = 5)
+        val s1 = sampleTrackElo("s1", "Session Second", tier = 1, elo = 1750.0, rd = 90.0, matches = 10)
+        val s2 = sampleTrackElo("s2", "Session Third", tier = 2, elo = 1550.0, rd = 110.0, matches = 6)
+        val anchor = sampleTrackElo("anchor_1", "Library Anchor", tier = 1, elo = 1650.0, rd = 60.0, matches = 25)
+
+        val orderedSession = listOf(s3, s1, s2)
+        val combined = com.example.domain.PostSessionReorderEngine.insertAnchorsPreservingOrder(
+            orderedSessionTracks = orderedSession,
+            anchors = listOf(anchor),
+        )
+        // Session tracks must remain in exact relative order [s3, s1, s2] even with anchor inserted
+        val sessionOnlyIds = combined.filter { it.trackId != "anchor_1" }.map { it.trackId }
+        assertEquals(listOf("s3", "s1", "s2"), sessionOnlyIds)
+        assertTrue(combined.any { it.trackId == "anchor_1" })
+
+        // Original session had a log s3 > s1
+        val priorSessionLogs = listOf(
+            com.example.data.db.ComparisonLogEntity(
+                id = 10L,
+                sessionId = "sess_reopen",
+                winnerTrackId = "s3",
+                loserTrackId = "s1",
+                isTie = false,
+                winnerEloDelta = 15.0,
+                loserEloDelta = -15.0,
+                kFactor = 20.0,
+                createdAt = 1_000L,
+            ),
+        )
+
+        // 1. Reopening and making no drag changes produces 0 swaps & 0 Elo updates (zero double-counting)
+        val unchangedEval = com.example.domain.PostSessionReorderEngine.evaluatePostSessionOrder(
+            initialTracks = combined,
+            finalTracks = combined,
+            sessionId = "sess_reopen",
+            sessionLogs = priorSessionLogs,
+            readOnlyAnchorIds = setOf("anchor_1"),
+        )
+        assertTrue(unchangedEval.logs.isEmpty())
+        assertTrue(unchangedEval.updatedTracks.isEmpty())
+
+        // 2. Swapping s1 back above s3 registers 1 reversed flip (0.5x damped) and leaves untouched pairs alone
+        val swapped = combined.toMutableList()
+        val idxS3 = swapped.indexOfFirst { it.trackId == "s3" }
+        val idxS1 = swapped.indexOfFirst { it.trackId == "s1" }
+        swapped[idxS3] = s1
+        swapped[idxS1] = s3
+
+        val flippedEval = com.example.domain.PostSessionReorderEngine.evaluatePostSessionOrder(
+            initialTracks = combined,
+            finalTracks = swapped,
+            sessionId = "sess_reopen",
+            sessionLogs = priorSessionLogs,
+            readOnlyAnchorIds = setOf("anchor_1"),
+        )
+        assertEquals(1, flippedEval.stats.reversedCardFlipsCount)
+        assertEquals(1, flippedEval.logs.size)
+        assertEquals("s1", flippedEval.logs.single().winnerTrackId)
+        assertEquals("s3", flippedEval.logs.single().loserTrackId)
+    }
+
     private fun sampleTrackElo(
         id: String,
         title: String,

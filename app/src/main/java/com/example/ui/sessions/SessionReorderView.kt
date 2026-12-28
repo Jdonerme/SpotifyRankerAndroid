@@ -206,12 +206,17 @@ fun SessionReorderView(
                     )
                     val anchorCount = arena.reorderAnchorTrackIds.size
                     val sessionSongCount = (arena.reorderTracks.size - anchorCount).coerceAtLeast(0)
+                    val orderSourcePhrase = when (arena.reorderOrderSource) {
+                        com.example.domain.SessionOrderSource.SAVED_ORDER -> "starts in this session's saved order"
+                        com.example.domain.SessionOrderSource.SESSION_VOTES -> "starts in this session's card ranking"
+                        com.example.domain.SessionOrderSource.CURRENT_ELO -> "starts sorted by Pure Elo"
+                    }
                     Text(
                         text = if (isPostCard) {
                             if (anchorCount > 0) {
-                                "Drag handles to refine · $anchorCount read-only ${if (anchorCount == 1) "anchor" else "anchors"} pinned"
+                                "$orderSourcePhrase · $anchorCount read-only ${if (anchorCount == 1) "anchor" else "anchors"} pinned"
                             } else {
-                                "Drag handles to refine · starts sorted by Pure Elo"
+                                "Drag handles to refine · $orderSourcePhrase"
                             }
                         } else {
                             if (anchorCount > 0) {

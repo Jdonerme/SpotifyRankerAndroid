@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FavoriteEntityElo::class,
         EntityComparisonLogEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 abstract class SpotifyRankerDatabase : RoomDatabase() {
@@ -146,6 +146,12 @@ abstract class SpotifyRankerDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE ranking_session ADD COLUMN orderedTrackIds TEXT")
+            }
+        }
+
         fun create(context: Context): SpotifyRankerDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
@@ -159,6 +165,7 @@ abstract class SpotifyRankerDatabase : RoomDatabase() {
                     MIGRATION_4_5,
                     MIGRATION_5_6,
                     MIGRATION_6_7,
+                    MIGRATION_7_8,
                 )
                 .build()
     }

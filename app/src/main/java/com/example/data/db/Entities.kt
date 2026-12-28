@@ -89,11 +89,25 @@ data class RankingSessionEntity(
     val status: String = STATUS_PENDING,
     val trackCount: Int = 0,
     val comparisonsDone: Int = 0,
+    val orderedTrackIds: String? = null,
 ) {
+    fun parsedOrderedTrackIds(): List<String> =
+        orderedTrackIds
+            ?.split('\n')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.distinct()
+            ?: emptyList()
+
     companion object {
         const val STATUS_PENDING = "PENDING"
         const val STATUS_COMPLETED = "COMPLETED"
         const val STATUS_DISMISSED = "DISMISSED"
+
+        fun encodeOrderedTrackIds(trackIds: List<String>): String? {
+            val clean = trackIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            return if (clean.isEmpty()) null else clean.joinToString("\n")
+        }
     }
 }
 

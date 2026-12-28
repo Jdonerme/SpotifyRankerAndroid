@@ -98,6 +98,7 @@ private data class ReorderUndoRecord(
     val previousTracks: List<TrackEloEntity>,
     val insertedLogIds: List<Long>,
     val previousComparisonsDone: Int,
+    val previousOrderedTrackIds: String? = null,
 )
 
 data class ArenaState(
@@ -117,6 +118,7 @@ data class ArenaState(
     val initialReorderTracks: List<TrackEloEntity> = emptyList(),
     val reorderTracks: List<TrackEloEntity> = emptyList(),
     val reorderAnchorTrackIds: Set<String> = emptySet(),
+    val reorderOrderSource: com.example.domain.SessionOrderSource = com.example.domain.SessionOrderSource.CURRENT_ELO,
     val isPostCardFinalize: Boolean = false,
     val reorderDraftStats: com.example.domain.SessionReorderDraftStats = com.example.domain.SessionReorderDraftStats(),
     val canUndoReorder: Boolean = false,
@@ -129,6 +131,7 @@ data class PastSessionDetail(
     val session: RankingSessionEntity,
     val tracks: List<TrackEloEntity>,
     val eloDeltaByTrackId: Map<String, Double> = emptyMap(),
+    val orderSource: com.example.domain.SessionOrderSource = com.example.domain.SessionOrderSource.CURRENT_ELO,
 )
 
 internal fun computeSessionEloDeltas(logs: List<ComparisonLogEntity>): Map<String, Double> {
@@ -406,6 +409,7 @@ class SessionsViewModel(
                 initialTracks = updatedInitialReorder,
                 finalTracks = updatedReorder,
                 sessionVotes = if (current.isPostCardFinalize) activeSessionVoteMap else emptyMap(),
+                readOnlyAnchorIds = current.reorderAnchorTrackIds,
             )
         } else {
             current.reorderDraftStats
@@ -642,17 +646,24 @@ class SessionsViewModel(
             val nowMs = System.currentTimeMillis()
             val loaded = withContext(Dispatchers.IO) {
                 val anchorCount = container.settingsStore.current().orderSessionAnchorCount
+                val session = container.rankerDao.getSessionById(sessionId)
                 val events = container.rankerDao.getPlayEventsForSession(sessionId)
                 val ids = events.map { it.trackId }.distinct()
                 val byId = loadTracksByIdsChunked(ids)
-                val sessionTracks = ids.mapNotNull { byId[it] }.sortedByDescending { it.elo }
-                val anchors = if (anchorCount > 0 && sessionTracks.size in 3..7) {
+                val rawSessionTracks = ids.mapNotNull { byId[it] }
+                val logs = container.rankerDao.getComparisonLogsForSession(sessionId)
+                val resolvedOrder = com.example.domain.PostSessionReorderEngine.resolveSessionDisplayOrder(
+                    sessionTracks = rawSessionTracks,
+                    savedOrderedTrackIds = session?.parsedOrderedTrackIds().orEmpty(),
+                    sessionLogs = logs,
+                )
+                val anchors = if (anchorCount > 0 && resolvedOrder.orderedTracks.size in 3..7) {
                     val allTracks = container.rankerDao.getAllTracksOnce()
                     val recentLogs = container.rankerDao.getComparisonLogsSince(
                         sinceMs = nowMs - PairwiseMatchmaker.COOLDOWN_DAYS_MS,
                     )
                     PairwiseMatchmaker.selectOrderSessionAnchors(
-                        sessionTracks = sessionTracks,
+                        sessionTracks = resolvedOrder.orderedTracks,
                         allTracks = allTracks,
                         recentLogs = recentLogs,
                         desiredCount = anchorCount,
@@ -661,9 +672,10 @@ class SessionsViewModel(
                 } else {
                     emptyList()
                 }
-                sessionTracks to anchors
+                resolvedOrder to anchors
             }
-            val (sessionTracks, anchors) = loaded
+            val (resolvedOrder, anchors) = loaded
+            val sessionTracks = resolvedOrder.orderedTracks
 
             if (sessionTracks.size !in 3..7) {
                 statusFeedback.value = "Ordered list ranking is available for sessions with 3–7 tracks." to true
@@ -671,7 +683,10 @@ class SessionsViewModel(
             }
 
             val anchorIds = anchors.mapTo(HashSet(anchors.size)) { it.trackId }
-            val combinedTracks = (sessionTracks + anchors).sortedByDescending { it.elo }
+            val combinedTracks = com.example.domain.PostSessionReorderEngine.insertAnchorsPreservingOrder(
+                orderedSessionTracks = sessionTracks,
+                anchors = anchors,
+            )
 
             undoStack.clear()
             runMovers.clear()
@@ -686,6 +701,7 @@ class SessionsViewModel(
                 initialReorderTracks = combinedTracks,
                 reorderTracks = combinedTracks,
                 reorderAnchorTrackIds = anchorIds,
+                reorderOrderSource = resolvedOrder.source,
                 isPostCardFinalize = false,
                 reorderDraftStats = com.example.domain.PostSessionReorderEngine.analyzeDraft(
                     initialTracks = combinedTracks,
@@ -708,18 +724,24 @@ class SessionsViewModel(
             val nowMs = System.currentTimeMillis()
             val loaded = withContext(Dispatchers.IO) {
                 val anchorCount = container.settingsStore.current().orderSessionAnchorCount
+                val session = container.rankerDao.getSessionById(sessionId)
                 val events = container.rankerDao.getPlayEventsForSession(sessionId)
                 val ids = events.map { it.trackId }.distinct()
                 val byId = loadTracksByIdsChunked(ids)
-                val ordered = ids.mapNotNull { byId[it] }.sortedByDescending { it.elo }
+                val rawSessionTracks = ids.mapNotNull { byId[it] }
                 val logs = container.rankerDao.getComparisonLogsForSession(sessionId)
-                val anchors = if (anchorCount > 0 && ordered.size >= 2) {
+                val resolvedOrder = com.example.domain.PostSessionReorderEngine.resolveSessionDisplayOrder(
+                    sessionTracks = rawSessionTracks,
+                    savedOrderedTrackIds = session?.parsedOrderedTrackIds().orEmpty(),
+                    sessionLogs = logs,
+                )
+                val anchors = if (anchorCount > 0 && resolvedOrder.orderedTracks.size >= 2) {
                     val allTracks = container.rankerDao.getAllTracksOnce()
                     val recentLogs = container.rankerDao.getComparisonLogsSince(
                         sinceMs = nowMs - PairwiseMatchmaker.COOLDOWN_DAYS_MS,
                     )
                     PairwiseMatchmaker.selectOrderSessionAnchors(
-                        sessionTracks = ordered,
+                        sessionTracks = resolvedOrder.orderedTracks,
                         allTracks = allTracks,
                         recentLogs = recentLogs,
                         desiredCount = anchorCount,
@@ -728,9 +750,10 @@ class SessionsViewModel(
                 } else {
                     emptyList()
                 }
-                Triple(ordered, logs, anchors)
+                Triple(resolvedOrder, logs, anchors)
             }
-            val (tracks, sessionLogs, anchors) = loaded
+            val (resolvedOrder, sessionLogs, anchors) = loaded
+            val tracks = resolvedOrder.orderedTracks
 
             if (tracks.size < 2) {
                 statusFeedback.value = "Need at least 2 tracks in this session to reorder." to true
@@ -738,7 +761,10 @@ class SessionsViewModel(
             }
 
             val anchorIds = anchors.mapTo(HashSet(anchors.size)) { it.trackId }
-            val combinedTracks = (tracks + anchors).sortedByDescending { it.elo }
+            val combinedTracks = com.example.domain.PostSessionReorderEngine.insertAnchorsPreservingOrder(
+                orderedSessionTracks = tracks,
+                anchors = anchors,
+            )
 
             activeSessionLogs = sessionLogs
             activeSessionVoteMap = com.example.domain.PostSessionReorderEngine.buildSessionVoteMap(sessionLogs)
@@ -751,6 +777,7 @@ class SessionsViewModel(
                 initialReorderTracks = combinedTracks,
                 reorderTracks = combinedTracks,
                 reorderAnchorTrackIds = anchorIds,
+                reorderOrderSource = resolvedOrder.source,
                 isPostCardFinalize = true,
                 reorderDraftStats = com.example.domain.PostSessionReorderEngine.analyzeDraft(
                     initialTracks = combinedTracks,
@@ -810,12 +837,20 @@ class SessionsViewModel(
         val sessionId = current.activeSessionId ?: return
         if (current.mode != ActiveRankingMode.SESSION_REORDER || current.reorderTracks.size < 2) return
 
+        val nonAnchorOrderedIds = RankingSessionEntity.encodeOrderedTrackIds(
+            current.reorderTracks
+                .filter { it.trackId !in current.reorderAnchorTrackIds }
+                .map { it.trackId },
+        )
+
         container.leaderboardRefreshTracker.recordExternalAction()
         viewModelScope.launch {
             if (current.isPostCardFinalize) {
-                val existingDone = withContext(Dispatchers.IO) {
-                    container.rankerDao.getSessionById(sessionId)?.comparisonsDone ?: 0
+                val existingSession = withContext(Dispatchers.IO) {
+                    container.rankerDao.getSessionById(sessionId)
                 }
+                val existingDone = existingSession?.comparisonsDone ?: 0
+                val previousOrderedTrackIds = existingSession?.orderedTrackIds
                 val result = withContext(Dispatchers.Default) {
                     com.example.domain.PostSessionReorderEngine.evaluatePostSessionOrder(
                         initialTracks = current.initialReorderTracks,
@@ -830,6 +865,14 @@ class SessionsViewModel(
                 }
 
                 if (result.logs.isEmpty() && result.updatedTracks.isEmpty()) {
+                    if (nonAnchorOrderedIds != previousOrderedTrackIds) {
+                        withContext(Dispatchers.IO) {
+                            container.rankerDao.updateSessionOrderedTrackIds(
+                                sessionId = sessionId,
+                                orderedTrackIds = nonAnchorOrderedIds,
+                            )
+                        }
+                    }
                     arenaState.value = current.copy(
                         completionSummary = ArenaCompletionSummary(
                             modeLabel = "Session Order Kept",
@@ -838,8 +881,10 @@ class SessionsViewModel(
                             topMoverDelta = null,
                             detailNote = if (result.stats.agreedSkippedCount > 0) {
                                 "${result.stats.agreedSkippedCount} repeated card ${if (result.stats.agreedSkippedCount == 1) "vote" else "votes"} skipped (no double-counting)"
-                            } else {
+                            } else if (current.reorderOrderSource == com.example.domain.SessionOrderSource.CURRENT_ELO) {
                                 "No changes from the Elo-sorted list"
+                            } else {
+                                "No changes from the session's starting order"
                             },
                         ),
                         canUndoReorder = false,
@@ -854,6 +899,7 @@ class SessionsViewModel(
                         logs = result.logs,
                         sessionId = sessionId,
                         comparisonsDone = newComparisonsDone,
+                        orderedTrackIds = nonAnchorOrderedIds,
                     )
                 }
 
@@ -862,6 +908,7 @@ class SessionsViewModel(
                     previousTracks = result.previousTracks,
                     insertedLogIds = insertedIds,
                     previousComparisonsDone = existingDone,
+                    previousOrderedTrackIds = previousOrderedTrackIds,
                 )
 
                 val topEntry = result.deltasByTrackId.maxByOrNull { abs(it.value) }
@@ -916,6 +963,7 @@ class SessionsViewModel(
                         logs = result.logs,
                         sessionId = sessionId,
                         comparisonsDone = result.logs.size,
+                        orderedTrackIds = nonAnchorOrderedIds,
                     )
                 }
 
@@ -946,6 +994,7 @@ class SessionsViewModel(
                     insertedLogIds = record.insertedLogIds,
                     sessionId = record.sessionId,
                     previousComparisonsDone = record.previousComparisonsDone,
+                    previousOrderedTrackIds = record.previousOrderedTrackIds,
                 )
             }
             lastReorderUndoRecord = null
@@ -994,13 +1043,19 @@ class SessionsViewModel(
                 val events = container.rankerDao.getPlayEventsForSession(sessionId)
                 val ids = events.map { it.trackId }.distinct()
                 val byId = loadTracksByIdsChunked(ids)
-                val tracks = ids.mapNotNull { byId[it] }.sortedByDescending { it.elo }
+                val rawTracks = ids.mapNotNull { byId[it] }
                 val logs = container.rankerDao.getComparisonLogsForSession(sessionId)
+                val resolved = com.example.domain.PostSessionReorderEngine.resolveSessionDisplayOrder(
+                    sessionTracks = rawTracks,
+                    savedOrderedTrackIds = session.parsedOrderedTrackIds(),
+                    sessionLogs = logs,
+                )
                 val eloDeltas = computeSessionEloDeltas(logs)
                 PastSessionDetail(
                     session = session,
-                    tracks = tracks,
+                    tracks = resolved.orderedTracks,
                     eloDeltaByTrackId = eloDeltas,
+                    orderSource = resolved.source,
                 )
             }
             selectedPastSessionDetail.value = detail

@@ -282,6 +282,9 @@ interface RankerDao {
     @Query("UPDATE ranking_session SET status = :status, comparisonsDone = :comparisonsDone WHERE sessionId = :sessionId")
     suspend fun updateSessionProgress(sessionId: String, status: String, comparisonsDone: Int)
 
+    @Query("UPDATE ranking_session SET orderedTrackIds = :orderedTrackIds WHERE sessionId = :sessionId")
+    suspend fun updateSessionOrderedTrackIds(sessionId: String, orderedTrackIds: String?)
+
     @Query("UPDATE play_event SET isRanked = 1 WHERE sessionId = :sessionId")
     suspend fun markSessionEventsRanked(sessionId: String)
 
@@ -348,10 +351,14 @@ interface RankerDao {
         logs: List<ComparisonLogEntity>,
         sessionId: String,
         comparisonsDone: Int,
+        orderedTrackIds: String? = null,
     ) {
         if (updatedTracks.isNotEmpty()) upsertTracks(updatedTracks)
         if (logs.isNotEmpty()) insertComparisonLogs(logs)
         updateSessionProgress(sessionId, RankingSessionEntity.STATUS_COMPLETED, comparisonsDone)
+        if (orderedTrackIds != null) {
+            updateSessionOrderedTrackIds(sessionId, orderedTrackIds)
+        }
         markSessionEventsRanked(sessionId)
     }
 
@@ -361,10 +368,14 @@ interface RankerDao {
         logs: List<ComparisonLogEntity>,
         sessionId: String,
         comparisonsDone: Int,
+        orderedTrackIds: String? = null,
     ): List<Long> {
         if (updatedTracks.isNotEmpty()) upsertTracks(updatedTracks)
         val insertedIds = if (logs.isNotEmpty()) insertComparisonLogsReturningIds(logs) else emptyList()
         updateSessionProgress(sessionId, RankingSessionEntity.STATUS_COMPLETED, comparisonsDone)
+        if (orderedTrackIds != null) {
+            updateSessionOrderedTrackIds(sessionId, orderedTrackIds)
+        }
         markSessionEventsRanked(sessionId)
         return insertedIds
     }
@@ -375,10 +386,12 @@ interface RankerDao {
         insertedLogIds: List<Long>,
         sessionId: String,
         previousComparisonsDone: Int,
+        previousOrderedTrackIds: String? = null,
     ) {
         if (previousTracks.isNotEmpty()) upsertTracks(previousTracks)
         if (insertedLogIds.isNotEmpty()) deleteComparisonLogsByIds(insertedLogIds)
         updateSessionProgress(sessionId, RankingSessionEntity.STATUS_COMPLETED, previousComparisonsDone)
+        updateSessionOrderedTrackIds(sessionId, previousOrderedTrackIds)
     }
 
     @Transaction
@@ -494,6 +507,26 @@ interface RankerDao {
             }
             for (chunk in oldIdsToRemove.chunked(500)) {
                 deleteTracksByIds(chunk)
+            }
+            val sessionsWithOrder = getAllSessionsOnce().filter { !it.orderedTrackIds.isNullOrBlank() }
+            for (session in sessionsWithOrder) {
+                val parsed = session.parsedOrderedTrackIds()
+                var changed = false
+                val migrated = parsed.map { tid ->
+                    val replacement = trackIdMigrations[tid]
+                    if (replacement != null && replacement != tid) {
+                        changed = true
+                        replacement
+                    } else {
+                        tid
+                    }
+                }
+                if (changed) {
+                    updateSessionOrderedTrackIds(
+                        sessionId = session.sessionId,
+                        orderedTrackIds = RankingSessionEntity.encodeOrderedTrackIds(migrated),
+                    )
+                }
             }
         }
         for (chunk in tracksToUpsert.chunked(500)) {
