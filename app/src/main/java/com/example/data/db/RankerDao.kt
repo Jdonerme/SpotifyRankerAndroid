@@ -419,18 +419,33 @@ interface RankerDao {
     @Query("UPDATE play_event SET sessionId = :targetSessionId WHERE sessionId IN (:sourceSessionIds)")
     suspend fun reassignPlayEventsSession(sourceSessionIds: List<String>, targetSessionId: String)
 
+    @Query("UPDATE play_event SET sessionId = :targetSessionId WHERE id IN (:eventIds)")
+    suspend fun reassignPlayEventsById(eventIds: List<Long>, targetSessionId: String)
+
     @Transaction
     suspend fun applySessionSyncAndCoalesce(
         sessionsToUpsert: List<RankingSessionEntity>,
         eventsToInsert: List<PlayEventEntity>,
         sessionReassignments: Map<String, String> = emptyMap(),
         sessionIdsToDelete: List<String> = emptyList(),
+        eventReassignments: Map<Long, String> = emptyMap(),
     ) {
         if (sessionsToUpsert.isNotEmpty()) {
             insertSessions(sessionsToUpsert)
         }
         if (eventsToInsert.isNotEmpty()) {
             insertPlayEvents(eventsToInsert)
+        }
+        if (eventReassignments.isNotEmpty()) {
+            val eventIdsByTarget = eventReassignments.entries.groupBy(
+                keySelector = { it.value },
+                valueTransform = { it.key },
+            )
+            for ((targetId, eventIds) in eventIdsByTarget) {
+                for (chunk in eventIds.chunked(500)) {
+                    reassignPlayEventsById(eventIds = chunk, targetSessionId = targetId)
+                }
+            }
         }
         if (sessionReassignments.isNotEmpty()) {
             val sourcesByTarget = sessionReassignments.entries.groupBy(

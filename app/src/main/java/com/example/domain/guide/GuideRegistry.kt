@@ -5,6 +5,7 @@ import com.example.data.store.EffectiveRotationConfig
 import com.example.data.store.ListenMoreConfig
 import com.example.data.store.Phase3TuningConfig
 import com.example.domain.EloMath
+import com.example.domain.ListeningHistorySyncer
 import com.example.domain.PairwiseMatchmaker
 import com.example.domain.TrackFormCalculator
 import kotlin.math.roundToInt
@@ -145,7 +146,7 @@ object GuideRegistry {
                     body = "After finishing a Session Burst in Card Mode, tap 'Order Session List' to tweak any close pairs. Pairs that already agree with your card votes are skipped (zero double-counting), while any reversed pair applies a gentle 0.5x correction.",
                 ),
             ),
-            liveDefaultSummary = "Burst min: ${PairwiseMatchmaker.MIN_SESSION_BURST_COMPARISONS} cards · Cluster threshold: ≤ ${PairwiseMatchmaker.CLUSTERED_SESSION_STD_DEV_ELO.roundToInt()} Elo std dev",
+            liveDefaultSummary = "Session cap: ${ListeningHistorySyncer.MAX_BATCH_TRACKS} tracks · Burst: ${PairwiseMatchmaker.MIN_SESSION_BURST_COMPARISONS}–${PairwiseMatchmaker.MAX_SESSION_BURST_COMPARISONS} cards · Cluster threshold: ≤ ${PairwiseMatchmaker.CLUSTERED_SESSION_STD_DEV_ELO.roundToInt()} Elo std dev",
             keywords = listOf("session", "card mode", "burst", "order session", "anchor", "reference", "cluster", "reorder"),
         ),
         GuideTopic(

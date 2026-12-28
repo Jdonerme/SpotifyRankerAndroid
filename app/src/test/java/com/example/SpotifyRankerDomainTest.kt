@@ -365,11 +365,12 @@ class SpotifyRankerDomainTest {
             batchedShort.eventsToInsert.map { it.sessionId }.toSet(),
         )
 
-        // Multiple short sessions (12, 15, 10, 20, 25) separated by >45 min coalesce into [37, 45] (both in 30..50!)
+        // Multiple short sessions (12, 15, 10, 14, 18) separated by >45 min coalesce into [27, 24, 18]
+        // (20..35 window; 12+15=27 closed, 10+14=24 closed, 18 open)
         val multiPlays = mutableListOf<Pair<String, Long>>()
         var cursor = t0
         var trackSeq = 1
-        for (clusterSize in listOf(12, 15, 10, 20, 25)) {
+        for (clusterSize in listOf(12, 15, 10, 14, 18)) {
             repeat(clusterSize) { i ->
                 multiPlays.add("t_${trackSeq++}" to (cursor + i * 3 * minute))
             }
@@ -380,16 +381,15 @@ class SpotifyRankerDomainTest {
             existingPendingSessions = emptyList(),
             existingEvents = emptyList(),
         )
-        assertEquals(2, coalesced.sessionsToUpsert.size)
-        assertEquals(37, coalesced.sessionsToUpsert[0].trackCount)
-        assertEquals(45, coalesced.sessionsToUpsert[1].trackCount)
-        assertEquals(82, coalesced.eventsToInsert.size)
+        assertEquals(3, coalesced.sessionsToUpsert.size)
+        assertEquals(listOf(27, 24, 18), coalesced.sessionsToUpsert.map { it.trackCount })
+        assertEquals(69, coalesced.eventsToInsert.size)
 
-        // Open-bucket coalescing when two consecutive <30 sessions exceed 50 (26, 28, 15, 12 -> [41, 40])
+        // Open-bucket coalescing when two consecutive <20 sessions exceed 35 (19, 18, 12, 10 -> [31, 28])
         val trickyPlays = mutableListOf<Pair<String, Long>>()
         cursor = t0
         trackSeq = 1000
-        for (clusterSize in listOf(26, 28, 15, 12)) {
+        for (clusterSize in listOf(19, 18, 12, 10)) {
             repeat(clusterSize) { i ->
                 trickyPlays.add("k_${trackSeq++}" to (cursor + i * 3 * minute))
             }
@@ -401,20 +401,20 @@ class SpotifyRankerDomainTest {
             existingEvents = emptyList(),
         )
         assertEquals(2, trickyBatches.sessionsToUpsert.size)
-        assertEquals(41, trickyBatches.sessionsToUpsert[0].trackCount)
-        assertEquals(40, trickyBatches.sessionsToUpsert[1].trackCount)
+        assertEquals(31, trickyBatches.sessionsToUpsert[0].trackCount)
+        assertEquals(28, trickyBatches.sessionsToUpsert[1].trackCount)
 
-        // Existing DB pending sessions: coalesces unstarted <30 sessions, reassigns events, deletes absorbed rows,
-        // and leaves already >=30 sessions and partially-ranked (comparisonsDone > 0) sessions untouched!
-        val s1 = com.example.data.db.RankingSessionEntity("db_s1", t0, t0 + 30 * minute, "PENDING", 18, 0)
+        // Existing DB pending sessions: coalesces unstarted <20 sessions, reassigns events, deletes absorbed rows,
+        // and leaves already >=20 sessions and partially-ranked (comparisonsDone > 0) sessions untouched!
+        val s1 = com.example.data.db.RankingSessionEntity("db_s1", t0, t0 + 30 * minute, "PENDING", 14, 0)
         val sInProgress = com.example.data.db.RankingSessionEntity("db_prog", t0 + 200 * minute, t0 + 220 * minute, "PENDING", 10, 3)
-        val sLarge = com.example.data.db.RankingSessionEntity("db_big", t0 + 400 * minute, t0 + 500 * minute, "PENDING", 35, 0)
-        val s2 = com.example.data.db.RankingSessionEntity("db_s2", t0 + 700 * minute, t0 + 730 * minute, "PENDING", 16, 0)
+        val sLarge = com.example.data.db.RankingSessionEntity("db_big", t0 + 400 * minute, t0 + 500 * minute, "PENDING", 25, 0)
+        val s2 = com.example.data.db.RankingSessionEntity("db_s2", t0 + 700 * minute, t0 + 730 * minute, "PENDING", 12, 0)
         val existingEvs = buildList {
-            repeat(18) { i -> add(com.example.data.db.PlayEventEntity(trackId = "a_$i", playedAt = t0 + i * minute, sessionId = "db_s1")) }
+            repeat(14) { i -> add(com.example.data.db.PlayEventEntity(trackId = "a_$i", playedAt = t0 + i * minute, sessionId = "db_s1")) }
             repeat(10) { i -> add(com.example.data.db.PlayEventEntity(trackId = "p_$i", playedAt = t0 + 200 * minute + i * minute, sessionId = "db_prog")) }
-            repeat(35) { i -> add(com.example.data.db.PlayEventEntity(trackId = "b_$i", playedAt = t0 + 400 * minute + i * minute, sessionId = "db_big")) }
-            repeat(16) { i -> add(com.example.data.db.PlayEventEntity(trackId = "c_$i", playedAt = t0 + 700 * minute + i * minute, sessionId = "db_s2")) }
+            repeat(25) { i -> add(com.example.data.db.PlayEventEntity(trackId = "b_$i", playedAt = t0 + 400 * minute + i * minute, sessionId = "db_big")) }
+            repeat(12) { i -> add(com.example.data.db.PlayEventEntity(trackId = "c_$i", playedAt = t0 + 700 * minute + i * minute, sessionId = "db_s2")) }
         }
         val dbCoalesced = com.example.domain.ListeningHistorySyncer.groupPlaysIntoSessions(
             newPlays = emptyList(),
@@ -425,7 +425,7 @@ class SpotifyRankerDomainTest {
         assertEquals(mapOf("db_s2" to "db_s1"), dbCoalesced.sessionReassignments)
         assertEquals(1, dbCoalesced.sessionsToUpsert.size)
         assertEquals("db_s1", dbCoalesced.sessionsToUpsert[0].sessionId)
-        assertEquals(34, dbCoalesced.sessionsToUpsert[0].trackCount)
+        assertEquals(26, dbCoalesced.sessionsToUpsert[0].trackCount)
         assertEquals(s2.endedAt, dbCoalesced.sessionsToUpsert[0].endedAt)
 
         // ISO-8601 timestamp parsing with & without milliseconds
@@ -503,6 +503,130 @@ class SpotifyRankerDomainTest {
         assertTrue(coalescedLocked.sessionIdsToDelete.isEmpty())
         assertTrue(coalescedLocked.sessionReassignments.isEmpty())
         assertTrue(coalescedLocked.sessionsToUpsert.isEmpty())
+    }
+
+    @Test
+    fun `groupPlaysIntoSessions caps sessions at 35 tracks across contiguous, out-of-order, and existing oversized sessions`() {
+        val t0 = 1_750_000_000_000L
+        val minute = 60_000L
+
+        // 1. Single contiguous batch of 82 distinct tracks splits into 35 + 35 + 12
+        val marathonPlays = (1..82).map { i -> "m_$i" to (t0 + i * 3 * minute) }
+        val marathonResult = com.example.domain.ListeningHistorySyncer.groupPlaysIntoSessions(
+            newPlays = marathonPlays,
+            existingPendingSessions = emptyList(),
+            existingEvents = emptyList(),
+        )
+        assertEquals(listOf(35, 35, 12), marathonResult.sessionsToUpsert.map { it.trackCount })
+        assertTrue(marathonResult.sessionsToUpsert.all { it.trackCount <= 35 })
+        assertEquals(82, marathonResult.eventsToInsert.size)
+
+        // 2. Existing 32-track pending session + 10 out-of-order plays overlapping its time range ->
+        //    fills existing to exact 35 and spills remaining 7 into a second session!
+        val existing32 = com.example.data.db.RankingSessionEntity(
+            sessionId = "sess_32",
+            startedAt = t0,
+            endedAt = t0 + 180 * minute,
+            status = com.example.data.db.RankingSessionEntity.STATUS_PENDING,
+            trackCount = 32,
+            comparisonsDone = 0,
+        )
+        val existing32Events = (1..32).map { i ->
+            com.example.data.db.PlayEventEntity(
+                id = i.toLong(),
+                trackId = "ex_$i",
+                playedAt = t0 + i * 3 * minute,
+                sessionId = "sess_32",
+            )
+        }
+        val outOfOrderPlays = listOf(
+            "oo_1" to (t0 + 150 * minute),
+            "oo_2" to (t0 + 20 * minute),
+            "oo_3" to (t0 + 165 * minute),
+            "oo_4" to (t0 + 5 * minute),
+            "oo_5" to (t0 + 170 * minute),
+            "oo_6" to (t0 + 10 * minute),
+            "oo_7" to (t0 + 175 * minute),
+            "oo_8" to (t0 + 30 * minute),
+            "oo_9" to (t0 + 185 * minute),
+            "oo_10" to (t0 + 40 * minute),
+        )
+        val overflowResult = com.example.domain.ListeningHistorySyncer.groupPlaysIntoSessions(
+            newPlays = outOfOrderPlays,
+            existingPendingSessions = listOf(existing32),
+            existingEvents = existing32Events,
+        )
+        val existingUpdated = overflowResult.sessionsToUpsert.first { it.sessionId == "sess_32" }
+        assertEquals(35, existingUpdated.trackCount)
+        assertTrue(overflowResult.sessionsToUpsert.all { it.trackCount <= 35 })
+        assertEquals(10, overflowResult.eventsToInsert.size)
+        val newSessionTrackSum = overflowResult.sessionsToUpsert
+            .filter { it.sessionId != "sess_32" }
+            .sumOf { it.trackCount }
+        assertEquals(7, newSessionTrackSum)
+
+        // 3. Existing full 35-track pending session + 6 overlapping out-of-order plays ->
+        //    35-track session stays untouched at 35; new plays form a separate 6-track session.
+        val existing35 = com.example.data.db.RankingSessionEntity(
+            sessionId = "sess_35",
+            startedAt = t0,
+            endedAt = t0 + 150 * minute,
+            status = com.example.data.db.RankingSessionEntity.STATUS_PENDING,
+            trackCount = 35,
+            comparisonsDone = 0,
+        )
+        val existing35Events = (1..35).map { i ->
+            com.example.data.db.PlayEventEntity(
+                id = i.toLong(),
+                trackId = "f_$i",
+                playedAt = t0 + i * 3 * minute,
+                sessionId = "sess_35",
+            )
+        }
+        val lateOverlapping = (1..6).map { i -> "late_$i" to (t0 + 45 * minute + i * 2 * minute) }
+        val fullSessionResult = com.example.domain.ListeningHistorySyncer.groupPlaysIntoSessions(
+            newPlays = lateOverlapping,
+            existingPendingSessions = listOf(existing35),
+            existingEvents = existing35Events,
+        )
+        assertEquals(1, fullSessionResult.sessionsToUpsert.size)
+        assertTrue(fullSessionResult.sessionsToUpsert.single().sessionId != "sess_35")
+        assertEquals(6, fullSessionResult.sessionsToUpsert.single().trackCount)
+
+        // 4. Existing oversized 54-track pending session in DB auto-splits in discovery order (id ASC)
+        //    into 35 + 19 with per-event reassignments for the 19 overflow play events!
+        val oversized54 = com.example.data.db.RankingSessionEntity(
+            sessionId = "sess_54",
+            startedAt = t0,
+            endedAt = t0 + 200 * minute,
+            status = com.example.data.db.RankingSessionEntity.STATUS_PENDING,
+            trackCount = 54,
+            comparisonsDone = 0,
+        )
+        val oversizedEvents = (1..54).map { i ->
+            com.example.data.db.PlayEventEntity(
+                id = (1000 + i).toLong(),
+                trackId = "ov_$i",
+                // Deliberately out-of-order timestamps to confirm split uses discovery order (`id ASC`)
+                playedAt = if (i % 2 == 0) t0 + i * minute else t0 + (60 - i) * minute,
+                sessionId = "sess_54",
+            )
+        }
+        val splitResult = com.example.domain.ListeningHistorySyncer.groupPlaysIntoSessions(
+            newPlays = emptyList(),
+            existingPendingSessions = listOf(oversized54),
+            existingEvents = oversizedEvents,
+        )
+        assertEquals(2, splitResult.sessionsToUpsert.size)
+        val kept = splitResult.sessionsToUpsert.first { it.sessionId == "sess_54" }
+        val spawned = splitResult.sessionsToUpsert.first { it.sessionId != "sess_54" }
+        assertEquals(35, kept.trackCount)
+        assertEquals(19, spawned.trackCount)
+        assertEquals(
+            (1036L..1054L).toSet(),
+            splitResult.eventReassignments.keys,
+        )
+        assertTrue(splitResult.eventReassignments.values.all { it == spawned.sessionId })
     }
 
     @Test
@@ -1835,7 +1959,7 @@ class SpotifyRankerDomainTest {
         assertEquals(6, com.example.domain.PairwiseMatchmaker.recommendedSessionBurstCount(3))
         assertEquals(6, com.example.domain.PairwiseMatchmaker.recommendedSessionBurstCount(6))
         assertEquals(14, com.example.domain.PairwiseMatchmaker.recommendedSessionBurstCount(14))
-        assertEquals(50, com.example.domain.PairwiseMatchmaker.recommendedSessionBurstCount(80))
+        assertEquals(35, com.example.domain.PairwiseMatchmaker.recommendedSessionBurstCount(80))
 
         // Build a 14-track listening session (including a high-Elo outlier at 2350) + 25 library anchors
         val sessionTracks = (0 until 13).map { i ->

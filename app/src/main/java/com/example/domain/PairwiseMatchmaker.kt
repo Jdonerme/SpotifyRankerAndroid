@@ -64,7 +64,7 @@ object PairwiseMatchmaker {
     const val CLUSTER_PROBE_MAX_ELO = 360.0
     const val CLUSTER_PROBE_TARGET_ELO = 260.0
     const val MIN_SESSION_BURST_COMPARISONS = 6
-    const val MAX_SESSION_BURST_COMPARISONS = 50
+    const val MAX_SESSION_BURST_COMPARISONS = 35
 
     /**
      * Computes the target comparison count for a listening session:

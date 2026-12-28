@@ -100,8 +100,8 @@ enum class AppTab(
     val unselectedIcon: ImageVector,
     val testTag: String,
 ) {
-    AUDIT("audit", "Audit", Icons.Filled.FactCheck, Icons.Outlined.FactCheck, "nav_tab_audit"),
     SESSIONS("sessions", "Rank", Icons.Filled.CompareArrows, Icons.Outlined.CompareArrows, "nav_tab_sessions"),
+    AUDIT("audit", "Audit", Icons.Filled.FactCheck, Icons.Outlined.FactCheck, "nav_tab_audit"),
     RANKINGS("rankings", "Leaderboard", Icons.Filled.Leaderboard, Icons.Outlined.Leaderboard, "nav_tab_rankings"),
     SUGGESTIONS("suggestions", "Suggestions", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_tab_suggestions"),
     SETTINGS("settings", "Settings", Icons.Filled.Settings, Icons.Outlined.Settings, "nav_tab_settings"),
@@ -408,7 +408,7 @@ fun SpotifyRankerShell(
                     Box(modifier = Modifier.weight(1f).fillMaxSize()) {
                         NavHost(
                             navController = navController,
-                            startDestination = AppTab.AUDIT.route,
+                            startDestination = AppTab.SESSIONS.route,
                         ) {
                             composable(AppTab.AUDIT.route) {
                                 AuditScreen(
