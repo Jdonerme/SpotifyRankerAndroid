@@ -1263,7 +1263,7 @@ fun TrackDetailBottomSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     DetailMetricTile(
-                        label = "Recent Form (Last 10)",
+                        label = "Form (Last 10)",
                         value = recentForm.recordSummary,
                         accentColor = formAccent,
                         modifier = Modifier.weight(1f),

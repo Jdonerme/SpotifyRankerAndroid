@@ -197,7 +197,8 @@ interface RankerDao {
     @Query(
         "SELECT * FROM comparison_log " +
             "WHERE winnerTrackId = :trackId " +
-            "AND (sessionId IS NULL OR sessionId != '__binary_search_placement__') " +
+            "AND (sessionId IS NULL OR sessionId NOT IN ('__binary_search_placement__', '__drag_reorder__')) " +
+            "AND NOT (sessionId IS NULL AND isTie = 0 AND (winnerEloDelta = 0.0 OR loserEloDelta = 0.0)) " +
             "ORDER BY createdAt DESC, id DESC LIMIT :limit",
     )
     suspend fun getRecentWinsForTrack(trackId: String, limit: Int): List<ComparisonLogEntity>
@@ -205,17 +206,23 @@ interface RankerDao {
     @Query(
         "SELECT * FROM comparison_log " +
             "WHERE loserTrackId = :trackId " +
-            "AND (sessionId IS NULL OR sessionId != '__binary_search_placement__') " +
+            "AND (sessionId IS NULL OR sessionId NOT IN ('__binary_search_placement__', '__drag_reorder__')) " +
+            "AND NOT (sessionId IS NULL AND isTie = 0 AND (winnerEloDelta = 0.0 OR loserEloDelta = 0.0)) " +
             "ORDER BY createdAt DESC, id DESC LIMIT :limit",
     )
     suspend fun getRecentLossesForTrack(trackId: String, limit: Int): List<ComparisonLogEntity>
 
+    /**
+     * Fetches recent non-placement comparison logs for [trackId] with generous raw-row headroom so
+     * multi-pair batch session writes collapsed in [com.example.domain.TrackFormCalculator.fromLogs]
+     * never crowd out earlier real matches within the target [limit]-event window.
+     */
     suspend fun getRecentComparisonLogsForTrack(trackId: String, limit: Int = 10): List<ComparisonLogEntity> {
-        val wins = getRecentWinsForTrack(trackId, limit)
-        val losses = getRecentLossesForTrack(trackId, limit)
+        val rawFetchLimit = (limit * 20).coerceAtLeast(120)
+        val wins = getRecentWinsForTrack(trackId, rawFetchLimit)
+        val losses = getRecentLossesForTrack(trackId, rawFetchLimit)
         return (wins + losses)
             .sortedWith(compareByDescending<ComparisonLogEntity> { it.createdAt }.thenByDescending { it.id })
-            .take(limit)
     }
 
     @Query("SELECT COUNT(*) FROM comparison_log")

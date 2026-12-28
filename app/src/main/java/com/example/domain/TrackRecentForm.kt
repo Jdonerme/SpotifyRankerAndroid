@@ -120,8 +120,34 @@ object TrackFormCalculator {
     }
 
     /**
-     * Builds [TrackRecentForm] from comparison logs involving [track], taking only the most recent
-     * [window] rows sorted newest-first.
+     * Returns true when a comparison log row is a structural placement / manual drag-reorder entry
+     * rather than an organic Head-to-Head or listening-session ranking match.
+     *
+     * Also retroactively identifies legacy Leaderboard drag-reorder rows persisted before
+     * [DragRankEloEngine.DRAG_REORDER_LOG_TAG] (`sessionId == null`, `!isTie`, and `0.0` delta on
+     * either side — impossible in real non-tie 1v1 matches since overplay shield caps at 90%).
+     */
+    fun isExcludedPlacementLog(log: ComparisonLogEntity): Boolean {
+        if (log.sessionId == BinarySearchRankEngine.BINARY_SEARCH_LOG_TAG) return true
+        if (log.sessionId == DragRankEloEngine.DRAG_REORDER_LOG_TAG) return true
+        if (log.sessionId == null && !log.isTie && (log.winnerEloDelta == 0.0 || log.loserEloDelta == 0.0)) {
+            return true
+        }
+        return false
+    }
+
+    private enum class EventOutcome { WIN, LOSS, TIE }
+
+    private data class FormEvent(
+        val createdAt: Long,
+        val sortId: Long,
+        val outcome: EventOutcome,
+    )
+
+    /**
+     * Builds [TrackRecentForm] from comparison logs involving [track], excluding placement/drag logs,
+     * collapsing multi-pair batch session/reorder writes (shared non-null `sessionId` + `createdAt`)
+     * into 1 net match event, and taking the most recent [window] events sorted newest-first.
      */
     fun fromLogs(
         track: TrackEloEntity,
@@ -129,12 +155,51 @@ object TrackFormCalculator {
         nowMs: Long = System.currentTimeMillis(),
         window: Int = RECENT_FORM_WINDOW,
     ): TrackRecentForm {
-        val relevant = logsForTrack
-            .filter {
-                it.sessionId != BinarySearchRankEngine.BINARY_SEARCH_LOG_TAG &&
-                    (it.winnerTrackId == track.trackId || it.loserTrackId == track.trackId)
+        val eligible = logsForTrack.filter {
+            !isExcludedPlacementLog(it) &&
+                (it.winnerTrackId == track.trackId || it.loserTrackId == track.trackId)
+        }
+
+        val events = ArrayList<FormEvent>(eligible.size)
+        val sessionBatches = LinkedHashMap<Pair<String, Long>, MutableList<ComparisonLogEntity>>()
+
+        for (log in eligible) {
+            val sid = log.sessionId
+            if (sid != null) {
+                sessionBatches.getOrPut(sid to log.createdAt) { mutableListOf() }.add(log)
+            } else {
+                val outcome = when {
+                    log.isTie -> EventOutcome.TIE
+                    log.winnerTrackId == track.trackId -> EventOutcome.WIN
+                    else -> EventOutcome.LOSS
+                }
+                events.add(FormEvent(createdAt = log.createdAt, sortId = log.id, outcome = outcome))
             }
-            .sortedWith(compareByDescending<ComparisonLogEntity> { it.createdAt }.thenByDescending { it.id })
+        }
+
+        for ((key, batchLogs) in sessionBatches) {
+            val (_, createdAt) = key
+            var batchWins = 0
+            var batchLosses = 0
+            var maxId = Long.MIN_VALUE
+            for (log in batchLogs) {
+                if (log.id > maxId) maxId = log.id
+                when {
+                    log.isTie -> Unit
+                    log.winnerTrackId == track.trackId -> batchWins++
+                    log.loserTrackId == track.trackId -> batchLosses++
+                }
+            }
+            val netOutcome = when {
+                batchWins > batchLosses -> EventOutcome.WIN
+                batchLosses > batchWins -> EventOutcome.LOSS
+                else -> EventOutcome.TIE
+            }
+            events.add(FormEvent(createdAt = createdAt, sortId = maxId, outcome = netOutcome))
+        }
+
+        val recentEvents = events
+            .sortedWith(compareByDescending<FormEvent> { it.createdAt }.thenByDescending { it.sortId })
             .take(window)
 
         var wins = 0
@@ -142,14 +207,14 @@ object TrackFormCalculator {
         var ties = 0
         var lastComparedAt: Long? = null
 
-        for (log in relevant) {
-            if (lastComparedAt == null || log.createdAt > lastComparedAt) {
-                lastComparedAt = log.createdAt
+        for (event in recentEvents) {
+            if (lastComparedAt == null || event.createdAt > lastComparedAt) {
+                lastComparedAt = event.createdAt
             }
-            when {
-                log.isTie -> ties++
-                log.winnerTrackId == track.trackId -> wins++
-                log.loserTrackId == track.trackId -> losses++
+            when (event.outcome) {
+                EventOutcome.WIN -> wins++
+                EventOutcome.LOSS -> losses++
+                EventOutcome.TIE -> ties++
             }
         }
 

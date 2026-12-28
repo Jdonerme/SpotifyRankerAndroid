@@ -29,6 +29,13 @@ data class DragRankResult(
  */
 object DragRankEloEngine {
 
+    /**
+     * Sentinel `sessionId` tag for synthetic Leaderboard drag-reorder comparison logs.
+     * Excluded from Recent Form / Momentum calculations (mirroring [BinarySearchRankEngine.BINARY_SEARCH_LOG_TAG])
+     * so manual midpoint placements never fabricate win/loss streaks on the dragged or passed tracks.
+     */
+    const val DRAG_REORDER_LOG_TAG = "__drag_reorder__"
+
     const val MAX_NUDGED_PASSED_TRACKS = 15
     const val EXTREME_MARGIN_ELO = 10.0
     private const val SOFT_LOG_K_SCALE = 0.45
@@ -207,7 +214,7 @@ object DragRankEloEngine {
             logs.add(
                 if (movedUp) {
                     ComparisonLogEntity(
-                        sessionId = null,
+                        sessionId = DRAG_REORDER_LOG_TAG,
                         winnerTrackId = dragged.trackId,
                         loserTrackId = passed.trackId,
                         isTie = false,
@@ -218,7 +225,7 @@ object DragRankEloEngine {
                     )
                 } else {
                     ComparisonLogEntity(
-                        sessionId = null,
+                        sessionId = DRAG_REORDER_LOG_TAG,
                         winnerTrackId = passed.trackId,
                         loserTrackId = dragged.trackId,
                         isTie = false,

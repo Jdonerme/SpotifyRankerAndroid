@@ -261,4 +261,118 @@ class EvolvingEloTest {
         assertEquals(0, benchForm.ties)
         assertEquals(now - 10 * TrackFormCalculator.MS_PER_DAY, benchForm.lastComparedAtMs)
     }
+
+    @Test
+    fun dragReorderLogs_taggedAndLegacy_excludedFromRecentFormForDraggedAndPassedTracks() {
+        val now = 1_800_000_000_000L
+        val tracks = (0 until 12).map { i ->
+            makeTrack("t_$i", elo = 2100.0 - i * 10.0, rd = 120.0, matches = 0, tier = 1)
+        }
+
+        // 1. New DragRankEloEngine logs carry DRAG_REORDER_LOG_TAG and must never create form streaks
+        val drag = com.example.domain.DragRankEloEngine.computeDragReorder(
+            visibleTracks = tracks,
+            fromIndex = 11,
+            toIndex = 0,
+            nowMs = now,
+        )!!
+        assertEquals(11, drag.logs.size)
+        assertTrue(drag.logs.all { it.sessionId == com.example.domain.DragRankEloEngine.DRAG_REORDER_LOG_TAG })
+
+        val draggedForm = TrackFormCalculator.fromLogs(
+            track = drag.movedTrackAfter,
+            logsForTrack = drag.logs,
+            nowMs = now,
+        )
+        assertEquals(0, draggedForm.wins)
+        assertEquals(0, draggedForm.losses)
+        assertEquals(FormStatus.BUILDING, draggedForm.status)
+
+        val passedTopTrackForm = TrackFormCalculator.fromLogs(
+            track = tracks.first(),
+            logsForTrack = drag.logs,
+            nowMs = now,
+        )
+        assertEquals(0, passedTopTrackForm.wins)
+        assertEquals(0, passedTopTrackForm.losses)
+        assertEquals(FormStatus.BUILDING, passedTopTrackForm.status)
+
+        // 2. Legacy drag rows already in DB (sessionId = null, !isTie, one side delta == 0.0) are also excluded,
+        // while a genuine 1v1 Quick Match row (both deltas non-zero) is preserved.
+        val legacyDragLogs = (1L..10L).map { idx ->
+            ComparisonLogEntity(
+                id = idx,
+                sessionId = null,
+                winnerTrackId = if (idx <= 8L) "t_0" else "other_$idx",
+                loserTrackId = if (idx <= 8L) "other_$idx" else "t_0",
+                isTie = false,
+                winnerEloDelta = if (idx <= 8L) 5.0 else 0.0,
+                loserEloDelta = if (idx <= 8L) 0.0 else -5.0,
+                kFactor = 12.0,
+                createdAt = now - idx * 1000L,
+            )
+        }
+        val realQuickMatch = makeLog(99L, "t_0", "real_opp", createdAt = now - 60_000L)
+        val retroForm = TrackFormCalculator.fromLogs(
+            track = tracks.first().copy(matchCount = 1),
+            logsForTrack = legacyDragLogs + realQuickMatch,
+            nowMs = now,
+        )
+        assertEquals(1, retroForm.wins)
+        assertEquals(0, retroForm.losses)
+        assertEquals(FormStatus.BUILDING, retroForm.status)
+    }
+
+    @Test
+    fun orderedSessionBatch_collapsesToSingleFormEvent_whileSeparateSession1v1sCountIndividually() {
+        val now = 1_800_000_000_000L
+        // 11-track ordered session where "hero" finishes 3rd -> 8 pairwise wins + 2 pairwise losses in 1 batch
+        val ordered = (0 until 11).map { i ->
+            val id = if (i == 2) "hero" else "s_$i"
+            makeTrack(id, elo = 1600.0 - i * 5.0, rd = 120.0, matches = 0, tier = 1)
+        }
+        val batchResult = EloMath.evaluateOrderedList(
+            orderedTracks = ordered,
+            sessionId = "sess_batch_1",
+            nowMs = now,
+        )
+        val updatedHero = batchResult.updatedTracks.first { it.trackId == "hero" }
+        assertEquals(1, updatedHero.matchCount)
+        val heroBatchRows = batchResult.logs.filter { it.winnerTrackId == "hero" || it.loserTrackId == "hero" }
+        assertEquals(10, heroBatchRows.size)
+
+        // Must collapse all 10 simultaneous batch rows into 1 net Win (Building, NOT 8W · 2L Rising!)
+        val batchForm = TrackFormCalculator.fromLogs(
+            track = updatedHero,
+            logsForTrack = heroBatchRows,
+            nowMs = now,
+        )
+        assertEquals(1, batchForm.wins)
+        assertEquals(0, batchForm.losses)
+        assertEquals(0, batchForm.ties)
+        assertEquals(FormStatus.BUILDING, batchForm.status)
+
+        // Meanwhile, 4 separate 1v1 Session Burst matchups in the same session (distinct timestamps) count as 4
+        val burstLogs = (1L..4L).map { idx ->
+            ComparisonLogEntity(
+                id = 500L + idx,
+                sessionId = "sess_burst_2",
+                winnerTrackId = "hero",
+                loserTrackId = "opp_$idx",
+                isTie = false,
+                winnerEloDelta = 12.0,
+                loserEloDelta = -12.0,
+                kFactor = 20.0,
+                createdAt = now + idx * 5_000L,
+            )
+        }
+        val combinedForm = TrackFormCalculator.fromLogs(
+            track = updatedHero.copy(matchCount = 5),
+            logsForTrack = heroBatchRows + burstLogs,
+            nowMs = now + 30_000L,
+        )
+        assertEquals(5, combinedForm.wins)
+        assertEquals(0, combinedForm.losses)
+        assertEquals(FormStatus.RISING, combinedForm.status)
+    }
 }
