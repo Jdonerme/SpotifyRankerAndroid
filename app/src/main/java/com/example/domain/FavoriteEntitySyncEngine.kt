@@ -131,8 +131,9 @@ class FavoriteEntitySyncEngine(
         } else {
             val token = accessToken?.takeIf { it.isNotBlank() }
                 ?: throw SpotifyApiException("Connect Spotify in Settings before editing $playlistLabel.")
-            apiClient.addTrackToPlaylist(token, playlistId, normalizedTrack)
-            snapshotCache.invalidate(playlistId)
+            val newSnap = apiClient.addTrackToPlaylist(token, playlistId, normalizedTrack)
+            com.example.data.store.PlaylistCacheCoordinator(cacheStore, snapshotCache)
+                .onRemoteTracksAdded(playlistId, listOf(normalizedTrack), newSnap, playlistLabel)
             modeSuffix = ""
         }
 
@@ -218,8 +219,9 @@ class FavoriteEntitySyncEngine(
             val token = accessToken?.takeIf { it.isNotBlank() }
                 ?: throw SpotifyApiException("Connect Spotify in Settings before editing $playlistLabel.")
             if (!repUri.isNullOrBlank()) {
-                apiClient.removeTrackFromPlaylist(token, playlistId, repTrack)
-                snapshotCache.invalidate(playlistId)
+                val newSnap = apiClient.removeTrackFromPlaylist(token, playlistId, repTrack)
+                com.example.data.store.PlaylistCacheCoordinator(cacheStore, snapshotCache)
+                    .onRemoteTracksRemoved(playlistId, listOf(repTrack), newSnap)
             }
             modeSuffix = ""
         }
@@ -263,12 +265,26 @@ class FavoriteEntitySyncEngine(
                 ?: throw SpotifyApiException("Connect Spotify in Settings before sorting $label.")
             val meta = apiClient.fetchPlaylistMeta(token, playlistId)
             initialSnapshotId = meta.snapshotId
+            val cacheCoordinator = com.example.data.store.PlaylistCacheCoordinator(cacheStore, snapshotCache)
             val cached = snapshotCache.getIfSnapshotMatches(playlistId, meta.snapshotId)
             currentTracks = if (cached != null) {
+                cacheCoordinator.recordSnapshotHit(
+                    playlistId = playlistId,
+                    snapshotHit = cached,
+                    resolvedName = meta.name ?: cached.playlistName,
+                    forcePopulateCacheStore = false,
+                )
                 cached.tracks
             } else {
                 val fetched = apiClient.fetchAllPlaylistTracks(token, playlistId)
-                snapshotCache.save(playlistId, meta.snapshotId, meta.name, fetched.tracks)
+                cacheCoordinator.recordRemotePlaylistFetched(
+                    playlistId = playlistId,
+                    snapshotId = meta.snapshotId,
+                    playlistName = meta.name,
+                    tracks = fetched.tracks,
+                    pagesFetched = fetched.pagesFetched,
+                    forcePopulateCacheStore = false,
+                )
                 fetched.tracks
             }
         }
@@ -385,15 +401,29 @@ class FavoriteEntitySyncEngine(
             }
         }
 
-        if (!plan.usedMockData && applied > 0) {
-            snapshotCache.invalidate(plan.playlistId)
-        }
-
         val finalOrder = if (applied == plan.moves.size) {
             plan.targetOrder
         } else {
             val initialItems = plan.targetOrder.sortedBy { it.originalIndex }
             Tier1ReorderEngine.simulateMoves(initialItems, plan.moves.take(applied))
+        }
+
+        if (!plan.usedMockData && applied > 0) {
+            val cacheCoordinator = com.example.data.store.PlaylistCacheCoordinator(cacheStore, snapshotCache)
+            val baseTracks = cacheCoordinator.getFreshestLocalTracks(plan.playlistId)
+            if (baseTracks != null && baseTracks.size == finalOrder.size &&
+                finalOrder.all { it.originalIndex in baseTracks.indices }
+            ) {
+                val reorderedTracks = finalOrder.map { baseTracks[it.originalIndex] }
+                cacheCoordinator.onRemotePlaylistReplaced(
+                    playlistId = plan.playlistId,
+                    resultingTracks = reorderedTracks,
+                    newSnapshotId = currentSnapshotId,
+                )
+            } else {
+                snapshotCache.invalidate(plan.playlistId)
+                cacheStore.remove(cacheStore.playlistKey(plan.playlistId))
+            }
         }
         persistPlaylistPositions(plan.entityType, finalOrder)
 

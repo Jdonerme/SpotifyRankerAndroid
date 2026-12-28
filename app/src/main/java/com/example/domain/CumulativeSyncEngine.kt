@@ -398,27 +398,21 @@ class CumulativeSyncEngine(
 
                 // Write-through local cache & snapshot cache so next Audit is instant
                 if (!mockMode && activePlaylistId.isNotBlank()) {
+                    val cacheCoordinator = com.example.data.store.PlaylistCacheCoordinator(cacheStore, snapshotCache)
                     val removedUris = diff.tracksToRemove.map { it.uri }.toSet()
                     val resultingTracks = currentTracks.filterNot { it.uri in removedUris } + diff.tracksToAdd
-                    val cacheKey = cacheStore.playlistKey(activePlaylistId)
-                    cacheStore.put(
-                        CachedPlaylistEntry(
-                            cacheKey = cacheKey,
-                            playlistName = activeDisplayName,
-                            tracks = resultingTracks,
-                            pagesFetched = 1,
-                            cachedAtMs = System.currentTimeMillis(),
-                        ),
-                    )
-                    if (!latestSnapshotId.isNullOrBlank()) {
-                        snapshotCache.save(
+                    val shouldUpdateSnapshot = !latestSnapshotId.isNullOrBlank() ||
+                        diff.tracksToAdd.isNotEmpty() ||
+                        diff.tracksToRemove.isNotEmpty() ||
+                        wasCreated
+                    if (shouldUpdateSnapshot) {
+                        cacheCoordinator.onRemotePlaylistReplaced(
                             playlistId = activePlaylistId,
-                            snapshotId = latestSnapshotId,
+                            resultingTracks = resultingTracks,
+                            newSnapshotId = latestSnapshotId,
                             playlistName = activeDisplayName,
-                            tracks = resultingTracks,
+                            forcePopulateCacheStore = settings.cacheModeEnabled,
                         )
-                    } else if (diff.tracksToAdd.isNotEmpty() || diff.tracksToRemove.isNotEmpty() || wasCreated) {
-                        snapshotCache.invalidate(activePlaylistId)
                     }
                 }
 
@@ -558,6 +552,7 @@ class CumulativeSyncEngine(
             playlistId = playlistId,
             onRateLimitWait = rateListener,
         )
+        val cacheCoordinator = com.example.data.store.PlaylistCacheCoordinator(cacheStore, snapshotCache)
         if (!meta.snapshotId.isNullOrBlank()) {
             val snapHit = snapshotCache.getIfSnapshotMatches(
                 playlistId = playlistId,
@@ -565,17 +560,12 @@ class CumulativeSyncEngine(
             )
             if (snapHit != null) {
                 val resolvedName = meta.name ?: snapHit.playlistName
-                if (settings.cacheModeEnabled && cacheStore.get(cacheKey) == null) {
-                    cacheStore.put(
-                        CachedPlaylistEntry(
-                            cacheKey = cacheKey,
-                            playlistName = resolvedName,
-                            tracks = snapHit.tracks,
-                            pagesFetched = 0,
-                            cachedAtMs = snapHit.cachedAt,
-                        ),
-                    )
-                }
+                cacheCoordinator.recordSnapshotHit(
+                    playlistId = playlistId,
+                    snapshotHit = snapHit,
+                    resolvedName = resolvedName,
+                    forcePopulateCacheStore = settings.cacheModeEnabled,
+                )
                 return FetchedTracks(
                     tracks = snapHit.tracks,
                     displayName = resolvedName,
@@ -590,23 +580,14 @@ class CumulativeSyncEngine(
             onRateLimitWait = rateListener,
         )
         val resolvedName = meta.name
-        cacheStore.put(
-            CachedPlaylistEntry(
-                cacheKey = cacheKey,
-                playlistName = resolvedName,
-                tracks = paginated.tracks,
-                pagesFetched = paginated.pagesFetched,
-                cachedAtMs = System.currentTimeMillis(),
-            ),
+        cacheCoordinator.recordRemotePlaylistFetched(
+            playlistId = playlistId,
+            snapshotId = meta.snapshotId,
+            playlistName = resolvedName,
+            tracks = paginated.tracks,
+            pagesFetched = paginated.pagesFetched,
+            forcePopulateCacheStore = settings.cacheModeEnabled,
         )
-        if (!meta.snapshotId.isNullOrBlank()) {
-            snapshotCache.save(
-                playlistId = playlistId,
-                snapshotId = meta.snapshotId,
-                playlistName = resolvedName,
-                tracks = paginated.tracks,
-            )
-        }
         return FetchedTracks(
             tracks = paginated.tracks,
             displayName = resolvedName,

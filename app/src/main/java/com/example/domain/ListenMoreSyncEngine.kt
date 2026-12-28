@@ -8,6 +8,7 @@ import com.example.data.db.RankerDao
 import com.example.data.db.TrackEloEntity
 import com.example.data.mock.OfflineMockDataProvider
 import com.example.data.store.ListenMoreConfig
+import com.example.data.store.PlaylistCacheCoordinator
 import com.example.data.store.PlaylistCacheStore
 import com.example.data.store.PlaylistSnapshotCache
 import java.util.Locale
@@ -72,6 +73,7 @@ class ListenMoreSyncEngine(
     private val mockDataProvider: OfflineMockDataProvider,
     private val rankerDao: RankerDao,
 ) {
+    private val cacheCoordinator = PlaylistCacheCoordinator(cacheStore, snapshotCache)
 
     suspend fun buildPlan(
         accessToken: String?,
@@ -99,10 +101,23 @@ class ListenMoreSyncEngine(
             playlistName = meta.name?.takeIf { it.isNotBlank() } ?: "Discovery Playlist"
             val cached = snapshotCache.getIfSnapshotMatches(playlistId, meta.snapshotId)
             currentTracks = if (cached != null) {
+                cacheCoordinator.recordSnapshotHit(
+                    playlistId = playlistId,
+                    snapshotHit = cached,
+                    resolvedName = playlistName,
+                    forcePopulateCacheStore = false,
+                )
                 cached.tracks
             } else {
                 val fetched = apiClient.fetchAllPlaylistTracks(token, playlistId)
-                snapshotCache.save(playlistId, meta.snapshotId, playlistName, fetched.tracks)
+                cacheCoordinator.recordRemotePlaylistFetched(
+                    playlistId = playlistId,
+                    snapshotId = meta.snapshotId,
+                    playlistName = playlistName,
+                    tracks = fetched.tracks,
+                    pagesFetched = fetched.pagesFetched,
+                    forcePopulateCacheStore = false,
+                )
                 fetched.tracks
             }
         }
@@ -191,14 +206,14 @@ class ListenMoreSyncEngine(
                     ),
                 )
                 try {
-                    apiClient.removeTracksFromPlaylistBatch(
+                    val newSnap = apiClient.removeTracksFromPlaylistBatch(
                         accessToken = token!!,
                         playlistId = playlistId,
                         uris = chunk.map { it.uri },
                     )
-                    for (grad in chunk) {
-                        cacheStore.removeTrack(
-                            cacheStore.playlistKey(playlistId),
+                    cacheCoordinator.onRemoteTracksRemoved(
+                        playlistId = playlistId,
+                        removedTracks = chunk.map { grad ->
                             NormalizedTrack(
                                 id = grad.trackId,
                                 isLocal = false,
@@ -206,10 +221,10 @@ class ListenMoreSyncEngine(
                                 artists = grad.artist,
                                 albumImageUrl = grad.albumArtUrl,
                                 uri = grad.uri,
-                            ),
-                        )
-                    }
-                    snapshotCache.invalidate(playlistId)
+                            )
+                        },
+                        newSnapshotId = newSnap,
+                    )
                     removed += chunk.size
                     delay(SpotifyApiClient.PAGE_PACE_DELAY_MS)
                 } catch (err: SpotifyRateLimitException) {
@@ -269,15 +284,15 @@ class ListenMoreSyncEngine(
                         ),
                     )
                     try {
-                        apiClient.addTracksToPlaylistBatch(
+                        val newSnap = apiClient.addTracksToPlaylistBatch(
                             accessToken = token!!,
                             playlistId = playlistId,
                             uris = chunk.map { it.track.uri },
                         )
-                        for (cand in chunk) {
-                            val track = cand.track
-                            cacheStore.appendTrack(
-                                cacheStore.playlistKey(playlistId),
+                        cacheCoordinator.onRemoteTracksAdded(
+                            playlistId = playlistId,
+                            addedTracks = chunk.map { cand ->
+                                val track = cand.track
                                 NormalizedTrack(
                                     id = track.trackId,
                                     isLocal = false,
@@ -285,10 +300,10 @@ class ListenMoreSyncEngine(
                                     artists = track.artist,
                                     albumImageUrl = track.albumArtUrl,
                                     uri = track.uri,
-                                ),
-                            )
-                        }
-                        snapshotCache.invalidate(playlistId)
+                                )
+                            },
+                            newSnapshotId = newSnap,
+                        )
                         added += chunk.size
                         delay(SpotifyApiClient.PAGE_PACE_DELAY_MS)
                     } catch (err: SpotifyRateLimitException) {

@@ -51,6 +51,7 @@ data class StagedAuditAction(
     val operations: List<StagedTrackOp>,
     val trackMigrations: List<TrackIdMigrationSpec> = emptyList(),
     val tierUpdates: List<TrackTierChangeSpec> = emptyList(),
+    val appliedToLocalCache: Boolean = true,
 )
 
 @JsonClass(generateAdapter = true)
@@ -123,6 +124,7 @@ class StagedAuditCommitStore(
             if (actions.isEmpty()) return emptySet()
             val ids = linkedSetOf<String>()
             for (action in actions) {
+                if (!action.appliedToLocalCache) continue
                 for (op in action.operations) {
                     val pid = op.targetPlaylistId?.trim().orEmpty()
                     if (pid.isNotEmpty()) {

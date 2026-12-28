@@ -73,23 +73,32 @@ class PlaylistCacheStore(
         _summary.value = computeSummarySync()
     }
 
-    suspend fun appendTrack(cacheKey: String, track: NormalizedTrack) = withContext(Dispatchers.IO) {
+    suspend fun appendTrack(cacheKey: String, track: NormalizedTrack) {
+        appendTracks(cacheKey, listOf(track))
+    }
+
+    suspend fun appendTracks(cacheKey: String, tracks: List<NormalizedTrack>) = withContext(Dispatchers.IO) {
+        if (tracks.isEmpty()) return@withContext
         val existing = get(cacheKey) ?: return@withContext
-        val alreadyPresent = existing.tracks.any {
-            it.id == track.id || (track.linkedFromId != null && it.id == track.linkedFromId)
-        }
-        if (alreadyPresent) return@withContext
+        val updatedTracks = PlaylistCacheCoordinator.appendDistinctTracks(existing.tracks, tracks)
+        if (updatedTracks.size == existing.tracks.size) return@withContext
         val updated = existing.copy(
-            tracks = existing.tracks + track,
+            tracks = updatedTracks,
             cachedAtMs = System.currentTimeMillis(),
         )
         put(updated)
     }
 
-    suspend fun removeTrack(cacheKey: String, track: NormalizedTrack) = withContext(Dispatchers.IO) {
+    suspend fun removeTrack(cacheKey: String, track: NormalizedTrack) {
+        removeTracks(cacheKey, listOf(track))
+    }
+
+    suspend fun removeTracks(cacheKey: String, tracks: List<NormalizedTrack>) = withContext(Dispatchers.IO) {
+        if (tracks.isEmpty()) return@withContext
         val existing = get(cacheKey) ?: return@withContext
+        val removalKeys = PlaylistCacheCoordinator.buildTrackIdentityKeys(tracks)
         val filtered = existing.tracks.filterNot {
-            it.uri == track.uri || it.id == track.id
+            PlaylistCacheCoordinator.matchesAnyIdentityKey(it, removalKeys)
         }
         val updated = existing.copy(
             tracks = filtered,

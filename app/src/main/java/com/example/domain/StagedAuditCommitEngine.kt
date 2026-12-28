@@ -4,6 +4,7 @@ import com.example.data.api.NormalizedTrack
 import com.example.data.api.SpotifyApiClient
 import com.example.data.db.RankerDao
 import com.example.data.store.AlbumUpgradeStore
+import com.example.data.store.PlaylistCacheCoordinator
 import com.example.data.store.PlaylistCacheStore
 import com.example.data.store.PlaylistSnapshotCache
 import com.example.data.store.StagedAuditAction
@@ -82,7 +83,10 @@ class StagedAuditCommitEngine(
     private val rankerDao: RankerDao? = null,
     private val albumUpgradeStore: AlbumUpgradeStore? = null,
 ) {
+    private val cacheCoordinator = PlaylistCacheCoordinator(cacheStore, snapshotCache)
+
     suspend fun reverseActionInCache(action: StagedAuditAction) {
+        if (!action.appliedToLocalCache) return
         // Reverse operations in reverse chronological order to restore local cache state
         for (op in action.operations.asReversed()) {
             when (op.op) {
@@ -153,10 +157,16 @@ class StagedAuditCommitEngine(
                             totalApiCalls = totalCalls,
                         ),
                     )
-                    apiClient.addTracksToPlaylistBatch(
+                    val newSnapshotId = apiClient.addTracksToPlaylistBatch(
                         accessToken = accessToken,
                         playlistId = batch.playlistId,
                         uris = chunk.map { it.uri },
+                    )
+                    cacheCoordinator.onRemoteTracksAdded(
+                        playlistId = batch.playlistId,
+                        addedTracks = chunk,
+                        newSnapshotId = newSnapshotId,
+                        playlistName = batch.label,
                     )
                     callsMade += 1
                     committedTrackOps += chunk.size
@@ -170,7 +180,6 @@ class StagedAuditCommitEngine(
                         )
                     }
                 }
-                snapshotCache.invalidate(batch.playlistId)
             }
 
             // Phase B: All Liked Songs ADDs (40 tracks per request)
@@ -189,6 +198,7 @@ class StagedAuditCommitEngine(
                         accessToken = accessToken,
                         tracks = chunk,
                     )
+                    cacheCoordinator.onRemoteLikedSongsAdded(chunk)
                     callsMade += 1
                     committedTrackOps += chunk.size
                     chunk.forEach { track ->
@@ -246,7 +256,6 @@ class StagedAuditCommitEngine(
 
                     // Always add album versions to Liked Songs BEFORE removing old singles
                     if (swapAdds.isNotEmpty()) {
-                        val hasCachedLiked = cacheStore.get(cacheStore.likedKey()) != null
                         for (chunk in swapAdds.values.toList().chunked(SpotifyApiClient.MAX_BATCH_LIKED_URIS)) {
                             paceIfNeeded()
                             onProgress(
@@ -260,11 +269,9 @@ class StagedAuditCommitEngine(
                                 accessToken = accessToken,
                                 tracks = chunk,
                             )
+                            cacheCoordinator.onRemoteLikedSongsAdded(chunk)
                             callsMade += 1
                             committedTrackOps += chunk.size
-                            if (hasCachedLiked) {
-                                chunk.forEach { cacheStore.appendTrack(cacheStore.likedKey(), it) }
-                            }
                         }
                     }
 
@@ -288,10 +295,15 @@ class StagedAuditCommitEngine(
                             totalApiCalls = totalCalls,
                         ),
                     )
-                    apiClient.removeTracksFromPlaylistBatch(
+                    val newSnapshotId = apiClient.removeTracksFromPlaylistBatch(
                         accessToken = accessToken,
                         playlistId = batch.playlistId,
                         uris = chunk.map { it.uri },
+                    )
+                    cacheCoordinator.onRemoteTracksRemoved(
+                        playlistId = batch.playlistId,
+                        removedTracks = chunk,
+                        newSnapshotId = newSnapshotId,
                     )
                     callsMade += 1
                     committedTrackOps += chunk.size
@@ -315,10 +327,15 @@ class StagedAuditCommitEngine(
                             totalApiCalls = totalCalls,
                         ),
                     )
-                    apiClient.removeTrackFromPlaylist(
+                    val newSnapshotId = apiClient.removeTrackFromPlaylist(
                         accessToken = accessToken,
                         playlistId = batch.playlistId,
                         track = localTrack,
+                    )
+                    cacheCoordinator.onRemoteTracksRemoved(
+                        playlistId = batch.playlistId,
+                        removedTracks = listOf(localTrack),
+                        newSnapshotId = newSnapshotId,
                     )
                     callsMade += 1
                     committedTrackOps += 1
@@ -330,15 +347,12 @@ class StagedAuditCommitEngine(
                         ),
                     )
                 }
-
-                snapshotCache.invalidate(batch.playlistId)
             }
 
             // Phase C2: All Liked Songs REMOVEs (explicit + verified conditional single swaps, 40 per request)
             val allLikedRemoves = (plan.likedSongsRemoves + conditionalLikedRemoves)
                 .distinctBy { trackIdentityKey(it) }
             if (allLikedRemoves.isNotEmpty()) {
-                val hasCachedLiked = cacheStore.get(cacheStore.likedKey()) != null
                 for (chunk in allLikedRemoves.chunked(SpotifyApiClient.MAX_BATCH_LIKED_URIS)) {
                     paceIfNeeded()
                     onProgress(
@@ -352,11 +366,9 @@ class StagedAuditCommitEngine(
                         accessToken = accessToken,
                         tracks = chunk,
                     )
+                    cacheCoordinator.onRemoteLikedSongsRemoved(chunk)
                     callsMade += 1
                     committedTrackOps += chunk.size
-                    if (hasCachedLiked) {
-                        chunk.forEach { cacheStore.removeTrack(cacheStore.likedKey(), it) }
-                    }
                     chunk.forEach { track ->
                         completedKeys.add(
                             CompletedOpKey(

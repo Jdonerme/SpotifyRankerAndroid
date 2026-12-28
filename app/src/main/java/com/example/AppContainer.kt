@@ -74,6 +74,12 @@ class AppContainer(context: Context) {
         moshi = moshi,
     )
 
+    val playlistCacheCoordinator: com.example.data.store.PlaylistCacheCoordinator =
+        com.example.data.store.PlaylistCacheCoordinator(
+            cacheStore = cacheStore,
+            snapshotCache = snapshotCache,
+        )
+
     val mockDataProvider: OfflineMockDataProvider = OfflineMockDataProvider()
 
     val auditResultStore: AuditResultStore = AuditResultStore(
@@ -121,6 +127,14 @@ class AppContainer(context: Context) {
         snapshotCache = snapshotCache,
         rankerDao = rankerDao,
         albumUpgradeStore = albumUpgradeStore,
+    )
+
+    val albumSwapPlanner: com.example.domain.AlbumSwapPlanner = com.example.domain.AlbumSwapPlanner(
+        apiClient = apiClient,
+        cacheStore = cacheStore,
+        snapshotCache = snapshotCache,
+        mockDataProvider = mockDataProvider,
+        rankerDao = rankerDao,
     )
 
     val playlistAuditor: PlaylistAuditor = PlaylistAuditor(

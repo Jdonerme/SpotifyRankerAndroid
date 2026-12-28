@@ -394,9 +394,18 @@ class FavoriteEntitySeedingEngine(
             onProgress(attempt, waitSec.toInt())
         }
         val meta = apiClient.fetchPlaylistMeta(token, playlistId, rateListener)
+        val cacheCoordinator = com.example.data.store.PlaylistCacheCoordinator(cacheStore, snapshotCache)
         if (!meta.snapshotId.isNullOrBlank()) {
             val snapHit = snapshotCache.getIfSnapshotMatches(playlistId, meta.snapshotId)
-            if (snapHit != null) return snapHit.tracks
+            if (snapHit != null) {
+                cacheCoordinator.recordSnapshotHit(
+                    playlistId = playlistId,
+                    snapshotHit = snapHit,
+                    resolvedName = meta.name ?: snapHit.playlistName,
+                    forcePopulateCacheStore = cacheModeEnabled,
+                )
+                return snapHit.tracks
+            }
         }
 
         val fetched = apiClient.fetchAllPlaylistTracks(
@@ -405,20 +414,14 @@ class FavoriteEntitySeedingEngine(
             onPageProgress = onProgress,
             onRateLimitWait = rateListener,
         )
-        if (!meta.snapshotId.isNullOrBlank()) {
-            snapshotCache.save(playlistId, meta.snapshotId, meta.name, fetched.tracks)
-        }
-        if (cacheModeEnabled) {
-            cacheStore.put(
-                CachedPlaylistEntry(
-                    cacheKey = cacheKey,
-                    playlistName = meta.name,
-                    tracks = fetched.tracks,
-                    pagesFetched = fetched.pagesFetched,
-                    cachedAtMs = System.currentTimeMillis(),
-                ),
-            )
-        }
+        cacheCoordinator.recordRemotePlaylistFetched(
+            playlistId = playlistId,
+            snapshotId = meta.snapshotId,
+            playlistName = meta.name,
+            tracks = fetched.tracks,
+            pagesFetched = fetched.pagesFetched,
+            forcePopulateCacheStore = cacheModeEnabled,
+        )
         return fetched.tracks
     }
 

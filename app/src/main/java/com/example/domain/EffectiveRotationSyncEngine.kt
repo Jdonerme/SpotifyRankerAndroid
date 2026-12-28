@@ -120,12 +120,26 @@ class EffectiveRotationSyncEngine(
             val meta = apiClient.fetchPlaylistMeta(token, playlistId)
             playlistName = meta.name?.takeIf { it.isNotBlank() } ?: "Effective Score Rotation"
             initialSnapshotId = meta.snapshotId
+            val cacheCoordinator = com.example.data.store.PlaylistCacheCoordinator(cacheStore, snapshotCache)
             val cached = snapshotCache.getIfSnapshotMatches(playlistId, meta.snapshotId)
             currentTracks = if (cached != null) {
+                cacheCoordinator.recordSnapshotHit(
+                    playlistId = playlistId,
+                    snapshotHit = cached,
+                    resolvedName = playlistName,
+                    forcePopulateCacheStore = false,
+                )
                 cached.tracks
             } else {
                 val fetched = apiClient.fetchAllPlaylistTracks(token, playlistId)
-                snapshotCache.save(playlistId, meta.snapshotId, playlistName, fetched.tracks)
+                cacheCoordinator.recordRemotePlaylistFetched(
+                    playlistId = playlistId,
+                    snapshotId = meta.snapshotId,
+                    playlistName = playlistName,
+                    tracks = fetched.tracks,
+                    pagesFetched = fetched.pagesFetched,
+                    forcePopulateCacheStore = false,
+                )
                 fetched.tracks
             }
         }
@@ -202,6 +216,13 @@ class EffectiveRotationSyncEngine(
         var currentSnapshotId = plan.initialSnapshotId
         var pausedReason: String? = null
 
+        val cacheCoordinator = com.example.data.store.PlaylistCacheCoordinator(cacheStore, snapshotCache)
+        val workingTracks = if (!plan.usedMockData) {
+            cacheCoordinator.getFreshestLocalTracks(plan.playlistId)?.toMutableList()
+        } else {
+            null
+        }
+
         // 1. Batch remove tracks outside Top N (or duplicates)
         for ((batchIdx, batchUris) in removeBatches.withIndex()) {
             onProgress(
@@ -223,6 +244,8 @@ class EffectiveRotationSyncEngine(
                         uris = batchUris,
                     )
                     if (!nextSnap.isNullOrBlank()) currentSnapshotId = nextSnap
+                    val batchUriSet = batchUris.toSet()
+                    workingTracks?.removeAll { it.uri in batchUriSet }
                     delay(SpotifyApiClient.PAGE_PACE_DELAY_MS)
                 }
                 removedCount += batchUris.size
@@ -252,17 +275,17 @@ class EffectiveRotationSyncEngine(
                     ),
                 )
                 try {
+                    val normalizedBatch = batchTracks.map { item ->
+                        NormalizedTrack(
+                            id = item.entity.trackId,
+                            isLocal = false,
+                            name = item.entity.title,
+                            artists = item.entity.artist,
+                            albumImageUrl = item.entity.albumArtUrl,
+                            uri = item.entity.uri,
+                        )
+                    }
                     if (plan.usedMockData) {
-                        val normalizedBatch = batchTracks.map { item ->
-                            NormalizedTrack(
-                                id = item.entity.trackId,
-                                isLocal = false,
-                                name = item.entity.title,
-                                artists = item.entity.artist,
-                                albumImageUrl = item.entity.albumArtUrl,
-                                uri = item.entity.uri,
-                            )
-                        }
                         currentSnapshotId = mockDataProvider.addTracksToEffectiveRotation(normalizedBatch)
                     } else {
                         val nextSnap = apiClient.addTracksToPlaylistBatch(
@@ -271,6 +294,7 @@ class EffectiveRotationSyncEngine(
                             uris = batchTracks.map { it.entity.uri },
                         )
                         if (!nextSnap.isNullOrBlank()) currentSnapshotId = nextSnap
+                        workingTracks?.addAll(normalizedBatch)
                         delay(SpotifyApiClient.PAGE_PACE_DELAY_MS)
                     }
                     addedCount += batchTracks.size
@@ -317,6 +341,17 @@ class EffectiveRotationSyncEngine(
                             snapshotId = currentSnapshotId,
                         )
                         if (!nextSnap.isNullOrBlank()) currentSnapshotId = nextSnap
+                        if (workingTracks != null && move.rangeStart in workingTracks.indices) {
+                            val sliceEnd = (move.rangeStart + move.rangeLength).coerceAtMost(workingTracks.size)
+                            val moved = workingTracks.subList(move.rangeStart, sliceEnd).toList()
+                            workingTracks.subList(move.rangeStart, sliceEnd).clear()
+                            val adjustedInsert = if (move.insertBefore > move.rangeStart) {
+                                (move.insertBefore - moved.size).coerceIn(0, workingTracks.size)
+                            } else {
+                                move.insertBefore.coerceIn(0, workingTracks.size)
+                            }
+                            workingTracks.addAll(adjustedInsert, moved)
+                        }
                         if (idx < plan.reorderMoves.lastIndex) {
                             delay(SpotifyApiClient.PAGE_PACE_DELAY_MS)
                         }
@@ -341,8 +376,17 @@ class EffectiveRotationSyncEngine(
         }
 
         if (!plan.usedMockData && (removedCount > 0 || addedCount > 0 || appliedMoves > 0)) {
-            snapshotCache.invalidate(plan.playlistId)
-            cacheStore.clearAll()
+            if (workingTracks != null) {
+                cacheCoordinator.onRemotePlaylistReplaced(
+                    playlistId = plan.playlistId,
+                    resultingTracks = workingTracks,
+                    newSnapshotId = currentSnapshotId,
+                    playlistName = plan.playlistName,
+                )
+            } else {
+                snapshotCache.invalidate(plan.playlistId)
+                cacheStore.remove(cacheStore.playlistKey(plan.playlistId))
+            }
         }
 
         onProgress(

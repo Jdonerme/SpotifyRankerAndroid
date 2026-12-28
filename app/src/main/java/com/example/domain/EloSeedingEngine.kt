@@ -728,9 +728,16 @@ class EloSeedingEngine(
             playlistId = playlistId,
             onRateLimitWait = rateListener,
         )
+        val cacheCoordinator = com.example.data.store.PlaylistCacheCoordinator(cacheStore, snapshotCache)
         if (!meta.snapshotId.isNullOrBlank()) {
             val snapshotHit = snapshotCache.getIfSnapshotMatches(playlistId, meta.snapshotId)
             if (snapshotHit != null) {
+                cacheCoordinator.recordSnapshotHit(
+                    playlistId = playlistId,
+                    snapshotHit = snapshotHit,
+                    resolvedName = meta.name ?: snapshotHit.playlistName,
+                    forcePopulateCacheStore = cacheModeEnabled,
+                )
                 return FetchResult(
                     tracks = snapshotHit.tracks,
                     fromCache = true,
@@ -747,26 +754,14 @@ class EloSeedingEngine(
             onRateLimitWait = rateListener,
         )
 
-        if (!meta.snapshotId.isNullOrBlank()) {
-            snapshotCache.save(
-                playlistId = playlistId,
-                snapshotId = meta.snapshotId,
-                playlistName = meta.name,
-                tracks = paginated.tracks,
-            )
-        }
-
-        if (cacheModeEnabled) {
-            cacheStore.put(
-                CachedPlaylistEntry(
-                    cacheKey = cacheKey,
-                    playlistName = meta.name,
-                    tracks = paginated.tracks,
-                    pagesFetched = paginated.pagesFetched,
-                    cachedAtMs = System.currentTimeMillis(),
-                ),
-            )
-        }
+        cacheCoordinator.recordRemotePlaylistFetched(
+            playlistId = playlistId,
+            snapshotId = meta.snapshotId,
+            playlistName = meta.name,
+            tracks = paginated.tracks,
+            pagesFetched = paginated.pagesFetched,
+            forcePopulateCacheStore = cacheModeEnabled,
+        )
 
         return FetchResult(
             tracks = paginated.tracks,

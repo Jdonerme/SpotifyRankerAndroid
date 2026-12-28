@@ -14,6 +14,7 @@ import com.example.data.store.AppSettings
 import com.example.data.store.CachedPlaylistEntry
 import com.example.data.store.EloModifierRule
 import com.example.data.store.FavoriteEntitiesConfig
+import com.example.data.store.PlaylistCacheCoordinator
 import com.example.data.store.PlaylistCacheStore
 import com.example.data.store.PlaylistConfig
 import com.example.data.store.PlaylistSnapshotCache
@@ -100,6 +101,8 @@ class LibrarySyncEngine(
     private val mockDataProvider: OfflineMockDataProvider,
     private val rankerDao: RankerDao,
 ) {
+    private val cacheCoordinator = PlaylistCacheCoordinator(cacheStore, snapshotCache)
+
     private data class TierSlotSpec(
         val tierNumber: Int,
         val label: String,
@@ -575,17 +578,12 @@ class LibrarySyncEngine(
         if (!meta.snapshotId.isNullOrBlank()) {
             val hit = snapshotCache.getIfSnapshotMatches(playlistId, meta.snapshotId)
             if (hit != null) {
-                if (settings.cacheModeEnabled && cacheStore.get(cacheKey) == null) {
-                    cacheStore.put(
-                        CachedPlaylistEntry(
-                            cacheKey = cacheKey,
-                            playlistName = meta.name ?: hit.playlistName,
-                            tracks = hit.tracks,
-                            pagesFetched = 0,
-                            cachedAtMs = hit.cachedAt,
-                        ),
-                    )
-                }
+                cacheCoordinator.recordSnapshotHit(
+                    playlistId = playlistId,
+                    snapshotHit = hit,
+                    resolvedName = meta.name ?: hit.playlistName,
+                    forcePopulateCacheStore = settings.cacheModeEnabled,
+                )
                 return FetchResult(
                     tracks = hit.tracks,
                     fromCache = true,
@@ -608,26 +606,14 @@ class LibrarySyncEngine(
             onRateLimitWait = rateListener,
         )
 
-        if (!meta.snapshotId.isNullOrBlank()) {
-            snapshotCache.save(
-                playlistId = playlistId,
-                snapshotId = meta.snapshotId,
-                playlistName = meta.name,
-                tracks = paginated.tracks,
-            )
-        }
-
-        if (settings.cacheModeEnabled) {
-            cacheStore.put(
-                CachedPlaylistEntry(
-                    cacheKey = cacheKey,
-                    playlistName = meta.name,
-                    tracks = paginated.tracks,
-                    pagesFetched = paginated.pagesFetched,
-                    cachedAtMs = System.currentTimeMillis(),
-                ),
-            )
-        }
+        cacheCoordinator.recordRemotePlaylistFetched(
+            playlistId = playlistId,
+            snapshotId = meta.snapshotId,
+            playlistName = meta.name,
+            tracks = paginated.tracks,
+            pagesFetched = paginated.pagesFetched,
+            forcePopulateCacheStore = settings.cacheModeEnabled,
+        )
 
         return FetchResult(tracks = paginated.tracks, fromCache = false)
     }

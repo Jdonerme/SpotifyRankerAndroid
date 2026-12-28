@@ -4,7 +4,7 @@ import com.example.data.api.NormalizedTrack
 import com.example.data.api.SpotifyApiClient
 import com.example.data.api.SpotifyApiException
 import com.example.data.mock.OfflineMockDataProvider
-import com.example.data.store.CachedPlaylistEntry
+import com.example.data.store.PlaylistCacheCoordinator
 import com.example.data.store.PlaylistCacheStore
 import com.example.data.store.PlaylistConfig
 import com.example.data.store.PlaylistSnapshotCache
@@ -36,6 +36,8 @@ class PlaylistAuditor(
     private val snapshotCache: PlaylistSnapshotCache,
     private val mockDataProvider: OfflineMockDataProvider,
 ) {
+    private val cacheCoordinator = PlaylistCacheCoordinator(cacheStore, snapshotCache)
+
     private data class FetchedSlot(
         val role: PlaylistRole,
         val playlistId: String?,
@@ -238,17 +240,12 @@ class PlaylistAuditor(
                     )
                     if (snapshotHit != null) {
                         val resolvedName = playlistMeta.name ?: snapshotHit.playlistName
-                        if (cacheModeEnabled && cacheStore.get(cacheKey) == null) {
-                            cacheStore.put(
-                                CachedPlaylistEntry(
-                                    cacheKey = cacheKey,
-                                    playlistName = resolvedName,
-                                    tracks = snapshotHit.tracks,
-                                    pagesFetched = 0,
-                                    cachedAtMs = snapshotHit.cachedAt,
-                                ),
-                            )
-                        }
+                        cacheCoordinator.recordSnapshotHit(
+                            playlistId = spec.playlistId!!,
+                            snapshotHit = snapshotHit,
+                            resolvedName = resolvedName,
+                            forcePopulateCacheStore = cacheModeEnabled,
+                        )
                         cachedPlaylistCount += 1
                         completedCount += 1
                         fetchedSlots[spec.role] = FetchedSlot(
@@ -314,24 +311,20 @@ class PlaylistAuditor(
                 livePlaylistCount += 1
                 completedCount += 1
 
-                if (!spec.isLiked && !playlistMeta.snapshotId.isNullOrBlank()) {
-                    snapshotCache.save(
+                if (spec.isLiked) {
+                    cacheCoordinator.recordRemoteLikedSongsFetched(
+                        tracks = paginated.tracks,
+                        pagesFetched = paginated.pagesFetched,
+                        forcePopulateCacheStore = cacheModeEnabled,
+                    )
+                } else {
+                    cacheCoordinator.recordRemotePlaylistFetched(
                         playlistId = spec.playlistId!!,
                         snapshotId = playlistMeta.snapshotId,
                         playlistName = playlistMeta.name,
                         tracks = paginated.tracks,
-                    )
-                }
-
-                if (cacheModeEnabled) {
-                    cacheStore.put(
-                        CachedPlaylistEntry(
-                            cacheKey = cacheKey,
-                            playlistName = playlistMeta.name,
-                            tracks = paginated.tracks,
-                            pagesFetched = paginated.pagesFetched,
-                            cachedAtMs = System.currentTimeMillis(),
-                        ),
+                        pagesFetched = paginated.pagesFetched,
+                        forcePopulateCacheStore = cacheModeEnabled,
                     )
                 }
 

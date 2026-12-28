@@ -569,7 +569,7 @@ class SpotifyApiClient(
         accessToken: String,
         playlistId: String,
         track: NormalizedTrack,
-    ) {
+    ): String? {
         if (track.isLocal || track.uri.startsWith("spotify:local:")) {
             throw SpotifyApiException(
                 "Spotify does not allow adding local files via the Web API. Add this track manually in Spotify.",
@@ -578,8 +578,8 @@ class SpotifyApiClient(
 
         val encodedId = encodePathSegment(playlistId)
         val bodyJson = urisBodyAdapter.toJson(SpotifyUrisBodyDto(listOf(track.uri)))
-        try {
-            writeRequest(
+        val responseBody = try {
+            writeRequestForBody(
                 url = "$SPOTIFY_API_BASE/playlists/$encodedId/items",
                 method = "POST",
                 accessToken = accessToken,
@@ -587,7 +587,7 @@ class SpotifyApiClient(
             )
         } catch (err: SpotifyApiException) {
             if (err.status == 404 || err.status == 405) {
-                writeRequest(
+                writeRequestForBody(
                     url = "$SPOTIFY_API_BASE/playlists/$encodedId/tracks",
                     method = "POST",
                     accessToken = accessToken,
@@ -597,6 +597,9 @@ class SpotifyApiClient(
                 throw err
             }
         }
+        return runCatching { snapshotResponseAdapter.fromJson(responseBody)?.snapshotId }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
     }
 
     suspend fun addTrackToLikedSongs(
@@ -722,14 +725,17 @@ class SpotifyApiClient(
         accessToken: String,
         playlistId: String,
         track: NormalizedTrack,
-    ) {
+    ): String? {
         val itemsJson = buildDeletePlaylistItemsJson(listOf(track.uri))
-        writeRequest(
+        val responseBody = writeRequestForBody(
             url = buildDeletePlaylistItemsUrl(playlistId),
             method = "DELETE",
             accessToken = accessToken,
             jsonBody = itemsJson,
         )
+        return runCatching { snapshotResponseAdapter.fromJson(responseBody)?.snapshotId }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
     }
 
     /**

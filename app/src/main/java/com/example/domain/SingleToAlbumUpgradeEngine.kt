@@ -478,8 +478,8 @@ class SingleToAlbumUpgradeEngine(
     private suspend fun loadConfiguredTierEntries(settings: AppSettings): List<TierTrackEntry> {
         val config = settings.playlistConfig.sanitized()
         val tiers = if (settings.isSinglePlaylistMode) {
-            val id = config.tier1Id.ifBlank { return emptyList() }
-            listOf(Triple("tier1", "Tier 1", id))
+            val id = settings.effectiveSinglePlaylistId.trim().ifBlank { return emptyList() }
+            listOf(Triple("tier1", "Main Playlist", id))
         } else {
             buildList {
                 if (config.tier1Id.isNotBlank()) add(Triple("tier1", "Tier 1", config.tier1Id))
@@ -489,11 +489,10 @@ class SingleToAlbumUpgradeEngine(
             }
         }
 
+        val cacheCoordinator = com.example.data.store.PlaylistCacheCoordinator(cacheStore, snapshotCache)
         val entries = mutableListOf<TierTrackEntry>()
         for ((tierKey, tierLabel, playlistId) in tiers) {
-            val cached = cacheStore.get(cacheStore.playlistKey(playlistId))?.tracks.orEmpty()
-            val snap = if (cached.isEmpty()) snapshotCache.getLatestCached(playlistId) else null
-            val tracks = cached.ifEmpty { snap?.tracks.orEmpty() }
+            val tracks = cacheCoordinator.getFreshestLocalTracks(playlistId).orEmpty()
             for (track in tracks) {
                 if (track.isLocal || track.id.isBlank()) continue
                 entries.add(
@@ -549,6 +548,9 @@ class SingleToAlbumUpgradeEngine(
     }
 
     private fun tierPlaylistIdForNumber(tier: Int, settings: AppSettings): String? {
+        if (settings.isSinglePlaylistMode) {
+            return settings.effectiveSinglePlaylistId.trim().takeIf { it.isNotBlank() }
+        }
         val cfg = settings.playlistConfig.sanitized()
         return when (tier) {
             1 -> cfg.tier1Id.takeIf { it.isNotBlank() }

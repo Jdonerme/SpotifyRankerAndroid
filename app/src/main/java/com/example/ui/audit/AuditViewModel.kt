@@ -521,14 +521,15 @@ class AuditViewModel(
                 else -> {
                     if (item.targetPlaylistId == null) {
                         container.apiClient.addTrackToLikedSongs(token!!, item.track)
-                        container.cacheStore.appendTrack(container.cacheStore.likedKey(), item.track)
+                        container.playlistCacheCoordinator.onRemoteLikedSongsAdded(listOf(item.track))
                     } else {
-                        container.apiClient.addTrackToPlaylist(token!!, item.targetPlaylistId, item.track)
-                        container.cacheStore.appendTrack(
-                            container.cacheStore.playlistKey(item.targetPlaylistId),
-                            item.track,
+                        val newSnap = container.apiClient.addTrackToPlaylist(token!!, item.targetPlaylistId, item.track)
+                        container.playlistCacheCoordinator.onRemoteTracksAdded(
+                            playlistId = item.targetPlaylistId,
+                            addedTracks = listOf(item.track),
+                            newSnapshotId = newSnap,
+                            playlistName = item.targetLabel,
                         )
-                        container.snapshotCache.invalidate(item.targetPlaylistId)
                     }
                 }
             }
@@ -610,20 +611,21 @@ class AuditViewModel(
                     )
                 }
                 else -> {
-                    container.apiClient.addTrackToPlaylist(token!!, targetTier.playlistId, item.track)
-                    container.cacheStore.appendTrack(
-                        container.cacheStore.playlistKey(targetTier.playlistId),
-                        item.track,
+                    val addSnap = container.apiClient.addTrackToPlaylist(token!!, targetTier.playlistId, item.track)
+                    container.playlistCacheCoordinator.onRemoteTracksAdded(
+                        playlistId = targetTier.playlistId,
+                        addedTracks = listOf(item.track),
+                        newSnapshotId = addSnap,
+                        playlistName = targetTier.label,
                     )
-                    container.snapshotCache.invalidate(targetTier.playlistId)
 
                     for (sourceTier in fromTiers) {
-                        container.apiClient.removeTrackFromPlaylist(token, sourceTier.playlistId, item.track)
-                        container.cacheStore.removeTrack(
-                            container.cacheStore.playlistKey(sourceTier.playlistId),
-                            item.track,
+                        val remSnap = container.apiClient.removeTrackFromPlaylist(token, sourceTier.playlistId, item.track)
+                        container.playlistCacheCoordinator.onRemoteTracksRemoved(
+                            playlistId = sourceTier.playlistId,
+                            removedTracks = listOf(item.track),
+                            newSnapshotId = remSnap,
                         )
-                        container.snapshotCache.invalidate(sourceTier.playlistId)
                     }
                 }
             }
@@ -716,12 +718,12 @@ class AuditViewModel(
                 }
                 else -> {
                     for (sourceTier in fromTiers) {
-                        container.apiClient.removeTrackFromPlaylist(token!!, sourceTier.playlistId, item.track)
-                        container.cacheStore.removeTrack(
-                            container.cacheStore.playlistKey(sourceTier.playlistId),
-                            item.track,
+                        val remSnap = container.apiClient.removeTrackFromPlaylist(token!!, sourceTier.playlistId, item.track)
+                        container.playlistCacheCoordinator.onRemoteTracksRemoved(
+                            playlistId = sourceTier.playlistId,
+                            removedTracks = listOf(item.track),
+                            newSnapshotId = remSnap,
                         )
-                        container.snapshotCache.invalidate(sourceTier.playlistId)
                     }
                 }
             }
@@ -797,12 +799,13 @@ class AuditViewModel(
                     )
                 }
                 else -> {
-                    container.apiClient.addTrackToPlaylist(token!!, tier.playlistId, item.track)
-                    container.cacheStore.appendTrack(
-                        container.cacheStore.playlistKey(tier.playlistId),
-                        item.track,
+                    val addSnap = container.apiClient.addTrackToPlaylist(token!!, tier.playlistId, item.track)
+                    container.playlistCacheCoordinator.onRemoteTracksAdded(
+                        playlistId = tier.playlistId,
+                        addedTracks = listOf(item.track),
+                        newSnapshotId = addSnap,
+                        playlistName = tier.label,
                     )
-                    container.snapshotCache.invalidate(tier.playlistId)
                 }
             }
             container.auditResultStore.updateResult { current ->
@@ -875,20 +878,21 @@ class AuditViewModel(
                     )
                 }
                 else -> {
-                    container.apiClient.addTrackToPlaylist(token!!, targetTier.playlistId, item.track)
-                    container.cacheStore.appendTrack(
-                        container.cacheStore.playlistKey(targetTier.playlistId),
-                        item.track,
+                    val addSnap = container.apiClient.addTrackToPlaylist(token!!, targetTier.playlistId, item.track)
+                    container.playlistCacheCoordinator.onRemoteTracksAdded(
+                        playlistId = targetTier.playlistId,
+                        addedTracks = listOf(item.track),
+                        newSnapshotId = addSnap,
+                        playlistName = targetTier.label,
                     )
-                    container.snapshotCache.invalidate(targetTier.playlistId)
 
                     for (sourceTier in fromTiers) {
-                        container.apiClient.removeTrackFromPlaylist(token, sourceTier.playlistId, item.track)
-                        container.cacheStore.removeTrack(
-                            container.cacheStore.playlistKey(sourceTier.playlistId),
-                            item.track,
+                        val remSnap = container.apiClient.removeTrackFromPlaylist(token, sourceTier.playlistId, item.track)
+                        container.playlistCacheCoordinator.onRemoteTracksRemoved(
+                            playlistId = sourceTier.playlistId,
+                            removedTracks = listOf(item.track),
+                            newSnapshotId = remSnap,
                         )
-                        container.snapshotCache.invalidate(sourceTier.playlistId)
                     }
                 }
             }
@@ -951,12 +955,12 @@ class AuditViewModel(
                     )
                 }
                 else -> {
-                    container.apiClient.removeTrackFromPlaylist(token!!, item.cumulativePlaylistId, item.track)
-                    container.cacheStore.removeTrack(
-                        container.cacheStore.playlistKey(item.cumulativePlaylistId),
-                        item.track,
+                    val remSnap = container.apiClient.removeTrackFromPlaylist(token!!, item.cumulativePlaylistId, item.track)
+                    container.playlistCacheCoordinator.onRemoteTracksRemoved(
+                        playlistId = item.cumulativePlaylistId,
+                        removedTracks = listOf(item.track),
+                        newSnapshotId = remSnap,
                     )
-                    container.snapshotCache.invalidate(item.cumulativePlaylistId)
                 }
             }
             container.auditResultStore.updateResult { current ->
@@ -1000,12 +1004,12 @@ class AuditViewModel(
                     )
                 }
                 else -> {
-                    container.apiClient.removeTrackFromPlaylist(token!!, tier.playlistId, item.track)
-                    container.cacheStore.removeTrack(
-                        container.cacheStore.playlistKey(tier.playlistId),
-                        item.track,
+                    val remSnap = container.apiClient.removeTrackFromPlaylist(token!!, tier.playlistId, item.track)
+                    container.playlistCacheCoordinator.onRemoteTracksRemoved(
+                        playlistId = tier.playlistId,
+                        removedTracks = listOf(item.track),
+                        newSnapshotId = remSnap,
                     )
-                    container.snapshotCache.invalidate(tier.playlistId)
                 }
             }
             container.auditResultStore.updateResult { current ->
@@ -1062,12 +1066,12 @@ class AuditViewModel(
                     )
                 }
                 else -> {
-                    container.apiClient.removeTrackFromPlaylist(token!!, occurrence.tier.playlistId, occurrence.track)
-                    container.cacheStore.removeTrack(
-                        container.cacheStore.playlistKey(occurrence.tier.playlistId),
-                        occurrence.track,
+                    val remSnap = container.apiClient.removeTrackFromPlaylist(token!!, occurrence.tier.playlistId, occurrence.track)
+                    container.playlistCacheCoordinator.onRemoteTracksRemoved(
+                        playlistId = occurrence.tier.playlistId,
+                        removedTracks = listOf(occurrence.track),
+                        newSnapshotId = remSnap,
                     )
-                    container.snapshotCache.invalidate(occurrence.tier.playlistId)
                 }
             }
             container.auditResultStore.updateResult { current ->
@@ -1353,186 +1357,39 @@ class AuditViewModel(
     ) {
         if (isCommittingStaged.value || busyActionKey.value != null) return
         viewModelScope.launch {
-            val settings = container.settingsStore.current()
-            val appPlaylists = collectConfiguredAppPlaylists(settings)
-            val trackIdsByPlaylist = loadAppPlaylistTrackIds(appPlaylists, settings)
-
-            val ops = mutableListOf<StagedTrackOp>()
-            val migrations = mutableListOf<TrackIdMigrationSpec>()
-            val addedKeys = mutableSetOf<Pair<String, String>>()
-            val removedKeys = mutableSetOf<Pair<String, String>>()
-            val touchedPlaylistIds = linkedSetOf<String>()
-
-            suspend fun stagePlaylistSwap(
-                playlistId: String,
-                playlistLabel: String,
-                singleTrack: NormalizedTrack,
-                albumTrack: NormalizedTrack,
-                albumAlreadyPresent: Boolean,
-            ) {
-                val hasCacheEntry = container.cacheStore.get(container.cacheStore.playlistKey(playlistId)) != null
-                val addKey = playlistId to albumTrack.id
-                if (!albumAlreadyPresent && addedKeys.add(addKey)) {
-                    if (hasCacheEntry) {
-                        container.cacheStore.appendTrack(container.cacheStore.playlistKey(playlistId), albumTrack)
-                    }
-                    ops.add(
-                        StagedTrackOp(
-                            op = StagedEditOp.ADD_TO_PLAYLIST,
-                            targetPlaylistId = playlistId,
-                            targetLabel = playlistLabel,
-                            track = albumTrack,
-                        ),
-                    )
-                }
-                val removeKey = playlistId to singleTrack.id
-                if (removedKeys.add(removeKey)) {
-                    if (hasCacheEntry) {
-                        container.cacheStore.removeTrack(container.cacheStore.playlistKey(playlistId), singleTrack)
-                    }
-                    ops.add(
-                        StagedTrackOp(
-                            op = StagedEditOp.REMOVE_FROM_PLAYLIST,
-                            targetPlaylistId = playlistId,
-                            targetLabel = playlistLabel,
-                            track = singleTrack,
-                        ),
-                    )
-                }
-                touchedPlaylistIds.add(playlistId)
-            }
-
-            for (candidate in candidates) {
-                val primaryPid = candidate.tierPlaylistId?.takeIf { it.isNotBlank() }
-                if (primaryPid != null) {
-                    val existingIds = trackIdsByPlaylist[primaryPid].orEmpty()
-                    val alreadyHasAlbum = candidate.isAlbumTrackAlreadyInPlaylist ||
-                        candidate.albumTrack.id in existingIds
-                    stagePlaylistSwap(
-                        playlistId = primaryPid,
-                        playlistLabel = candidate.tierLabel,
-                        singleTrack = candidate.singleTrack,
-                        albumTrack = candidate.albumTrack,
-                        albumAlreadyPresent = alreadyHasAlbum,
-                    )
-                }
-
-                // Also swap across Cumulatives (1-2, 1-3) and every other configured app playlist
-                // (Modifiers, Discovery Gap, Effective Rotation, Favorites) where this single appears.
-                for ((pid, pLabel) in appPlaylists) {
-                    if (pid == primaryPid) continue
-                    val ids = trackIdsByPlaylist[pid].orEmpty()
-                    if (candidate.singleTrack.id in ids || candidate.singleTrack.uri in ids) {
-                        val alreadyHasAlbum = candidate.albumTrack.id in ids || candidate.albumTrack.uri in ids
-                        stagePlaylistSwap(
-                            playlistId = pid,
-                            playlistLabel = pLabel,
-                            singleTrack = candidate.singleTrack,
-                            albumTrack = candidate.albumTrack,
-                            albumAlreadyPresent = alreadyHasAlbum,
-                        )
-                    }
-                }
-
-                migrations.add(
-                    TrackIdMigrationSpec(
-                        oldTrackId = candidate.singleTrack.id,
-                        newTrack = candidate.albumTrack,
-                        oldTrack = candidate.singleTrack,
-                        swapInLikedSongsIfPresent = true,
-                    ),
-                )
-            }
-
-            if (ops.isEmpty() && migrations.isEmpty()) return@launch
-
-            container.stagedAuditCommitStore.enqueue(
-                StagedAuditAction(
-                    id = UUID.randomUUID().toString(),
-                    summary = label,
-                    operations = ops,
-                    trackMigrations = migrations.distinctBy { it.oldTrackId },
-                ),
-            )
-            val pendingCount = container.stagedAuditCommitStore.actions.value.size
-            val playlistCountNote = if (touchedPlaylistIds.size > 1) {
-                " across ${touchedPlaylistIds.size} playlists + Liked Songs"
-            } else {
-                " + Liked Songs"
-            }
-            feedbackState.value = "Staged: $label$playlistCountNote ($pendingCount pending) — Elo & history kept on commit." to false
-        }
-    }
-
-    private fun collectConfiguredAppPlaylists(settings: AppSettings): List<Pair<String, String>> {
-        val clean = settings.playlistConfig.sanitized()
-        val ordered = LinkedHashMap<String, String>()
-        fun addIfPresent(id: String?, label: String) {
-            val trimmed = id?.trim().orEmpty()
-            if (trimmed.isNotEmpty() && trimmed !in ordered) {
-                ordered[trimmed] = label
-            }
-        }
-        if (settings.isSinglePlaylistMode) {
-            addIfPresent(settings.effectiveSinglePlaylistId, "Main Playlist")
-        } else {
-            addIfPresent(clean.tier1Id, PlaylistRole.TIER_1.displayRole)
-            if (settings.tierCount >= 2) addIfPresent(clean.tier2Id, PlaylistRole.TIER_2.displayRole)
-            if (settings.tierCount >= 3) addIfPresent(clean.tier3Id, PlaylistRole.TIER_3.displayRole)
-            if (settings.tierCount >= 4) addIfPresent(clean.tier4Id, PlaylistRole.TIER_4.displayRole)
-            if (settings.tierCount >= 2) addIfPresent(clean.cumulative12Id, PlaylistRole.CUMULATIVE_12.displayRole)
-            if (settings.tierCount >= 3) addIfPresent(clean.cumulative13Id, PlaylistRole.CUMULATIVE_13.displayRole)
-        }
-        settings.modifierRules.forEach { rule ->
-            addIfPresent(rule.playlistId, rule.name.ifBlank { "Modifier Playlist" })
-        }
-        addIfPresent(settings.listenMoreConfig.targetPlaylistId, "Discovery Gap")
-        addIfPresent(settings.effectiveRotationConfig.targetPlaylistId, "Effective Rotation")
-        addIfPresent(settings.favoriteEntitiesConfig.favoriteAlbumsPlaylistId, "Favorite Albums")
-        addIfPresent(settings.favoriteEntitiesConfig.favoriteArtistsPlaylistId, "Favorite Artists")
-        return ordered.entries.map { it.key to it.value }
-    }
-
-    private suspend fun loadAppPlaylistTrackIds(
-        playlists: List<Pair<String, String>>,
-        settings: AppSettings,
-    ): Map<String, Set<String>> {
-        val clean = settings.playlistConfig.sanitized()
-        val result = HashMap<String, Set<String>>(playlists.size)
-        for ((pid, _) in playlists) {
-            val tracks = if (settings.mockDevModeEnabled) {
-                val role = when (pid) {
-                    clean.tier1Id -> PlaylistRole.TIER_1
-                    clean.tier2Id -> PlaylistRole.TIER_2
-                    clean.tier3Id -> PlaylistRole.TIER_3
-                    clean.tier4Id -> PlaylistRole.TIER_4
-                    clean.cumulative12Id -> PlaylistRole.CUMULATIVE_12
-                    clean.cumulative13Id -> PlaylistRole.CUMULATIVE_13
-                    else -> null
-                }
-                if (role != null) {
-                    container.mockDataProvider.getAuditPlaylist(role).tracks
+            busyActionKey.value = "stage_album_swap"
+            try {
+                val settings = container.settingsStore.current()
+                val token = if (settings.mockDevModeEnabled || settings.cacheModeEnabled) {
+                    null
                 } else {
-                    emptyList()
+                    runCatching { container.authManager.getValidAccessToken(settings.clientId) }.getOrNull()
                 }
-            } else {
-                val cached = container.cacheStore.get(container.cacheStore.playlistKey(pid))?.tracks.orEmpty()
-                if (cached.isNotEmpty()) {
-                    cached
-                } else {
-                    container.snapshotCache.getLatestCached(pid)?.tracks.orEmpty()
+                val protectedIds = container.stagedAuditCommitStore.protectedPlaylistIds()
+                val plan = container.albumSwapPlanner.buildSwapAction(
+                    candidates = candidates,
+                    label = label,
+                    settings = settings,
+                    accessToken = token,
+                    protectedPlaylistIds = protectedIds,
+                ) ?: return@launch
+
+                container.stagedAuditCommitStore.enqueue(plan.action)
+                val pendingCount = container.stagedAuditCommitStore.actions.value.size
+                val playlistSummary = when (plan.touchedPlaylistLabels.size) {
+                    0 -> " + Liked Songs"
+                    1 -> " in ${plan.touchedPlaylistLabels.first()} + Liked Songs"
+                    else -> " across ${plan.touchedPlaylistLabels.size} playlists (${plan.touchedPlaylistLabels.joinToString(", ")}) + Liked Songs"
                 }
-            }
-            if (tracks.isNotEmpty()) {
-                val idSet = HashSet<String>(tracks.size * 2)
-                for (t in tracks) {
-                    if (t.id.isNotBlank()) idSet.add(t.id)
-                    if (t.uri.isNotBlank()) idSet.add(t.uri)
-                }
-                result[pid] = idSet
+                feedbackState.value = "Staged: $label$playlistSummary ($pendingCount pending) — Elo & history kept on commit." to false
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                feedbackState.value = (err.message ?: "Could not stage album swap.") to true
+            } finally {
+                busyActionKey.value = null
             }
         }
-        return result
     }
 
     fun undoLastStagedEdit() {

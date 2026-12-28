@@ -106,12 +106,26 @@ class Tier1ReorderEngine(
                 ?: throw SpotifyApiException("Connect Spotify in Settings before auto-sorting your playlist.")
             val meta = apiClient.fetchPlaylistMeta(token, targetPlaylistId)
             initialSnapshotId = meta.snapshotId
+            val cacheCoordinator = com.example.data.store.PlaylistCacheCoordinator(cacheStore, snapshotCache)
             val cached = snapshotCache.getIfSnapshotMatches(targetPlaylistId, meta.snapshotId)
             currentTracks = if (cached != null) {
+                cacheCoordinator.recordSnapshotHit(
+                    playlistId = targetPlaylistId,
+                    snapshotHit = cached,
+                    resolvedName = meta.name ?: cached.playlistName,
+                    forcePopulateCacheStore = false,
+                )
                 cached.tracks
             } else {
                 val fetched = apiClient.fetchAllPlaylistTracks(token, targetPlaylistId)
-                snapshotCache.save(targetPlaylistId, meta.snapshotId, meta.name, fetched.tracks)
+                cacheCoordinator.recordRemotePlaylistFetched(
+                    playlistId = targetPlaylistId,
+                    snapshotId = meta.snapshotId,
+                    playlistName = meta.name,
+                    tracks = fetched.tracks,
+                    pagesFetched = fetched.pagesFetched,
+                    forcePopulateCacheStore = false,
+                )
                 fetched.tracks
             }
         }
@@ -247,11 +261,6 @@ class Tier1ReorderEngine(
             }
         }
 
-        if (!plan.usedMockData && applied > 0) {
-            snapshotCache.invalidate(plan.playlistId)
-            cacheStore.clearAll()
-        }
-
         // Persist updated tier1Position in Room for whatever order was achieved
         val finalOrder = if (applied == plan.moves.size) {
             plan.targetOrder
@@ -259,6 +268,24 @@ class Tier1ReorderEngine(
             // Re-simulate only the moves that actually succeeded
             val initialItems = plan.targetOrder.sortedBy { it.originalIndex }
             simulateMoves(initialItems, plan.moves.take(applied))
+        }
+
+        if (!plan.usedMockData && applied > 0) {
+            val cacheCoordinator = com.example.data.store.PlaylistCacheCoordinator(cacheStore, snapshotCache)
+            val baseTracks = cacheCoordinator.getFreshestLocalTracks(plan.playlistId)
+            if (baseTracks != null && baseTracks.size == finalOrder.size &&
+                finalOrder.all { it.originalIndex in baseTracks.indices }
+            ) {
+                val reorderedTracks = finalOrder.map { baseTracks[it.originalIndex] }
+                cacheCoordinator.onRemotePlaylistReplaced(
+                    playlistId = plan.playlistId,
+                    resultingTracks = reorderedTracks,
+                    newSnapshotId = currentSnapshotId,
+                )
+            } else {
+                snapshotCache.invalidate(plan.playlistId)
+                cacheStore.remove(cacheStore.playlistKey(plan.playlistId))
+            }
         }
         persistTier1Positions(finalOrder)
 

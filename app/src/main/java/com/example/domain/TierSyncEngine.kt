@@ -291,31 +291,29 @@ class TierSyncEngine(
         toPlaylistId: String,
         config: PlaylistConfig,
     ) {
+        val cacheCoordinator = com.example.data.store.PlaylistCacheCoordinator(cacheStore, snapshotCache)
+
         // 1. Add to destination tier first (safer than removing first!)
-        apiClient.addTrackToPlaylist(token, toPlaylistId, normalized)
-        cacheStore.appendTrack(cacheStore.playlistKey(toPlaylistId), normalized)
-        snapshotCache.invalidate(toPlaylistId)
+        val addDestSnap = apiClient.addTrackToPlaylist(token, toPlaylistId, normalized)
+        cacheCoordinator.onRemoteTracksAdded(toPlaylistId, listOf(normalized), addDestSnap)
         delay(SpotifyApiClient.PAGE_PACE_DELAY_MS)
 
         // 2. Remove from source tier
         if (fromPlaylistId.isNotBlank()) {
-            apiClient.removeTrackFromPlaylist(token, fromPlaylistId, normalized)
-            cacheStore.removeTrack(cacheStore.playlistKey(fromPlaylistId), normalized)
-            snapshotCache.invalidate(fromPlaylistId)
+            val remSrcSnap = apiClient.removeTrackFromPlaylist(token, fromPlaylistId, normalized)
+            cacheCoordinator.onRemoteTracksRemoved(fromPlaylistId, listOf(normalized), remSrcSnap)
             delay(SpotifyApiClient.PAGE_PACE_DELAY_MS)
         }
 
         // 3. Cumulative 1-2 delta if crossing boundary between {1,2} and {3,4}
         if (config.cumulative12Id.isNotBlank()) {
             if (move.fromTier > 2 && move.toTier <= 2) {
-                apiClient.addTrackToPlaylist(token, config.cumulative12Id, normalized)
-                cacheStore.appendTrack(cacheStore.playlistKey(config.cumulative12Id), normalized)
-                snapshotCache.invalidate(config.cumulative12Id)
+                val snap = apiClient.addTrackToPlaylist(token, config.cumulative12Id, normalized)
+                cacheCoordinator.onRemoteTracksAdded(config.cumulative12Id, listOf(normalized), snap)
                 delay(SpotifyApiClient.PAGE_PACE_DELAY_MS)
             } else if (move.fromTier <= 2 && move.toTier > 2) {
-                apiClient.removeTrackFromPlaylist(token, config.cumulative12Id, normalized)
-                cacheStore.removeTrack(cacheStore.playlistKey(config.cumulative12Id), normalized)
-                snapshotCache.invalidate(config.cumulative12Id)
+                val snap = apiClient.removeTrackFromPlaylist(token, config.cumulative12Id, normalized)
+                cacheCoordinator.onRemoteTracksRemoved(config.cumulative12Id, listOf(normalized), snap)
                 delay(SpotifyApiClient.PAGE_PACE_DELAY_MS)
             }
         }
@@ -323,14 +321,12 @@ class TierSyncEngine(
         // 4. Cumulative 1-3 delta if crossing boundary between {1,2,3} and {4}
         if (config.cumulative13Id.isNotBlank()) {
             if (move.fromTier > 3 && move.toTier <= 3) {
-                apiClient.addTrackToPlaylist(token, config.cumulative13Id, normalized)
-                cacheStore.appendTrack(cacheStore.playlistKey(config.cumulative13Id), normalized)
-                snapshotCache.invalidate(config.cumulative13Id)
+                val snap = apiClient.addTrackToPlaylist(token, config.cumulative13Id, normalized)
+                cacheCoordinator.onRemoteTracksAdded(config.cumulative13Id, listOf(normalized), snap)
                 delay(SpotifyApiClient.PAGE_PACE_DELAY_MS)
             } else if (move.fromTier <= 3 && move.toTier > 3) {
-                apiClient.removeTrackFromPlaylist(token, config.cumulative13Id, normalized)
-                cacheStore.removeTrack(cacheStore.playlistKey(config.cumulative13Id), normalized)
-                snapshotCache.invalidate(config.cumulative13Id)
+                val snap = apiClient.removeTrackFromPlaylist(token, config.cumulative13Id, normalized)
+                cacheCoordinator.onRemoteTracksRemoved(config.cumulative13Id, listOf(normalized), snap)
                 delay(SpotifyApiClient.PAGE_PACE_DELAY_MS)
             }
         }
