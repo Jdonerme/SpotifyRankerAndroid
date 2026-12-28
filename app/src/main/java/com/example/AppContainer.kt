@@ -19,6 +19,7 @@ import com.example.domain.EffectiveRotationSyncEngine
 import com.example.domain.EloSeedingEngine
 import com.example.domain.FavoriteEntitySeedingEngine
 import com.example.domain.FavoriteEntitySyncEngine
+import com.example.domain.LeaderboardRefreshTracker
 import com.example.domain.LibrarySyncEventHolder
 import com.example.domain.ListenMoreSyncEngine
 import com.example.domain.ListeningHistorySyncer
@@ -102,6 +103,8 @@ class AppContainer(context: Context) {
     val librarySyncEventHolder: LibrarySyncEventHolder = LibrarySyncEventHolder()
 
     val modifierRuleEventHolder: ModifierRuleEventHolder = ModifierRuleEventHolder()
+
+    val leaderboardRefreshTracker: LeaderboardRefreshTracker = LeaderboardRefreshTracker()
 
     val stagedAuditCommitEngine: StagedAuditCommitEngine = StagedAuditCommitEngine(
         apiClient = apiClient,

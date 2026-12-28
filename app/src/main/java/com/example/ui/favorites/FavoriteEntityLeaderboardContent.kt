@@ -68,9 +68,11 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -121,6 +123,7 @@ fun FavoriteEntityLeaderboardContent(
     entityType: FavoriteEntityType,
     state: FavoriteEntitiesUiState,
     searchQuery: String,
+    resetToTopEpoch: Long = 0L,
     onSelectFilter: (EntityLeaderboardFilter) -> Unit,
     onSelectSortMode: (EntityLeaderboardSortMode) -> Unit,
     onSearchChange: (String) -> Unit,
@@ -264,7 +267,18 @@ fun FavoriteEntityLeaderboardContent(
     }
 
     val lazyListState = rememberLazyListState()
+    var lastHandledResetEpoch by rememberSaveable { mutableLongStateOf(resetToTopEpoch) }
     val density = LocalDensity.current
+
+    LaunchedEffect(resetToTopEpoch) {
+        if (resetToTopEpoch > lastHandledResetEpoch) {
+            detailRow = null
+            if (state.pendingScrollToEntityKey == null) {
+                lazyListState.scrollToItem(0)
+            }
+            lastHandledResetEpoch = resetToTopEpoch
+        }
+    }
     val haptic = LocalHapticFeedback.current
     val autoScrollEdgePx = remember(density) { with(density) { 112.dp.toPx() } }
     val handleMaxXPx = remember(density) { with(density) { 56.dp.toPx() } }

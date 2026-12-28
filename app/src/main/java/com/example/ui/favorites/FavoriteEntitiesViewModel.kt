@@ -433,14 +433,30 @@ class FavoriteEntitiesViewModel(
             if (matchup == null || arena.activeType == null) {
                 arena
             } else {
+                val activeEntities = if (arena.activeType == FavoriteEntityType.ALBUM) {
+                    db.albums
+                } else {
+                    db.artists
+                }
+                val activeEntitiesByKey = activeEntities.associateBy { it.entityKey }
+                val freshA = activeEntitiesByKey[matchup.entityA.entityKey] ?: matchup.entityA
+                val freshB = activeEntitiesByKey[matchup.entityB.entityKey] ?: matchup.entityB
                 val activeMetricsMap = if (arena.activeType == FavoriteEntityType.ALBUM) {
                     albumMetricsMap
                 } else {
                     artistMetricsMap
                 }
+                val activeTopMap = if (arena.activeType == FavoriteEntityType.ALBUM) {
+                    albumTopMap
+                } else {
+                    artistTopMap
+                }
                 arena.copy(
-                    metricsA = activeMetricsMap[matchup.entityA.entityKey],
-                    metricsB = activeMetricsMap[matchup.entityB.entityKey],
+                    currentMatchup = matchup.copy(entityA = freshA, entityB = freshB),
+                    topSongsA = activeTopMap[freshA.entityKey].orEmpty(),
+                    topSongsB = activeTopMap[freshB.entityKey].orEmpty(),
+                    metricsA = activeMetricsMap[freshA.entityKey],
+                    metricsB = activeMetricsMap[freshB.entityKey],
                 )
             }
         }
@@ -527,6 +543,7 @@ class FavoriteEntitiesViewModel(
 
     fun seedFavoritesOnly(wipeEntityLogs: Boolean = false) {
         if (isSeeding.value) return
+        container.leaderboardRefreshTracker.recordExternalAction()
         viewModelScope.launch {
             isSeeding.value = true
             seedingStepText.value = "Preparing Favorite Albums & Artists…"
@@ -661,6 +678,7 @@ class FavoriteEntitiesViewModel(
         val current = arenaState.value
         val activeType = current.activeType ?: return
         val matchup = current.currentMatchup ?: return
+        container.leaderboardRefreshTracker.recordExternalAction()
 
         viewModelScope.launch {
             val dbPair = withContext(Dispatchers.IO) {
@@ -676,10 +694,12 @@ class FavoriteEntitiesViewModel(
                 if (activeType == FavoriteEntityType.ALBUM) {
                     container.favoriteEntitySeedingEngine.refreshArtistArtworksFromAlbums()
                 }
-                Triple(freshA to freshB, eval, logId)
+                val refreshedPool = container.rankerDao.getFavoriteEntitiesOnce(activeType.dbValue)
+                Pair(Triple(freshA to freshB, eval, logId), refreshedPool)
             }
 
-            val (freshPair, eval, logId) = dbPair
+            val (voteTriple, refreshedPool) = dbPair
+            val (freshPair, eval, logId) = voteTriple
             val (freshA, freshB) = freshPair
 
             undoStack.addLast(
@@ -692,6 +712,8 @@ class FavoriteEntitiesViewModel(
             )
             if (undoStack.size > 20) undoStack.removeFirst()
 
+            poolByKey.clear()
+            refreshedPool.forEach { poolByKey[it.entityKey] = it }
             poolByKey[freshA.entityKey] = eval.updatedA
             poolByKey[freshB.entityKey] = eval.updatedB
             cooldownKeys.add(matchup.pairKey)
@@ -736,6 +758,12 @@ class FavoriteEntitiesViewModel(
         if (current.currentMatchup == null) return
 
         viewModelScope.launch {
+            val refreshedPool = withContext(Dispatchers.IO) {
+                container.rankerDao.getFavoriteEntitiesOnce(activeType.dbValue)
+            }
+            poolByKey.clear()
+            refreshedPool.forEach { poolByKey[it.entityKey] = it }
+
             val nextMatch = withContext(Dispatchers.Default) {
                 FavoriteEntityMatchmaker.pickNextMatchup(
                     allEntities = poolByKey.values.toList(),
@@ -764,6 +792,7 @@ class FavoriteEntitiesViewModel(
         val last = undoStack.removeLastOrNull() ?: return
         val current = arenaState.value
         val activeType = current.activeType ?: return
+        container.leaderboardRefreshTracker.recordExternalAction()
 
         viewModelScope.launch {
             withContext(Dispatchers.IO) {

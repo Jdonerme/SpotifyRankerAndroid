@@ -583,6 +583,7 @@ class SettingsViewModel(
     }
 
     fun resetMockDataset() {
+        container.leaderboardRefreshTracker.recordExternalAction()
         viewModelScope.launch {
             container.mockDataProvider.reset()
             emitStatus("Mock playlists reset with audit discrepancies & modifiers.")
@@ -612,6 +613,7 @@ class SettingsViewModel(
     }
 
     fun clearCachedTierPlaylists() {
+        container.leaderboardRefreshTracker.recordExternalAction()
         viewModelScope.launch {
             val settings = container.settingsStore.current()
             val clean = settings.playlistConfig.sanitized()
@@ -631,6 +633,7 @@ class SettingsViewModel(
     }
 
     fun clearCachedPlaylists() {
+        container.leaderboardRefreshTracker.recordExternalAction()
         viewModelScope.launch {
             container.cacheStore.clearAll()
             emitStatus("Cleared local Developer Mode playlist cache.")

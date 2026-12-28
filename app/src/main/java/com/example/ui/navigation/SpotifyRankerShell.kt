@@ -79,6 +79,10 @@ import com.example.ui.settings.SettingsScreen
 import com.example.ui.settings.SettingsViewModel
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 enum class AppTab(
     val route: String,
@@ -162,7 +166,57 @@ fun SpotifyRankerShell(
         )
     }
 
+    val isOnLeaderboard = currentDestination?.route == AppTab.RANKINGS.route
+    val leaderboardResetEpoch by container.leaderboardRefreshTracker.resetToTopEpoch.collectAsStateWithLifecycle()
+
+    LaunchedEffect(isOnLeaderboard) {
+        container.leaderboardRefreshTracker.setOnLeaderboard(isOnLeaderboard)
+    }
+
+    // Automatically detect mutations made while on any non-Leaderboard tab so returning
+    // to Leaderboard reinitializes it cleanly to the top.
+    LaunchedEffect(container) {
+        launch {
+            container.rankerDao.observeDataMutationFingerprint()
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { container.leaderboardRefreshTracker.recordExternalAction() }
+        }
+        launch {
+            container.settingsStore.settingsFlow
+                .map { s ->
+                    s.copy(
+                        activeRankingSessionId = null,
+                        recentlyPlayedAfterCursorMs = null,
+                        lastHistorySyncMs = null,
+                        lastOfflinePlayLoggedMs = null,
+                        lastOfflinePlayTitle = null,
+                        driveBackupConfig = com.example.data.store.DriveBackupConfig(),
+                    )
+                }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { container.leaderboardRefreshTracker.recordExternalAction() }
+        }
+        launch {
+            container.auditResultStore.snapshot
+                .drop(1)
+                .collect { container.leaderboardRefreshTracker.recordExternalAction() }
+        }
+        launch {
+            container.stagedAuditCommitStore.actions
+                .drop(1)
+                .collect { container.leaderboardRefreshTracker.recordExternalAction() }
+        }
+        launch {
+            container.cacheStore.summary
+                .drop(1)
+                .collect { container.leaderboardRefreshTracker.recordExternalAction() }
+        }
+    }
+
     fun navigateToTab(tab: AppTab) {
+        container.leaderboardRefreshTracker.setOnLeaderboard(tab == AppTab.RANKINGS)
         navController.navigate(tab.route) {
             popUpTo(navController.graph.findStartDestination().id) {
                 saveState = true
@@ -340,6 +394,7 @@ fun SpotifyRankerShell(
                                 RankingsScreen(
                                     viewModel = rankingsViewModel,
                                     favoriteEntitiesViewModel = favoriteEntitiesViewModel,
+                                    resetToTopEpoch = leaderboardResetEpoch,
                                     onNavigateToAudit = { navigateToTab(AppTab.AUDIT) },
                                     onOpenTierMoveSuggestions = {
                                         rankingsViewModel.selectSuggestionsSection(SuggestionsSection.TIER_MOVES)
@@ -361,6 +416,7 @@ fun SpotifyRankerShell(
                                 SettingsScreen(
                                     viewModel = settingsViewModel,
                                     onSeedDatabaseRequested = { wipeHistory, alsoSeedFavorites ->
+                                        container.leaderboardRefreshTracker.requestResetToTop()
                                         navigateToTab(AppTab.RANKINGS)
                                         rankingsViewModel.seedEloDatabase(
                                             wipeHistory = wipeHistory,
@@ -368,6 +424,7 @@ fun SpotifyRankerShell(
                                         )
                                     },
                                     onSeedFavoritesOnlyRequested = {
+                                        container.leaderboardRefreshTracker.requestResetToTop()
                                         favoriteEntitiesViewModel.seedFavoritesOnly(wipeEntityLogs = false)
                                         navigateToTab(AppTab.RANKINGS)
                                     },

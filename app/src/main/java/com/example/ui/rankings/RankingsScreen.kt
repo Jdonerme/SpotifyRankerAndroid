@@ -59,10 +59,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -100,6 +102,7 @@ import kotlinx.coroutines.delay
 fun RankingsScreen(
     viewModel: RankingsViewModel,
     favoriteEntitiesViewModel: FavoriteEntitiesViewModel,
+    resetToTopEpoch: Long = 0L,
     onNavigateToAudit: () -> Unit,
     onOpenTierMoveSuggestions: () -> Unit,
     onNavigateToSettings: () -> Unit,
@@ -112,12 +115,30 @@ fun RankingsScreen(
     val searchQuery by viewModel.searchQueryState.collectAsStateWithLifecycle()
     val favoriteSearchQuery by favoriteEntitiesViewModel.leaderboardSearchState.collectAsStateWithLifecycle()
     val studio = LocalStudioColors.current
-    var selectedCategory by remember { mutableStateOf(RankingCategoryTab.SONGS) }
+    var selectedCategory by rememberSaveable { mutableStateOf(RankingCategoryTab.SONGS) }
+    var lastHandledSubViewResetEpoch by rememberSaveable { mutableLongStateOf(resetToTopEpoch) }
     var showReseedDialog by remember { mutableStateOf(false) }
     var preserveHistoryChecked by remember { mutableStateOf(true) }
     var alsoSeedFavoritesChecked by remember { mutableStateOf(true) }
     var detailTrackRow by remember { mutableStateOf<RankedTrackRow?>(null) }
     val triggerLibrarySync = rememberSyncActionWithNotificationPermission { viewModel.checkLibrarySync() }
+
+    LaunchedEffect(resetToTopEpoch) {
+        if (resetToTopEpoch > lastHandledSubViewResetEpoch) {
+            detailTrackRow = null
+            if (state.subView == RankingsSubView.TIER1_AUTO_SORT ||
+                state.subView == RankingsSubView.EFFECTIVE_ROTATION
+            ) {
+                viewModel.closeSubView()
+            }
+            if (favoriteState.leaderboardSubView == FavoriteLeaderboardSubView.SUGGESTIONS ||
+                favoriteState.leaderboardSubView == FavoriteLeaderboardSubView.REORDER
+            ) {
+                favoriteEntitiesViewModel.closeLeaderboardSubView()
+            }
+            lastHandledSubViewResetEpoch = resetToTopEpoch
+        }
+    }
 
     val isMockMode = state.settings.mockDevModeEnabled
     val isDbFrozen = state.settings.freezeLocalDb
@@ -333,7 +354,18 @@ fun RankingsScreen(
     }
 
     val lazyListState = rememberLazyListState()
+    var lastHandledSongsResetEpoch by rememberSaveable { mutableLongStateOf(resetToTopEpoch) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(resetToTopEpoch, selectedCategory) {
+        if (resetToTopEpoch > lastHandledSongsResetEpoch) {
+            detailTrackRow = null
+            if (state.dragState.pendingScrollToTrackId == null) {
+                lazyListState.scrollToItem(0)
+            }
+            lastHandledSongsResetEpoch = resetToTopEpoch
+        }
+    }
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val autoScrollEdgePx = remember(density) { with(density) { 112.dp.toPx() } }
@@ -520,6 +552,7 @@ fun RankingsScreen(
                     entityType = activeEntityType,
                     state = favoriteState,
                     searchQuery = favoriteSearchQuery,
+                    resetToTopEpoch = resetToTopEpoch,
                     onSelectFilter = { favoriteEntitiesViewModel.selectLeaderboardFilter(it) },
                     onSelectSortMode = { favoriteEntitiesViewModel.selectLeaderboardSortMode(it) },
                     onSearchChange = { favoriteEntitiesViewModel.updateLeaderboardSearch(it) },

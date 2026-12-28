@@ -351,6 +351,7 @@ class AuditViewModel(
 
     fun runAudit() {
         val currentSettings = uiState.value.settings
+        container.leaderboardRefreshTracker.recordExternalAction()
         viewModelScope.launch {
             container.auditResultStore.clearError()
             feedbackState.value = null to false
@@ -375,6 +376,7 @@ class AuditViewModel(
         if (_cumulativeSyncState.value.isRunning || isCommittingStaged.value || busyActionKey.value != null) {
             return
         }
+        container.leaderboardRefreshTracker.recordExternalAction()
         viewModelScope.launch {
             _cumulativeSyncState.value = CumulativeAutoPopulateUiState(
                 isRunning = true,

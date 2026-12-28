@@ -1158,6 +1158,7 @@ class RankingsViewModel(
     }
 
     fun dismissTierMove(trackId: String) {
+        container.leaderboardRefreshTracker.recordExternalAction()
         val curr = tierSyncControlState.value
         tierSyncControlState.value = curr.copy(
             dismissedTrackIds = curr.dismissedTrackIds + trackId,
@@ -1165,6 +1166,7 @@ class RankingsViewModel(
     }
 
     fun restoreDismissedTierMoves() {
+        container.leaderboardRefreshTracker.recordExternalAction()
         tierSyncControlState.value = tierSyncControlState.value.copy(
             dismissedTrackIds = emptySet(),
         )
@@ -1196,6 +1198,7 @@ class RankingsViewModel(
         if (current.isApplying) return
         val selected = current.selectedSuggestions
         if (selected.isEmpty()) return
+        container.leaderboardRefreshTracker.recordExternalAction()
 
         viewModelScope.launch {
             tierSyncControlState.value = tierSyncControlState.value.copy(
@@ -1250,6 +1253,7 @@ class RankingsViewModel(
      * immediately without doing 30+ manual votes first.
      */
     fun simulateMockBoundaryMovers() {
+        container.leaderboardRefreshTracker.recordExternalAction()
         viewModelScope.launch {
             val settings = container.settingsStore.current()
             if (!settings.mockDevModeEnabled || settings.freezeLocalDb) return@launch
@@ -1564,6 +1568,7 @@ class RankingsViewModel(
         val additions = curr.selectedAdditions
         val removals = curr.selectedRemovals
         if (additions.isEmpty() && removals.isEmpty()) return
+        container.leaderboardRefreshTracker.recordExternalAction()
 
         viewModelScope.launch {
             listenMoreState.value = curr.copy(
@@ -1624,6 +1629,7 @@ class RankingsViewModel(
         alsoSeedFavorites: Boolean = false,
     ) {
         if (isSeeding.value) return
+        container.leaderboardRefreshTracker.recordExternalAction()
         viewModelScope.launch {
             isSeeding.value = true
             seedError.value = null

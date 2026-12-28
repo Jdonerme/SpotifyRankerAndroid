@@ -68,6 +68,27 @@ interface RankerDao {
     )
     suspend fun getLatestDataChangeTimestampMs(): Long?
 
+    @Query(
+        """
+        SELECT
+            (SELECT COUNT(*) FROM track_elo) || ':' ||
+            COALESCE((SELECT MAX(updatedAt) FROM track_elo), 0) || '|' ||
+            (SELECT COUNT(*) FROM play_event) || ':' ||
+            COALESCE((SELECT MAX(playedAt) FROM play_event), 0) || '|' ||
+            (SELECT COUNT(*) FROM comparison_log) || ':' ||
+            COALESCE((SELECT MAX(id) FROM comparison_log), 0) || '|' ||
+            (SELECT COUNT(*) FROM ranking_session) || ':' ||
+            COALESCE((SELECT MAX(comparisonsDone) FROM ranking_session), 0) || '|' ||
+            (SELECT COUNT(*) FROM favorite_entity_elo) || ':' ||
+            COALESCE((SELECT MAX(updatedAt) FROM favorite_entity_elo), 0) || '|' ||
+            (SELECT COUNT(*) FROM entity_comparison_log) || ':' ||
+            COALESCE((SELECT MAX(id) FROM entity_comparison_log), 0) || '|' ||
+            (SELECT COUNT(*) FROM playlist_snapshot) || ':' ||
+            COALESCE((SELECT MAX(cachedAt) FROM playlist_snapshot), 0)
+        """
+    )
+    fun observeDataMutationFingerprint(): Flow<String>
+
     @Query("SELECT currentTier, COUNT(*) AS trackCount FROM track_elo GROUP BY currentTier")
     fun observeTierCounts(): Flow<List<TierCountRow>>
 
@@ -151,6 +172,9 @@ interface RankerDao {
 
     @Query("SELECT * FROM track_elo WHERE trackId IN (:trackIds)")
     suspend fun getTracksByIds(trackIds: List<String>): List<TrackEloEntity>
+
+    @Query("SELECT * FROM track_elo WHERE trackId IN (:trackIds)")
+    fun observeTracksByIds(trackIds: List<String>): Flow<List<TrackEloEntity>>
 
     @Query("SELECT * FROM play_event ORDER BY playedAt DESC")
     fun observeAllPlayEvents(): Flow<List<PlayEventEntity>>

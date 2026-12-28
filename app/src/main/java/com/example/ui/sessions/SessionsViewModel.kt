@@ -28,7 +28,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -322,6 +326,100 @@ class SessionsViewModel(
                 runCatching { container.listeningHistorySyncer.prunePastSessions() }
             }
         }
+
+        // Live-sync active arena cards/reorder rows whenever track Elo changes externally (e.g., from Leaderboard)
+        viewModelScope.launch {
+            arenaState
+                .map { arena ->
+                    buildList {
+                        arena.currentMatchup?.let {
+                            add(it.trackA.trackId)
+                            add(it.trackB.trackId)
+                        }
+                        arena.reorderTracks.forEach { add(it.trackId) }
+                        arena.initialReorderTracks.forEach { add(it.trackId) }
+                    }.distinct().sorted()
+                }
+                .distinctUntilChanged()
+                .flatMapLatest { ids ->
+                    if (ids.isEmpty()) {
+                        flowOf(emptyList())
+                    } else {
+                        container.rankerDao.observeTracksByIds(ids)
+                    }
+                }
+                .collect { freshTracks ->
+                    if (freshTracks.isNotEmpty()) {
+                        syncFreshTracksIntoActiveArena(freshTracks)
+                    }
+                }
+        }
+    }
+
+    private fun syncFreshTracksIntoActiveArena(freshTracks: List<TrackEloEntity>) {
+        val freshById = freshTracks.associateBy { it.trackId }
+        for ((trackId, fresh) in freshById) {
+            if (trackId in quickPoolById) {
+                quickPoolById[trackId] = fresh
+            }
+        }
+
+        val current = arenaState.value
+        val updatedMatchup = current.currentMatchup?.let { m ->
+            val freshA = freshById[m.trackA.trackId] ?: m.trackA
+            val freshB = freshById[m.trackB.trackId] ?: m.trackB
+            if (freshA != m.trackA || freshB != m.trackB) {
+                m.copy(trackA = freshA, trackB = freshB)
+            } else {
+                m
+            }
+        }
+        val updatedQueue = if (current.sessionQueue.isEmpty()) {
+            current.sessionQueue
+        } else {
+            current.sessionQueue.map { m ->
+                val freshA = freshById[m.trackA.trackId] ?: m.trackA
+                val freshB = freshById[m.trackB.trackId] ?: m.trackB
+                if (freshA != m.trackA || freshB != m.trackB) {
+                    m.copy(trackA = freshA, trackB = freshB)
+                } else {
+                    m
+                }
+            }
+        }
+        val updatedInitialReorder = if (current.initialReorderTracks.isEmpty()) {
+            current.initialReorderTracks
+        } else {
+            current.initialReorderTracks.map { freshById[it.trackId] ?: it }
+        }
+        val updatedReorder = if (current.reorderTracks.isEmpty()) {
+            current.reorderTracks
+        } else {
+            current.reorderTracks.map { freshById[it.trackId] ?: it }
+        }
+        val updatedDraftStats = if (
+            current.mode == ActiveRankingMode.SESSION_REORDER &&
+            (updatedInitialReorder != current.initialReorderTracks || updatedReorder != current.reorderTracks)
+        ) {
+            com.example.domain.PostSessionReorderEngine.analyzeDraft(
+                initialTracks = updatedInitialReorder,
+                finalTracks = updatedReorder,
+                sessionVotes = if (current.isPostCardFinalize) activeSessionVoteMap else emptyMap(),
+            )
+        } else {
+            current.reorderDraftStats
+        }
+
+        val updated = current.copy(
+            currentMatchup = updatedMatchup,
+            sessionQueue = updatedQueue,
+            initialReorderTracks = updatedInitialReorder,
+            reorderTracks = updatedReorder,
+            reorderDraftStats = updatedDraftStats,
+        )
+        if (updated != current) {
+            arenaState.value = updated
+        }
     }
 
     fun selectQuickCompareScope(scope: QuickCompareScope) {
@@ -341,6 +439,7 @@ class SessionsViewModel(
 
     fun syncRecentlyPlayed() {
         if (isSyncing.value) return
+        container.leaderboardRefreshTracker.recordExternalAction()
         viewModelScope.launch {
             isSyncing.value = true
             statusFeedback.value = null to false
@@ -657,6 +756,7 @@ class SessionsViewModel(
         val sessionId = current.activeSessionId ?: return
         if (current.mode != ActiveRankingMode.SESSION_REORDER || current.reorderTracks.size < 2) return
 
+        container.leaderboardRefreshTracker.recordExternalAction()
         viewModelScope.launch {
             if (current.isPostCardFinalize) {
                 val existingDone = withContext(Dispatchers.IO) {
@@ -780,6 +880,7 @@ class SessionsViewModel(
     fun undoLastSessionReorder() {
         val record = lastReorderUndoRecord ?: return
         val current = arenaState.value
+        container.leaderboardRefreshTracker.recordExternalAction()
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 container.rankerDao.undoSessionReorderCommit(
@@ -810,6 +911,7 @@ class SessionsViewModel(
     }
 
     fun dismissSession(sessionId: String) {
+        container.leaderboardRefreshTracker.recordExternalAction()
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 val existing = container.rankerDao.getSessionById(sessionId) ?: return@withContext
@@ -862,6 +964,7 @@ class SessionsViewModel(
 
     fun restoreDismissedSession(sessionId: String) {
         selectedPastSessionDetail.value = null
+        container.leaderboardRefreshTracker.recordExternalAction()
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 val existing = container.rankerDao.getSessionById(sessionId) ?: return@withContext
@@ -877,6 +980,7 @@ class SessionsViewModel(
 
     fun deletePastSession(sessionId: String) {
         selectedPastSessionDetail.value = null
+        container.leaderboardRefreshTracker.recordExternalAction()
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 container.rankerDao.deleteSessionsByIds(listOf(sessionId))
@@ -889,6 +993,7 @@ class SessionsViewModel(
         val current = arenaState.value
         val matchup = current.currentMatchup ?: return
         if (current.completionSummary != null) return
+        container.leaderboardRefreshTracker.recordExternalAction()
 
         viewModelScope.launch {
             val isSessionBurst = current.mode == ActiveRankingMode.SESSION_BURST
@@ -1052,6 +1157,11 @@ class SessionsViewModel(
                         sameTierOnly = current.quickCompareScope.sameTierOnly,
                         trackRecency = trackRecencySnapshot,
                     )
+                }?.let { raw ->
+                    val hydrated = hydrateMatchup(raw)
+                    if (hydrated.trackA.trackId in quickPoolById) quickPoolById[hydrated.trackA.trackId] = hydrated.trackA
+                    if (hydrated.trackB.trackId in quickPoolById) quickPoolById[hydrated.trackB.trackId] = hydrated.trackB
+                    hydrated
                 }
                 if (nextQuick != null) {
                     quickSeenPairKeys.add(nextQuick.pairKey)
@@ -1137,6 +1247,11 @@ class SessionsViewModel(
                         sameTierOnly = current.quickCompareScope.sameTierOnly,
                         trackRecency = trackRecencySnapshot,
                     )
+                }?.let { raw ->
+                    val hydrated = hydrateMatchup(raw)
+                    if (hydrated.trackA.trackId in quickPoolById) quickPoolById[hydrated.trackA.trackId] = hydrated.trackA
+                    if (hydrated.trackB.trackId in quickPoolById) quickPoolById[hydrated.trackB.trackId] = hydrated.trackB
+                    hydrated
                 }
                 if (nextQuick != null) {
                     quickSeenPairKeys.add(nextQuick.pairKey)
@@ -1154,6 +1269,7 @@ class SessionsViewModel(
     fun undoLastComparison() {
         val last = undoStack.removeLastOrNull() ?: return
         val current = arenaState.value
+        container.leaderboardRefreshTracker.recordExternalAction()
 
         viewModelScope.launch {
             withContext(Dispatchers.IO) {

@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/spotify_ranker_emblem_1797976723795"
+        android:drawable="@drawable/spotify_ranker_emblem_v2_1798424957130"
         android:gravity="center" />
 </layer-list>
