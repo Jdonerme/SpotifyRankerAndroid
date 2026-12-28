@@ -38,6 +38,7 @@ data class RankerBackupPayload(
     val singlePlaylistId: String = "",
     val singlePlaylistSeedStyle: String = AppSettings.SEED_STYLE_NEUTRAL_1500,
     val backgroundSyncMinutes: Int = AppSettings.DEFAULT_BACKGROUND_SYNC_MINUTES,
+    val sessionMaxBatchTracks: Int? = null,
     val playlistConfig: PlaylistConfig,
     val modifierConfig: ModifierPlaylistConfig,
     val modifierRules: List<com.example.data.store.EloModifierRule>? = null,
@@ -91,6 +92,7 @@ class RankerBackupManager(
             singlePlaylistId = settings.singlePlaylistId,
             singlePlaylistSeedStyle = settings.singlePlaylistSeedStyle,
             backgroundSyncMinutes = settings.backgroundSyncMinutes,
+            sessionMaxBatchTracks = settings.sessionMaxBatchTracks,
             playlistConfig = settings.playlistConfig,
             modifierConfig = settings.modifierConfig,
             modifierRules = settings.modifierRules,
@@ -215,6 +217,7 @@ class RankerBackupManager(
         settingsStore.updateTierCount(resolvedTierCount)
         settingsStore.updateSinglePlaylistConfig(payload.singlePlaylistId, payload.singlePlaylistSeedStyle)
         settingsStore.updateBackgroundSyncMinutes(payload.backgroundSyncMinutes)
+        payload.sessionMaxBatchTracks?.let { settingsStore.setSessionMaxBatchTracks(it) }
         settingsStore.updatePlaylistConfig(payload.playlistConfig)
         settingsStore.updateModifierConfig(payload.modifierConfig)
         settingsStore.updateModifierRules(

@@ -2465,6 +2465,54 @@ class SpotifyRankerDomainTest {
         assertFalse("pending_old" in prunedByAge)
     }
 
+    @Test
+    fun `configurable sessionMaxBatchTracks clamps 10 to 100, scales coalescing floor, splits existing sessions, and updates burst cap`() {
+        assertEquals(35, com.example.data.store.AppSettings.DEFAULT_SESSION_MAX_BATCH_TRACKS)
+        assertEquals(10, com.example.data.store.AppSettings.normalizeSessionMaxBatchTracks(3))
+        assertEquals(20, com.example.data.store.AppSettings.normalizeSessionMaxBatchTracks(20))
+        assertEquals(50, com.example.data.store.AppSettings.normalizeSessionMaxBatchTracks(50))
+        assertEquals(100, com.example.data.store.AppSettings.normalizeSessionMaxBatchTracks(250))
+
+        assertEquals(6, com.example.domain.ListeningHistorySyncer.deriveMinBatchTracks(10))
+        assertEquals(12, com.example.domain.ListeningHistorySyncer.deriveMinBatchTracks(20))
+        assertEquals(20, com.example.domain.ListeningHistorySyncer.deriveMinBatchTracks(35))
+        assertEquals(29, com.example.domain.ListeningHistorySyncer.deriveMinBatchTracks(50))
+
+        // Burst count respects custom max cap
+        assertEquals(48, com.example.domain.PairwiseMatchmaker.recommendedSessionBurstCount(48, maxBurstComparisons = 50))
+        assertEquals(50, com.example.domain.PairwiseMatchmaker.recommendedSessionBurstCount(80, maxBurstComparisons = 50))
+        assertEquals(20, com.example.domain.PairwiseMatchmaker.recommendedSessionBurstCount(35, maxBurstComparisons = 20))
+
+        // Lowering limit from 35 -> 20 automatically splits an existing 35-track pending session into 20 + 15
+        val base = 1_700_000_000_000L
+        val existing35Session = com.example.data.db.RankingSessionEntity(
+            sessionId = "sess_existing_35",
+            startedAt = base,
+            endedAt = base + 34L * 180_000L,
+            status = com.example.data.db.RankingSessionEntity.STATUS_PENDING,
+            trackCount = 35,
+            comparisonsDone = 0,
+        )
+        val existing35Events = (0 until 35).map { idx ->
+            com.example.data.db.PlayEventEntity(
+                id = (idx + 1).toLong(),
+                trackId = "trk_$idx",
+                playedAt = base + idx * 180_000L,
+                sessionId = existing35Session.sessionId,
+            )
+        }
+        val splitFor20 = com.example.domain.ListeningHistorySyncer.groupPlaysIntoSessions(
+            newPlays = emptyList(),
+            existingPendingSessions = listOf(existing35Session),
+            existingEvents = existing35Events,
+            minBatchTracks = com.example.domain.ListeningHistorySyncer.deriveMinBatchTracks(20),
+            maxBatchTracks = 20,
+        )
+        assertEquals(2, splitFor20.sessionsToUpsert.size)
+        assertEquals(listOf(20, 15), splitFor20.sessionsToUpsert.map { it.trackCount }.sortedDescending())
+        assertEquals(15, splitFor20.eventReassignments.size)
+    }
+
     private fun sampleTrackElo(
         id: String,
         title: String,

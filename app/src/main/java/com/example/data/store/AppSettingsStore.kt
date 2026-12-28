@@ -49,6 +49,7 @@ data class AppSettings(
     val lastOfflinePlayTitle: String? = null,
     val activeRankingSessionId: String? = null,
     val orderSessionAnchorCount: Int = DEFAULT_ORDER_SESSION_ANCHOR_COUNT,
+    val sessionMaxBatchTracks: Int = DEFAULT_SESSION_MAX_BATCH_TRACKS,
     val hasCompletedOnboarding: Boolean = false,
 ) {
     /** Selecting 1 playlist tier automatically operates in Single-Playlist Mode. */
@@ -125,6 +126,19 @@ data class AppSettings(
 
         fun normalizeOrderSessionAnchorCount(count: Int): Int =
             count.coerceIn(0, MAX_ORDER_SESSION_ANCHOR_COUNT)
+
+        const val MIN_SESSION_MAX_BATCH_TRACKS = 10
+        const val MAX_SESSION_MAX_BATCH_TRACKS = 100
+        const val DEFAULT_SESSION_MAX_BATCH_TRACKS = 35
+
+        val SESSION_MAX_BATCH_PRESETS: List<Pair<Int, String>> = listOf(
+            20 to "20",
+            35 to "35 (Default)",
+            50 to "50",
+        )
+
+        fun normalizeSessionMaxBatchTracks(limit: Int): Int =
+            limit.coerceIn(MIN_SESSION_MAX_BATCH_TRACKS, MAX_SESSION_MAX_BATCH_TRACKS)
 
         fun formatSyncInterval(minutes: Int): String = when {
             minutes <= 0 -> "Off"
@@ -224,6 +238,7 @@ class AppSettingsStore(
         val LAST_OFFLINE_PLAY_TITLE = stringPreferencesKey("last_offline_play_title")
         val ACTIVE_RANKING_SESSION_ID = stringPreferencesKey("active_ranking_session_id")
         val ORDER_SESSION_ANCHOR_COUNT = intPreferencesKey("order_session_anchor_count")
+        val SESSION_MAX_BATCH_TRACKS = intPreferencesKey("session_max_batch_tracks")
         val HAS_COMPLETED_ONBOARDING = booleanPreferencesKey("has_completed_onboarding")
     }
 
@@ -350,6 +365,9 @@ class AppSettingsStore(
             activeRankingSessionId = prefs[Keys.ACTIVE_RANKING_SESSION_ID]?.takeIf { it.isNotBlank() },
             orderSessionAnchorCount = AppSettings.normalizeOrderSessionAnchorCount(
                 prefs[Keys.ORDER_SESSION_ANCHOR_COUNT] ?: AppSettings.DEFAULT_ORDER_SESSION_ANCHOR_COUNT,
+            ),
+            sessionMaxBatchTracks = AppSettings.normalizeSessionMaxBatchTracks(
+                prefs[Keys.SESSION_MAX_BATCH_TRACKS] ?: AppSettings.DEFAULT_SESSION_MAX_BATCH_TRACKS,
             ),
             hasCompletedOnboarding = prefs[Keys.HAS_COMPLETED_ONBOARDING] ?: false,
         )
@@ -619,6 +637,13 @@ class AppSettingsStore(
         val normalized = AppSettings.normalizeOrderSessionAnchorCount(count)
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.ORDER_SESSION_ANCHOR_COUNT] = normalized
+        }
+    }
+
+    suspend fun setSessionMaxBatchTracks(limit: Int) {
+        val normalized = AppSettings.normalizeSessionMaxBatchTracks(limit)
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SESSION_MAX_BATCH_TRACKS] = normalized
         }
     }
 

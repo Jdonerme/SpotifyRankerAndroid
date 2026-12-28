@@ -571,14 +571,16 @@ class SessionsViewModel(
             refreshActiveFatigueContext()
             val nowMs = System.currentTimeMillis()
             val loaded = withContext(Dispatchers.IO) {
+                val maxBatchTracks = container.settingsStore.current().sessionMaxBatchTracks
                 val allTracks = container.rankerDao.getAllTracksOnce()
                 val events = container.rankerDao.getPlayEventsForSession(sessionId)
                 val recentLogs = container.rankerDao.getComparisonLogsSince(
                     sinceMs = nowMs - PairwiseMatchmaker.COOLDOWN_DAYS_MS,
                 )
-                Triple(allTracks, events, recentLogs)
+                Pair(maxBatchTracks, Triple(allTracks, events, recentLogs))
             }
-            val (allTracks, events, recentLogs) = loaded
+            val (maxBatchTracks, data) = loaded
+            val (allTracks, events, recentLogs) = data
             if (allTracks.size < 2) {
                 statusFeedback.value = "Seed your Elo database in Leaderboard before ranking a session." to true
                 return@launch
@@ -591,7 +593,10 @@ class SessionsViewModel(
                 if (sessionTracks.isEmpty()) {
                     emptyList()
                 } else {
-                    val recommendedCount = PairwiseMatchmaker.recommendedSessionBurstCount(sessionTracks.size)
+                    val recommendedCount = PairwiseMatchmaker.recommendedSessionBurstCount(
+                        sessionTrackCount = sessionTracks.size,
+                        maxBurstComparisons = maxBatchTracks,
+                    )
                     PairwiseMatchmaker.generateSessionBurst(
                         sessionTracks = sessionTracks,
                         allTracks = allTracks,

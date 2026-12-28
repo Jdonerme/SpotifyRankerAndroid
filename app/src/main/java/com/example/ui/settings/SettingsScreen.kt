@@ -93,6 +93,7 @@ import com.example.data.store.isValidSpotifyClientId
 import com.example.data.store.sanitizeClientId
 import androidx.compose.foundation.layout.heightIn
 import com.example.domain.EffectiveScoreEngine
+import com.example.domain.ListeningHistorySyncer
 import com.example.domain.SpotifyNotificationListenerService
 import com.example.domain.guide.GuideTopicId
 import com.example.ui.components.ScopeUpgradeBanner
@@ -175,6 +176,7 @@ fun SettingsScreen(
     var p3T3Input by remember { mutableStateOf(state.settings.phase3Config.tier3Boundary.roundToInt().toString()) }
     var p3BufferInput by remember { mutableStateOf(state.settings.phase3Config.hysteresisBufferElo.roundToInt().toString()) }
     var p3MinMatchesInput by remember { mutableStateOf(state.settings.phase3Config.minMatchesForTierMove.toString()) }
+    var sessionMaxBatchInput by remember { mutableStateOf(state.settings.sessionMaxBatchTracks.toString()) }
 
     var lmTargetPlaylistInput by remember { mutableStateOf(state.settings.listenMoreConfig.targetPlaylistId) }
     var lmTargetSizeInput by remember { mutableStateOf(state.settings.listenMoreConfig.targetQueueSize.toString()) }
@@ -245,6 +247,9 @@ fun SettingsScreen(
         p3T3Input = p3.tier3Boundary.roundToInt().toString()
         p3BufferInput = p3.hysteresisBufferElo.roundToInt().toString()
         p3MinMatchesInput = p3.minMatchesForTierMove.toString()
+    }
+    LaunchedEffect(state.settings.sessionMaxBatchTracks) {
+        sessionMaxBatchInput = state.settings.sessionMaxBatchTracks.toString()
     }
 
     var showSeedConfirm by remember { mutableStateOf(false) }
@@ -1428,7 +1433,7 @@ fun SettingsScreen(
                 val p3Cfg = state.settings.phase3Config
                 CollapsibleSettingsCard(
                     title = "Ranking & Tier Sync Tuning",
-                    summary = "Boost ${p3Cfg.momentumWeightW1.roundToInt()} · Fatigue ${p3Cfg.earFatigueWindowDays}d · ±${p3Cfg.hysteresisBufferElo.roundToInt()} Elo",
+                    summary = "Batch ${state.settings.sessionMaxBatchTracks} · Boost ${p3Cfg.momentumWeightW1.roundToInt()} · Fatigue ${p3Cfg.earFatigueWindowDays}d · ±${p3Cfg.hysteresisBufferElo.roundToInt()} Elo",
                     expanded = isExpanded("phase3_tuning"),
                     onToggleExpanded = { toggleSection("phase3_tuning") },
                     testTag = "settings_section_header_phase3_tuning",
@@ -1564,6 +1569,110 @@ fun SettingsScreen(
                     HorizontalDivider(color = studio.border)
                     Spacer(modifier = Modifier.height(14.dp))
 
+                    val savedBatchLimit = state.settings.sessionMaxBatchTracks
+                    val parsedBatchInput = sessionMaxBatchInput.toIntOrNull()
+                    val previewBatchLimit = AppSettings.normalizeSessionMaxBatchTracks(
+                        parsedBatchInput ?: savedBatchLimit,
+                    )
+                    val previewMinBatch = ListeningHistorySyncer.deriveMinBatchTracks(previewBatchLimit)
+
+                    Text(
+                        text = "LISTENING SESSION BATCH SIZE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = studio.emerald,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Maximum distinct songs grouped into one pending Listening Session (${AppSettings.MIN_SESSION_MAX_BATCH_TRACKS}–${AppSettings.MAX_SESSION_MAX_BATCH_TRACKS}). Longer listening stretches split into multiple batches; short sessions under $previewMinBatch songs combine into $previewMinBatch–$previewBatchLimit track batches.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AppSettings.SESSION_MAX_BATCH_PRESETS.forEach { (limit, label) ->
+                            val selected = savedBatchLimit == limit
+                            Surface(
+                                onClick = {
+                                    sessionMaxBatchInput = limit.toString()
+                                    viewModel.setSessionMaxBatchTracks(limit)
+                                },
+                                shape = MaterialTheme.shapes.small,
+                                color = if (selected) studio.emeraldContainer else studio.surfaceElevated,
+                                border = BorderStroke(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) studio.emerald else studio.borderStrong,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("session_max_batch_preset_$limit"),
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        ),
+                                        color = if (selected) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            LabeledNumberSetting(
+                                label = "Custom Max Songs per Batch (${AppSettings.MIN_SESSION_MAX_BATCH_TRACKS}–${AppSettings.MAX_SESSION_MAX_BATCH_TRACKS})",
+                                value = sessionMaxBatchInput,
+                                onValueChange = { raw ->
+                                    sessionMaxBatchInput = raw.filter { it.isDigit() }.take(3)
+                                },
+                                helper = "Applies immediately to pending sessions (active in-progress sessions stay locked).",
+                                testTag = "input_session_max_batch_tracks",
+                            )
+                        }
+                        val hasCustomChange = parsedBatchInput != null &&
+                            AppSettings.normalizeSessionMaxBatchTracks(parsedBatchInput) != savedBatchLimit
+                        OutlinedButton(
+                            onClick = {
+                                val nextLimit = parsedBatchInput ?: savedBatchLimit
+                                val normalized = AppSettings.normalizeSessionMaxBatchTracks(nextLimit)
+                                sessionMaxBatchInput = normalized.toString()
+                                viewModel.setSessionMaxBatchTracks(normalized)
+                            },
+                            enabled = hasCustomChange,
+                            border = BorderStroke(
+                                1.dp,
+                                if (hasCustomChange) studio.emerald else studio.borderStrong,
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = studio.emerald,
+                            ),
+                            modifier = Modifier
+                                .padding(top = 6.dp)
+                                .height(48.dp)
+                                .testTag("apply_session_max_batch_button"),
+                        ) {
+                            Text("Apply", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    HorizontalDivider(color = studio.border)
+                    Spacer(modifier = Modifier.height(14.dp))
+
                     Text(
                         text = "SESSION ORDERING ANCHORS",
                         style = MaterialTheme.typography.labelSmall,
@@ -1680,7 +1789,7 @@ fun SettingsScreen(
                             onClick = {
                                 val fallback = state.settings.phase3Config
                                 viewModel.savePhase3Config(
-                                    Phase3TuningConfig(
+                                    config = Phase3TuningConfig(
                                         momentumWeightW1 = p3RecentBoostInput.toDoubleOrNull() ?: fallback.momentumWeightW1,
                                         overplayWeightW2 = 0.0,
                                         rediscoveryBoostWeight = 0.0,
@@ -1698,6 +1807,8 @@ fun SettingsScreen(
                                         hysteresisBufferElo = p3BufferInput.toDoubleOrNull() ?: fallback.hysteresisBufferElo,
                                         minMatchesForTierMove = p3MinMatchesInput.toIntOrNull() ?: fallback.minMatchesForTierMove,
                                     ),
+                                    sessionMaxBatchTracks = sessionMaxBatchInput.toIntOrNull()
+                                        ?: state.settings.sessionMaxBatchTracks,
                                 )
                             },
                             colors = ButtonDefaults.buttonColors(

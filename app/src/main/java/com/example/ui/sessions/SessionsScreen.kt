@@ -608,6 +608,7 @@ fun SessionsScreen(
                     ) { item ->
                         PendingSessionCard(
                             item = item,
+                            maxBatchTracks = state.settings.sessionMaxBatchTracks,
                             onRankBurst = { viewModel.startSessionBurst(item.session.sessionId) },
                             onRankOrder = { viewModel.startSessionReorder(item.session.sessionId) },
                             onDismiss = { viewModel.dismissSession(item.session.sessionId) },
@@ -676,6 +677,7 @@ fun SessionsScreen(
 @Composable
 private fun PendingSessionCard(
     item: SessionCardItem,
+    maxBatchTracks: Int,
     onRankBurst: () -> Unit,
     onRankOrder: () -> Unit,
     onDismiss: () -> Unit,
@@ -740,7 +742,10 @@ private fun PendingSessionCard(
                     modifier = Modifier.size(16.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                val recommendedPairs = PairwiseMatchmaker.recommendedSessionBurstCount(item.previewTracks.size)
+                val recommendedPairs = PairwiseMatchmaker.recommendedSessionBurstCount(
+                    sessionTrackCount = item.previewTracks.size,
+                    maxBurstComparisons = maxBatchTracks,
+                )
                 Text("Rank ($recommendedPairs)", style = MaterialTheme.typography.labelMedium)
             }
 

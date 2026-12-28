@@ -466,7 +466,10 @@ class SettingsViewModel(
         }
     }
 
-    fun savePhase3Config(config: Phase3TuningConfig) {
+    fun savePhase3Config(
+        config: Phase3TuningConfig,
+        sessionMaxBatchTracks: Int? = null,
+    ) {
         viewModelScope.launch {
             val sanitized = config.copy(
                 momentumWeightW1 = config.momentumWeightW1.coerceIn(0.0, 200.0),
@@ -482,6 +485,16 @@ class SettingsViewModel(
                 minMatchesForTierMove = config.minMatchesForTierMove.coerceIn(1, 50),
             )
             container.settingsStore.updatePhase3Config(sanitized)
+            if (sessionMaxBatchTracks != null) {
+                val previousLimit = container.settingsStore.current().sessionMaxBatchTracks
+                val normalizedLimit = AppSettings.normalizeSessionMaxBatchTracks(sessionMaxBatchTracks)
+                if (normalizedLimit != previousLimit) {
+                    container.settingsStore.setSessionMaxBatchTracks(normalizedLimit)
+                    withContext(Dispatchers.IO) {
+                        runCatching { container.listeningHistorySyncer.coalescePendingSessions() }
+                    }
+                }
+            }
             emitStatus("Ranking & Tier Sync tuning saved.", sectionKey = "tuning")
         }
     }
@@ -489,7 +502,27 @@ class SettingsViewModel(
     fun resetPhase3Defaults() {
         viewModelScope.launch {
             container.settingsStore.updatePhase3Config(Phase3TuningConfig())
+            container.settingsStore.setSessionMaxBatchTracks(AppSettings.DEFAULT_SESSION_MAX_BATCH_TRACKS)
+            withContext(Dispatchers.IO) {
+                runCatching { container.listeningHistorySyncer.coalescePendingSessions() }
+            }
             emitStatus("Ranking & Tier Sync tuning restored to defaults.")
+        }
+    }
+
+    fun setSessionMaxBatchTracks(limit: Int) {
+        viewModelScope.launch {
+            val normalized = AppSettings.normalizeSessionMaxBatchTracks(limit)
+            container.settingsStore.setSessionMaxBatchTracks(normalized)
+            val rebatched = withContext(Dispatchers.IO) {
+                runCatching { container.listeningHistorySyncer.coalescePendingSessions() }.getOrDefault(0)
+            }
+            val minBatch = com.example.domain.ListeningHistorySyncer.deriveMinBatchTracks(normalized)
+            val suffix = if (rebatched > 0) " · updated pending sessions" else ""
+            emitStatus(
+                "Session batch limit set to $normalized songs (groups short sessions into $minBatch–$normalized)$suffix.",
+                sectionKey = "tuning",
+            )
         }
     }
 

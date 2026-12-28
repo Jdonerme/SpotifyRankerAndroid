@@ -9,6 +9,7 @@ import com.example.data.mock.OfflineMockDataProvider
 import com.example.data.store.AppSettingsStore
 import java.util.UUID
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 data class HistorySyncSummary(
     val fetchedItems: Int,
@@ -58,16 +59,21 @@ class ListeningHistorySyncer(
      * Runs inside a single atomic Room transaction.
      */
     suspend fun coalescePendingSessions(): Int {
+        val settings = settingsStore.current()
         val existingSessions = rankerDao.getAllSessionsOnce()
         val pending = existingSessions.filter { it.status == RankingSessionEntity.STATUS_PENDING }
         if (pending.isEmpty()) return 0
         val existingEvents = rankerDao.getAllPlayEventsOnce()
-        val lockedIds = activeLockedSessionIds()
+        val lockedIds = activeLockedSessionIds(persistedActiveId = settings.activeRankingSessionId)
+        val maxBatch = settings.sessionMaxBatchTracks
+        val minBatch = deriveMinBatchTracks(maxBatch)
 
         val grouped = groupPlaysIntoSessions(
             newPlays = emptyList(),
             existingPendingSessions = pending,
             existingEvents = existingEvents,
+            minBatchTracks = minBatch,
+            maxBatchTracks = maxBatch,
             lockedSessionIds = lockedIds,
         )
         if (grouped.sessionIdsToDelete.isEmpty() &&
@@ -184,10 +190,14 @@ class ListeningHistorySyncer(
         }
 
         val lockedIds = activeLockedSessionIds(persistedActiveId = settings.activeRankingSessionId)
+        val maxBatch = settings.sessionMaxBatchTracks
+        val minBatch = deriveMinBatchTracks(maxBatch)
         val grouped = groupPlaysIntoSessions(
             newPlays = matchedNewPlays,
             existingPendingSessions = existingPending,
             existingEvents = existingEvents,
+            minBatchTracks = minBatch,
+            maxBatchTracks = maxBatch,
             lockedSessionIds = lockedIds,
         )
 
@@ -273,11 +283,16 @@ class ListeningHistorySyncer(
         val existingPending = rankerDao.getAllSessionsOnce()
             .filter { it.status == RankingSessionEntity.STATUS_PENDING }
 
-        val lockedIds = activeLockedSessionIds()
+        val settings = settingsStore.current()
+        val lockedIds = activeLockedSessionIds(persistedActiveId = settings.activeRankingSessionId)
+        val maxBatch = settings.sessionMaxBatchTracks
+        val minBatch = deriveMinBatchTracks(maxBatch)
         val grouped = groupPlaysIntoSessions(
             newPlays = listOf(trackId to playedAtMs),
             existingPendingSessions = existingPending,
             existingEvents = existingEvents,
+            minBatchTracks = minBatch,
+            maxBatchTracks = maxBatch,
             source = source,
             lockedSessionIds = lockedIds,
         )
@@ -342,6 +357,17 @@ class ListeningHistorySyncer(
         const val MAX_PAST_SESSIONS = 15
         const val PAST_SESSION_MAX_AGE_DAYS = 30
         private const val MS_PER_DAY = 86_400_000L
+
+        /**
+         * Derives the small-session coalescing floor from a configured [maxBatchTracks] cap:
+         * returns [MIN_BATCH_TRACKS] (20) for the default 35 cap, and scales proportionally
+         * (~58% of max, e.g., 12 for 20, 29 for 50) for custom limits.
+         */
+        fun deriveMinBatchTracks(maxBatchTracks: Int): Int {
+            val clampedMax = maxBatchTracks.coerceAtLeast(1)
+            if (clampedMax == MAX_BATCH_TRACKS) return MIN_BATCH_TRACKS
+            return (clampedMax * 0.58).roundToInt().coerceIn(1, clampedMax)
+        }
 
         /**
          * Pure retention filter for past (`COMPLETED` / `DISMISSED`) sessions:

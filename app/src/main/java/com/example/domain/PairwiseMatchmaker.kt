@@ -69,11 +69,15 @@ object PairwiseMatchmaker {
     /**
      * Computes the target comparison count for a listening session:
      * keeps at least [MIN_SESSION_BURST_COMPARISONS] (6) for short sessions and scales up
-     * to at least 1 comparison per distinct session track (capped at [MAX_SESSION_BURST_COMPARISONS]).
+     * to at least 1 comparison per distinct session track (capped at [maxBurstComparisons]).
      */
-    fun recommendedSessionBurstCount(sessionTrackCount: Int): Int {
+    fun recommendedSessionBurstCount(
+        sessionTrackCount: Int,
+        maxBurstComparisons: Int = MAX_SESSION_BURST_COMPARISONS,
+    ): Int {
+        val effectiveMax = maxBurstComparisons.coerceAtLeast(MIN_SESSION_BURST_COMPARISONS)
         if (sessionTrackCount <= 0) return MIN_SESSION_BURST_COMPARISONS
-        return sessionTrackCount.coerceIn(MIN_SESSION_BURST_COMPARISONS, MAX_SESSION_BURST_COMPARISONS)
+        return sessionTrackCount.coerceIn(MIN_SESSION_BURST_COMPARISONS, effectiveMax)
     }
 
     fun canonicalPairKey(idA: String, idB: String): String =

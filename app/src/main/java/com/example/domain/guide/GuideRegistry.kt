@@ -133,9 +133,9 @@ object GuideRegistry {
             id = GuideTopicId.SESSION_RANKING,
             category = GuideCategory.RANKING_ELO,
             title = "Listening Sessions: Card Mode vs. Order Session",
-            shortSummary = "Rank the exact songs you just listened to, with cluster-aware anchors.",
-            whatItDoes = "As you listen on Spotify, the app groups recent plays into Listening Sessions. You can rank any session with Card Mode (a quick burst of 1v1 matchups mixing session songs with nearby library anchors) or Order Session (drag the session's tracks from favorite to least favorite). Optional Read-Only Reference Anchors can also be pinned into Order Session.",
-            whyUseIt = "Card Mode is ideal when you want effortless taps and automatic cross-library calibration—especially when a session is tightly clustered (all top-tier or all bottom-tier songs), because the matchmaker shifts heavier to external anchors and adds directional probes. Order Session is faster when you want holistic control over a 3–7 song album run or want to refine your card results afterward.",
+            shortSummary = "Rank the exact songs you just listened to, with configurable batch sizes and anchors.",
+            whatItDoes = "As you listen on Spotify, the app groups recent plays into Listening Sessions up to your configured batch size limit (default ${ListeningHistorySyncer.MAX_BATCH_TRACKS} songs, adjustable from 10–100 in Settings → Ranking & Tier Sync Tuning). Longer stretches automatically split into multiple batches, while short sessions coalesce together. Rank any session with Card Mode (1v1 matchups mixing session songs with nearby library anchors) or Order Session (drag tracks from favorite to least favorite), with optional Read-Only Reference Anchors.",
+            whyUseIt = "Lower the batch size limit (for example, 20) if you prefer quick 2-minute card bursts after long commutes, or raise it (for example, 50) to rank an entire album or long playlist run in one session. Card Mode gives effortless taps with automatic cross-library calibration—especially on tightly clustered sessions—while Order Session gives holistic control over 3–7 song runs or post-card refinements.",
             examples = listOf(
                 GuideExample(
                     title = "All-Low-Elo Album You Ended Up Loving",
@@ -146,8 +146,8 @@ object GuideRegistry {
                     body = "After finishing a Session Burst in Card Mode, tap 'Order Session List' to tweak any close pairs. Pairs that already agree with your card votes are skipped (zero double-counting), while any reversed pair applies a gentle 0.5x correction.",
                 ),
             ),
-            liveDefaultSummary = "Session cap: ${ListeningHistorySyncer.MAX_BATCH_TRACKS} tracks · Burst: ${PairwiseMatchmaker.MIN_SESSION_BURST_COMPARISONS}–${PairwiseMatchmaker.MAX_SESSION_BURST_COMPARISONS} cards · Cluster threshold: ≤ ${PairwiseMatchmaker.CLUSTERED_SESSION_STD_DEV_ELO.roundToInt()} Elo std dev",
-            keywords = listOf("session", "card mode", "burst", "order session", "anchor", "reference", "cluster", "reorder"),
+            liveDefaultSummary = "Default batch cap: ${ListeningHistorySyncer.MAX_BATCH_TRACKS} tracks (configurable 10–100) · Burst: ${PairwiseMatchmaker.MIN_SESSION_BURST_COMPARISONS}–cap cards · Cluster threshold: ≤ ${PairwiseMatchmaker.CLUSTERED_SESSION_STD_DEV_ELO.roundToInt()} Elo std dev",
+            keywords = listOf("session", "card mode", "burst", "order session", "anchor", "reference", "cluster", "reorder", "batch", "batch size", "limit"),
         ),
         GuideTopic(
             id = GuideTopicId.QUICK_COMPARE_AND_BINARY_SEARCH,
