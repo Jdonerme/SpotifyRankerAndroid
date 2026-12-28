@@ -160,6 +160,15 @@ class AppContainer(context: Context) {
         rankerDao = rankerDao,
     )
 
+    val onboardingSetupEngine: com.example.domain.OnboardingSetupEngine =
+        com.example.domain.OnboardingSetupEngine(
+            apiClient = apiClient,
+            authManager = authManager,
+            settingsStore = settingsStore,
+            eloSeedingEngine = eloSeedingEngine,
+            leaderboardRefreshTracker = leaderboardRefreshTracker,
+        )
+
     val librarySyncEngine: com.example.domain.LibrarySyncEngine = com.example.domain.LibrarySyncEngine(
         apiClient = apiClient,
         cacheStore = cacheStore,

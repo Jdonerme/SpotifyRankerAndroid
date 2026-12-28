@@ -258,10 +258,14 @@ class SettingsViewModel(
         }
     }
 
-    fun connectSpotify(activityContext: Context, clientId: String) {
+    fun connectSpotify(activityContext: Context, clientId: String = "") {
         viewModelScope.launch {
-            container.settingsStore.updateClientId(clientId)
-            val result = container.authManager.launchSpotifyLogin(activityContext, clientId)
+            val trimmedInput = com.example.data.store.sanitizeClientId(clientId)
+            if (trimmedInput.isNotEmpty()) {
+                container.settingsStore.updateClientId(trimmedInput)
+            }
+            val effectiveId = trimmedInput.ifBlank { container.settingsStore.current().effectiveClientId }
+            val result = container.authManager.launchSpotifyLogin(activityContext, effectiveId)
             result.onFailure { err ->
                 emitStatus(err.message ?: "Unable to open Spotify login.", isError = true)
             }

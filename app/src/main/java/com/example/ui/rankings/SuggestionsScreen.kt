@@ -51,10 +51,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.ListenMoreCandidate
 import com.example.domain.ListenMoreGraduation
 import com.example.domain.formatCappedPlaysLabel
+import com.example.domain.guide.GuideTopicId
 import com.example.ui.components.AlbumArtworkThumbnail
 import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatElo
+import com.example.ui.guide.InlineHelpButton
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
 import kotlin.math.roundToInt
@@ -73,6 +75,7 @@ fun SuggestionsScreen(
     onNavigateToRankings: () -> Unit,
     onNavigateToSettings: () -> Unit,
     onReconnectSpotify: () -> Unit,
+    onOpenHelp: (GuideTopicId) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -144,6 +147,11 @@ fun SuggestionsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    InlineHelpButton(
+                        topicId = GuideTopicId.TIER_MOVES_AND_SUGGESTIONS,
+                        onOpenHelp = onOpenHelp,
+                        contentDescription = "Learn about Tier Moves and Discovery suggestions",
+                    )
                     if (state.allTrackCount > 0 && activeSection == SuggestionsSection.DISCOVERY) {
                         IconButton(
                             onClick = { viewModel.refreshListenMorePlan() },

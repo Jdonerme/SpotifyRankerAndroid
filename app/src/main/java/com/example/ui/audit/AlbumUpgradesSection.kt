@@ -46,11 +46,13 @@ import androidx.compose.ui.unit.dp
 import com.example.data.store.SingleToAlbumCandidate
 import com.example.data.store.SingleToAlbumMatchBasis
 import com.example.domain.AlbumUpgradeGroup
+import com.example.domain.guide.GuideTopicId
 import com.example.ui.components.AlbumArtworkThumbnail
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatDurationMs
 import com.example.ui.components.formatTimestamp
 import com.example.ui.components.openSpotifyExternalUrl
+import com.example.ui.guide.InlineHelpButton
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
 
@@ -74,6 +76,7 @@ fun LazyListScope.albumUpgradesSection(
     onStageAlbum: (AlbumUpgradeGroup) -> Unit,
     onStageAll: () -> Unit,
     onSetDismissed: (singleTrackId: String, dismissed: Boolean) -> Unit,
+    onOpenHelp: (GuideTopicId) -> Unit = {},
 ) {
     item(key = "album_upgrades_header_card") {
         AlbumUpgradesControlCard(
@@ -86,6 +89,7 @@ fun LazyListScope.albumUpgradesSection(
             onCancelScan = onCancelScan,
             onToggleShowDismissed = onToggleShowDismissed,
             onStageAll = onStageAll,
+            onOpenHelp = onOpenHelp,
         )
     }
 
@@ -166,6 +170,7 @@ private fun AlbumUpgradesControlCard(
     onCancelScan: () -> Unit,
     onToggleShowDismissed: () -> Unit,
     onStageAll: () -> Unit,
+    onOpenHelp: (GuideTopicId) -> Unit = {},
 ) {
     val studio = LocalStudioColors.current
     val unstagedActiveCount = upgradeState.candidates
@@ -203,6 +208,11 @@ private fun AlbumUpgradesControlCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            InlineHelpButton(
+                topicId = GuideTopicId.SINGLE_TO_ALBUM_UPGRADE,
+                onOpenHelp = onOpenHelp,
+                contentDescription = "Learn how Single-to-Album Upgrades work",
+            )
         }
 
         if (upgradeState.lastScanAtMs != null || upgradeState.checkedCount > 0) {

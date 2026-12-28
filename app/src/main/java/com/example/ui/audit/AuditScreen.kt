@@ -77,8 +77,10 @@ import com.example.ui.components.LibrarySyncReviewSheet
 import com.example.ui.components.PostAuditLibrarySyncBanner
 import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
+import com.example.domain.guide.GuideTopicId
 import com.example.ui.components.formatTimestamp
 import com.example.ui.components.rememberSyncActionWithNotificationPermission
+import com.example.ui.guide.InlineHelpButton
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
 import java.util.Locale
@@ -88,6 +90,7 @@ fun AuditScreen(
     viewModel: AuditViewModel,
     onNavigateToSettings: () -> Unit,
     onReconnectSpotify: () -> Unit,
+    onOpenHelp: (GuideTopicId) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -232,21 +235,32 @@ fun AuditScreen(
         ) {
             // Header
             item(key = "header") {
-                Column {
-                    Text(
-                        text = "Playlist Auditor",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = if (state.settings.isSinglePlaylistMode) {
-                            "Single-Playlist Mode · select 2–4 tiers in Settings to audit"
-                        } else {
-                            "${state.settings.tierCount}-tier playlist hierarchy"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Playlist Auditor",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (state.settings.isSinglePlaylistMode) {
+                                "Single-Playlist Mode · select 2–4 tiers in Settings to audit"
+                            } else {
+                                "${state.settings.tierCount}-tier playlist hierarchy"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    InlineHelpButton(
+                        topicId = GuideTopicId.AUDIT_ENGINE,
+                        onOpenHelp = onOpenHelp,
+                        contentDescription = "Learn how Playlist Audit works",
                     )
                 }
             }
@@ -602,6 +616,7 @@ fun AuditScreen(
                         onStageAlbum = { viewModel.stageAlbumGroupSwaps(it) },
                         onStageAll = { viewModel.stageAllAlbumUpgrades() },
                         onSetDismissed = { id, dismissed -> viewModel.setAlbumUpgradeDismissed(id, dismissed) },
+                        onOpenHelp = onOpenHelp,
                     )
                 } else if (showExactEmpty) {
                     item(key = "clean_state") {
@@ -808,6 +823,7 @@ fun AuditScreen(
                     onStageAlbum = { viewModel.stageAlbumGroupSwaps(it) },
                     onStageAll = { viewModel.stageAllAlbumUpgrades() },
                     onSetDismissed = { id, dismissed -> viewModel.setAlbumUpgradeDismissed(id, dismissed) },
+                    onOpenHelp = onOpenHelp,
                 )
             }
 

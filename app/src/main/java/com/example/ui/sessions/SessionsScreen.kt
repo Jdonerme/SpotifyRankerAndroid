@@ -62,8 +62,10 @@ import com.example.ui.components.formatTimestamp
 import com.example.ui.favorites.EntityPairwiseArenaView
 import com.example.ui.favorites.FavoriteEntitiesViewModel
 import com.example.ui.favorites.FavoriteEntityRankHub
+import com.example.domain.guide.GuideTopicId
 import com.example.ui.favorites.RankingCategorySubTabBar
 import com.example.ui.favorites.RankingCategoryTab
+import com.example.ui.guide.InlineHelpButton
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
 import java.text.SimpleDateFormat
@@ -78,6 +80,7 @@ fun SessionsScreen(
     onNavigateToRankings: () -> Unit,
     onNavigateToSettings: () -> Unit,
     onReconnectSpotify: () -> Unit,
+    onOpenHelp: (GuideTopicId) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -161,24 +164,35 @@ fun SessionsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "header") {
-                Column {
-                    Text(
-                        text = "Rank",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = when (selectedCategory) {
-                            RankingCategoryTab.SONGS ->
-                                "${state.totalComparisonsCount} lifetime comparisons · Quick Compare & listening sessions"
-                            RankingCategoryTab.ALBUMS ->
-                                "${favoriteState.albums.size} albums · ${favoriteState.albumComparisonsCount} pairwise votes"
-                            RankingCategoryTab.ARTISTS ->
-                                "${favoriteState.artists.size} artists · ${favoriteState.artistComparisonsCount} pairwise votes"
-                        },
-                        style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Rank",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = when (selectedCategory) {
+                                RankingCategoryTab.SONGS ->
+                                    "${state.totalComparisonsCount} lifetime comparisons · Quick Compare & listening sessions"
+                                RankingCategoryTab.ALBUMS ->
+                                    "${favoriteState.albums.size} albums · ${favoriteState.albumComparisonsCount} pairwise votes"
+                                RankingCategoryTab.ARTISTS ->
+                                    "${favoriteState.artists.size} artists · ${favoriteState.artistComparisonsCount} pairwise votes"
+                            },
+                            style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    InlineHelpButton(
+                        topicId = GuideTopicId.SESSION_RANKING,
+                        onOpenHelp = onOpenHelp,
+                        contentDescription = "Learn about Listening Sessions and Quick Compare",
                     )
                 }
             }

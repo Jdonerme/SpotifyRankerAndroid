@@ -21,11 +21,15 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material.icons.rounded.Bolt
@@ -90,10 +94,12 @@ import com.example.data.store.sanitizeClientId
 import androidx.compose.foundation.layout.heightIn
 import com.example.domain.EffectiveScoreEngine
 import com.example.domain.SpotifyNotificationListenerService
+import com.example.domain.guide.GuideTopicId
 import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatTimestamp
 import com.example.ui.components.rememberSyncActionWithNotificationPermission
+import com.example.ui.guide.InlineHelpButton
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
 import java.text.SimpleDateFormat
@@ -107,6 +113,10 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     onSeedDatabaseRequested: (wipeHistory: Boolean, alsoSeedFavorites: Boolean) -> Unit,
     onSeedFavoritesOnlyRequested: () -> Unit = {},
+    onOpenGuide: () -> Unit = {},
+    onReplayWelcomeSlides: () -> Unit = {},
+    onOpenSetupWizard: () -> Unit = {},
+    onOpenHelp: (GuideTopicId) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -240,6 +250,7 @@ fun SettingsScreen(
     var showSeedConfirm by remember { mutableStateOf(false) }
     var preserveHistory by remember { mutableStateOf(true) }
     var alsoSeedFavorites by remember { mutableStateOf(true) }
+    var showAdvancedClientId by rememberSaveable { mutableStateOf(false) }
     var showRedirectUriHelp by remember { mutableStateOf(false) }
     var copiedRedirect by remember { mutableStateOf(false) }
     var recentSavedSection by remember { mutableStateOf<String?>(null) }
@@ -496,6 +507,100 @@ fun SettingsScreen(
                 }
             }
 
+            // 0. Help, User Guide & Onboarding Card
+            item(key = "help_guide_onboarding_card") {
+                StudioCard(
+                    borderColor = studio.emerald.copy(alpha = 0.35f),
+                    contentPadding = 16.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.MenuBook,
+                            contentDescription = null,
+                            tint = studio.emerald,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "User Guide & Setup",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Searchable manual with examples, workflows, and playlist setup wizard.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Button(
+                        onClick = onOpenGuide,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = studio.emeraldContainer,
+                            contentColor = studio.emerald,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_open_guide_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.MenuBook,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Open User Guide & Manual", style = MaterialTheme.typography.labelLarge)
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onReplayWelcomeSlides,
+                            border = BorderStroke(1.dp, studio.borderStrong),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_replay_welcome_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PlayCircleOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Welcome Slides", style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenSetupWizard,
+                            border = BorderStroke(1.dp, studio.borderStrong),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_open_setup_wizard_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Setup Wizard", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+
             // 1. Offline / Mock Dev Mode Card
             item(key = "mock_dev_mode_card") {
                 val isMock = state.settings.mockDevModeEnabled
@@ -648,99 +753,24 @@ fun SettingsScreen(
                         }
                     },
                 ) {
+                    val hasBuiltInId = state.settings.hasBuiltInClientId
+                    val sanitizedClientPreview = sanitizeClientId(clientIdInput)
+                    val clientIdValid = isValidSpotifyClientId(sanitizedClientPreview)
+                    val showClientIdEditor = showAdvancedClientId || (!hasBuiltInId && !state.authState.isConnected)
+
                     Text(
                         text = if (state.authState.isConnected) {
                             "Connected${state.authState.userDisplayName?.let { " as $it" }.orEmpty()}"
+                        } else if (hasBuiltInId) {
+                            "Not connected · Tap Connect Spotify to sign in securely"
                         } else {
-                            "Not connected · Enter your Spotify Client ID to connect"
+                            "Not connected · Expand Advanced below if this build needs a custom Spotify Client ID"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (state.authState.isConnected) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))
-                    val sanitizedClientPreview = sanitizeClientId(clientIdInput)
-                    val clientIdValid = isValidSpotifyClientId(sanitizedClientPreview)
-                    StudioIdTextField(
-                        label = "Spotify Client ID",
-                        value = clientIdInput,
-                        onValueChange = { clientIdInput = sanitizeClientId(it) },
-                        placeholder = "32-char lowercase hex Client ID",
-                        testTag = "settings_client_id_input",
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = when {
-                            sanitizedClientPreview.isEmpty() ->
-                                "Find your 32-character Client ID in developer.spotify.com/dashboard."
-                            clientIdValid ->
-                                "32/32 hex characters · valid Spotify Client ID format"
-                            else ->
-                                "Expected 32 lowercase hex characters (0–9, a–f) — currently ${sanitizedClientPreview.length} chars"
-                        },
-                        style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
-                        color = when {
-                            sanitizedClientPreview.isEmpty() -> studio.muted
-                            clientIdValid -> studio.emerald
-                            else -> studio.amber
-                        },
-                    )
-
-                    Spacer(modifier = Modifier.height(6.dp))
-                    TextButton(
-                        onClick = { showRedirectUriHelp = !showRedirectUriHelp },
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                        modifier = Modifier.testTag("toggle_redirect_uri_help_button"),
-                    ) {
-                        Text(
-                            text = if (showRedirectUriHelp) {
-                                "Hide Spotify Dashboard Redirect URI"
-                            } else {
-                                "Need Redirect URI for Spotify Dashboard setup?"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = studio.muted,
-                        )
-                    }
-                    if (showRedirectUriHelp) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Redirect URI",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = SpotifyAuthManager.REDIRECT_URI,
-                                    style = MonoTabularStyle.copy(
-                                        fontSize = MaterialTheme.typography.bodyMedium.fontSize,
-                                        fontWeight = FontWeight.Medium,
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    clipboard.setText(AnnotatedString(SpotifyAuthManager.REDIRECT_URI))
-                                    copiedRedirect = true
-                                },
-                                border = BorderStroke(1.dp, studio.borderStrong),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier.testTag("copy_redirect_uri_button"),
-                            ) {
-                                Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(if (copiedRedirect) "Copied" else "Copy", style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -775,34 +805,153 @@ fun SettingsScreen(
                             ) {
                                 Text("Disconnect", style = MaterialTheme.typography.labelLarge)
                             }
-                        } else {
-                            OutlinedButton(
-                                onClick = { viewModel.saveClientId(clientIdInput) },
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (recentSavedSection == "client_id") studio.emerald else studio.borderStrong,
-                                ),
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("save_client_id_button"),
-                            ) {
-                                if (recentSavedSection == "client_id") {
-                                    Icon(
-                                        Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = studio.emerald,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Saved", style = MaterialTheme.typography.labelLarge, color = studio.emerald)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    TextButton(
+                        onClick = { showAdvancedClientId = !showClientIdEditor },
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("toggle_advanced_client_id_button"),
+                    ) {
+                        Icon(
+                            imageVector = if (showClientIdEditor) {
+                                Icons.Outlined.ExpandLess
+                            } else {
+                                Icons.Outlined.ExpandMore
+                            },
+                            contentDescription = null,
+                            tint = studio.muted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (showClientIdEditor) {
+                                "Hide Advanced · Custom Spotify Client ID"
+                            } else {
+                                "Advanced · Custom Spotify Client ID"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = studio.muted,
+                        )
+                    }
+
+                    if (showClientIdEditor) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        StudioIdTextField(
+                            label = if (hasBuiltInId) "Custom Spotify Client ID (optional override)" else "Spotify Client ID",
+                            value = clientIdInput,
+                            onValueChange = { clientIdInput = sanitizeClientId(it) },
+                            placeholder = "32-char lowercase hex Client ID",
+                            testTag = "settings_client_id_input",
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = when {
+                                sanitizedClientPreview.isEmpty() && hasBuiltInId ->
+                                    "Leave blank to use this app's built-in Spotify Client ID."
+                                sanitizedClientPreview.isEmpty() ->
+                                    "Find your 32-character Client ID in developer.spotify.com/dashboard."
+                                clientIdValid ->
+                                    "32/32 hex characters · valid Spotify Client ID format"
+                                else ->
+                                    "Expected 32 lowercase hex characters (0–9, a–f) — currently ${sanitizedClientPreview.length} chars"
+                            },
+                            style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                            color = when {
+                                sanitizedClientPreview.isEmpty() -> studio.muted
+                                clientIdValid -> studio.emerald
+                                else -> studio.amber
+                            },
+                        )
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = { viewModel.saveClientId(clientIdInput) },
+                            border = BorderStroke(
+                                1.dp,
+                                if (recentSavedSection == "client_id") studio.emerald else studio.borderStrong,
+                            ),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("save_client_id_button"),
+                        ) {
+                            if (recentSavedSection == "client_id") {
+                                Icon(
+                                    Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = studio.emerald,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Saved", style = MaterialTheme.typography.labelLarge, color = studio.emerald)
+                            } else {
+                                Text("Save Custom ID", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(4.dp))
+                        TextButton(
+                            onClick = { showRedirectUriHelp = !showRedirectUriHelp },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("toggle_redirect_uri_help_button"),
+                        ) {
+                            Text(
+                                text = if (showRedirectUriHelp) {
+                                    "Hide Spotify Dashboard Redirect URI"
                                 } else {
-                                    Text("Save ID", style = MaterialTheme.typography.labelLarge)
+                                    "Need Redirect URI for Spotify Dashboard setup?"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = studio.muted,
+                            )
+                        }
+                        if (showRedirectUriHelp) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Redirect URI",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = SpotifyAuthManager.REDIRECT_URI,
+                                        style = MonoTabularStyle.copy(
+                                            fontSize = MaterialTheme.typography.bodyMedium.fontSize,
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(SpotifyAuthManager.REDIRECT_URI))
+                                        copiedRedirect = true
+                                    },
+                                    border = BorderStroke(1.dp, studio.borderStrong),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("copy_redirect_uri_button"),
+                                ) {
+                                    Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(if (copiedRedirect) "Copied" else "Copy", style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = "Scopes upfront: ${SpotifyAuthManager.REQUIRED_SCOPES.joinToString(" · ")}",
                         style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
@@ -823,6 +972,13 @@ fun SettingsScreen(
                     expanded = isExpanded("leaderboard_display"),
                     onToggleExpanded = { toggleSection("leaderboard_display") },
                     testTag = "settings_section_header_leaderboard_display",
+                    trailingContent = {
+                        InlineHelpButton(
+                            topicId = GuideTopicId.ELO_AND_RD,
+                            onOpenHelp = onOpenHelp,
+                            contentDescription = "Help on Elo, RD, and Momentum",
+                        )
+                    },
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -906,6 +1062,13 @@ fun SettingsScreen(
                     expanded = isExpanded("playlist_tiers"),
                     onToggleExpanded = { toggleSection("playlist_tiers") },
                     testTag = "settings_section_header_playlist_tiers",
+                    trailingContent = {
+                        InlineHelpButton(
+                            topicId = GuideTopicId.TIERS_AND_MODES,
+                            onOpenHelp = onOpenHelp,
+                            contentDescription = "Help on Playlist Tiers",
+                        )
+                    },
                 ) {
                     Text(
                         text = "Choose how many ranked tier playlists you use (1–4). Selecting 1 Tier automatically switches to Single-Playlist Mode.",
@@ -1269,6 +1432,13 @@ fun SettingsScreen(
                     expanded = isExpanded("phase3_tuning"),
                     onToggleExpanded = { toggleSection("phase3_tuning") },
                     testTag = "settings_section_header_phase3_tuning",
+                    trailingContent = {
+                        InlineHelpButton(
+                            topicId = GuideTopicId.EFFECTIVE_SORT_AND_FATIGUE,
+                            onOpenHelp = onOpenHelp,
+                            contentDescription = "Help on Effective Sort and Ear Fatigue",
+                        )
+                    },
                 ) {
                     Text(
                         text = "Tune how recent plays boost Effective Sort Score, how overplayed songs are protected from ear-fatigue losses, and when tier moves are suggested.",
@@ -1891,6 +2061,13 @@ fun SettingsScreen(
                     expanded = isExpanded("elo_backup"),
                     onToggleExpanded = { toggleSection("elo_backup") },
                     testTag = "settings_section_header_elo_backup",
+                    trailingContent = {
+                        InlineHelpButton(
+                            topicId = GuideTopicId.SYNC_CACHE_AND_BACKUP,
+                            onOpenHelp = onOpenHelp,
+                            contentDescription = "Help on Sync, Cache, and Backups",
+                        )
+                    },
                 ) {
                     Text(
                         text = "${state.trackCount} tracks in Room DB · schemaVersion 2 · RD tracked",

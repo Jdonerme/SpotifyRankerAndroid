@@ -64,10 +64,18 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.example.AppContainer
+import com.example.domain.guide.GuideTopicId
 import com.example.ui.audit.AuditScreen
 import com.example.ui.audit.AuditViewModel
 import com.example.ui.favorites.FavoriteEntitiesViewModel
+import com.example.ui.guide.ContextualHelpSheet
+import com.example.ui.guide.InAppGuideScreen
+import com.example.ui.onboarding.OnboardingScreen
+import com.example.ui.onboarding.OnboardingViewModel
 import com.example.ui.rankings.RankingsScreen
 import com.example.ui.rankings.RankingsViewModel
 import com.example.ui.rankings.SuggestionsScreen
@@ -81,6 +89,7 @@ import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -124,11 +133,33 @@ fun SpotifyRankerShell(
     val settingsViewModel: SettingsViewModel = viewModel(
         factory = SettingsViewModel.Factory(container),
     )
+    val onboardingViewModel: OnboardingViewModel = viewModel(
+        factory = OnboardingViewModel.factory(container),
+    )
 
     val settings by container.settingsStore.settingsFlow.collectAsStateWithLifecycle(
         initialValue = com.example.data.store.AppSettings(),
     )
     val settingsUiState by settingsViewModel.uiState.collectAsStateWithLifecycle()
+
+    // In-App User Guide, Contextual (?) Help Sheet, and First-Launch Onboarding overlay states
+    var activeHelpTopic by remember { mutableStateOf<GuideTopicId?>(null) }
+    var isGuideOpen by remember { mutableStateOf(false) }
+    var guideInitialTopic by remember { mutableStateOf<GuideTopicId?>(null) }
+    var onboardingStartAtWizard by remember { mutableStateOf<Boolean?>(null) }
+
+    // Non-destructive first-launch check: wait for real DataStore + Room values so existing
+    // users never see a flash of onboarding.
+    LaunchedEffect(container) {
+        val initialSettings = container.settingsStore.settingsFlow.first()
+        val initialTrackCount = container.rankerDao.getTrackCountOnce()
+        if (!initialSettings.hasCompletedOnboarding &&
+            !initialSettings.hasAnyConfiguredPlaylist &&
+            initialTrackCount == 0
+        ) {
+            onboardingStartAtWizard = false
+        }
+    }
 
     val driveConsentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
@@ -227,11 +258,16 @@ fun SpotifyRankerShell(
     }
 
     val reconnectAction: () -> Unit = {
-        if (settings.clientId.isBlank()) {
+        val effectiveId = settings.effectiveClientId
+        if (effectiveId.isBlank()) {
             navigateToTab(AppTab.SETTINGS)
         } else {
-            settingsViewModel.connectSpotify(context, settings.clientId)
+            settingsViewModel.connectSpotify(context, effectiveId)
         }
+    }
+
+    val openHelpTopic: (GuideTopicId) -> Unit = { topic ->
+        activeHelpTopic = topic
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -379,6 +415,7 @@ fun SpotifyRankerShell(
                                     viewModel = auditViewModel,
                                     onNavigateToSettings = { navigateToTab(AppTab.SETTINGS) },
                                     onReconnectSpotify = reconnectAction,
+                                    onOpenHelp = openHelpTopic,
                                 )
                             }
                             composable(AppTab.SESSIONS.route) {
@@ -388,6 +425,7 @@ fun SpotifyRankerShell(
                                     onNavigateToRankings = { navigateToTab(AppTab.RANKINGS) },
                                     onNavigateToSettings = { navigateToTab(AppTab.SETTINGS) },
                                     onReconnectSpotify = reconnectAction,
+                                    onOpenHelp = openHelpTopic,
                                 )
                             }
                             composable(AppTab.RANKINGS.route) {
@@ -410,6 +448,7 @@ fun SpotifyRankerShell(
                                     onNavigateToRankings = { navigateToTab(AppTab.RANKINGS) },
                                     onNavigateToSettings = { navigateToTab(AppTab.SETTINGS) },
                                     onReconnectSpotify = reconnectAction,
+                                    onOpenHelp = openHelpTopic,
                                 )
                             }
                             composable(AppTab.SETTINGS.route) {
@@ -428,12 +467,75 @@ fun SpotifyRankerShell(
                                         favoriteEntitiesViewModel.seedFavoritesOnly(wipeEntityLogs = false)
                                         navigateToTab(AppTab.RANKINGS)
                                     },
+                                    onOpenGuide = {
+                                        guideInitialTopic = null
+                                        isGuideOpen = true
+                                    },
+                                    onReplayWelcomeSlides = {
+                                        onboardingStartAtWizard = false
+                                    },
+                                    onOpenSetupWizard = {
+                                        onboardingStartAtWizard = true
+                                    },
+                                    onOpenHelp = openHelpTopic,
                                 )
                             }
                         }
                     }
                 }
             }
+        }
+
+        // Full-screen User Guide overlay
+        if (isGuideOpen) {
+            InAppGuideScreen(
+                initialTopicId = guideInitialTopic,
+                onClose = {
+                    isGuideOpen = false
+                    guideInitialTopic = null
+                },
+                onReplayWelcomeSlides = {
+                    isGuideOpen = false
+                    guideInitialTopic = null
+                    onboardingStartAtWizard = false
+                },
+                onOpenSetupWizard = {
+                    isGuideOpen = false
+                    guideInitialTopic = null
+                    onboardingStartAtWizard = true
+                },
+            )
+        }
+
+        // Full-screen First-Launch Welcome Slides & Guided Setup Wizard overlay
+        onboardingStartAtWizard?.let { startWizard ->
+            OnboardingScreen(
+                viewModel = onboardingViewModel,
+                startAtWizard = startWizard,
+                onClose = { onboardingStartAtWizard = null },
+                onOpenGuide = {
+                    onboardingStartAtWizard = null
+                    guideInitialTopic = null
+                    isGuideOpen = true
+                },
+                onOpenHelpTopic = { topic ->
+                    activeHelpTopic = topic
+                },
+            )
+        }
+
+        // Contextual (?) Help Bottom Sheet (works over main tabs & onboarding)
+        activeHelpTopic?.let { topic ->
+            ContextualHelpSheet(
+                topicId = topic,
+                onDismiss = { activeHelpTopic = null },
+                onOpenFullGuide = { jumpTopic ->
+                    activeHelpTopic = null
+                    onboardingStartAtWizard = null
+                    guideInitialTopic = jumpTopic
+                    isGuideOpen = true
+                },
+            )
         }
     }
 }

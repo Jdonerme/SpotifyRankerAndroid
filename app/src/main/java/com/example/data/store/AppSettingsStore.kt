@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.BuildConfig
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import kotlinx.coroutines.flow.Flow
@@ -48,6 +49,7 @@ data class AppSettings(
     val lastOfflinePlayTitle: String? = null,
     val activeRankingSessionId: String? = null,
     val orderSessionAnchorCount: Int = DEFAULT_ORDER_SESSION_ANCHOR_COUNT,
+    val hasCompletedOnboarding: Boolean = false,
 ) {
     /** Selecting 1 playlist tier automatically operates in Single-Playlist Mode. */
     val isSinglePlaylistMode: Boolean
@@ -56,6 +58,34 @@ data class AppSettings(
     /** When in 1-tier (Single-Playlist) mode, uses Tier 1's playlist ID (falling back to legacy singlePlaylistId). */
     val effectiveSinglePlaylistId: String
         get() = playlistConfig.sanitized().tier1Id.ifBlank { sanitizePlaylistId(singlePlaylistId) }
+
+    /**
+     * Resolves the Spotify Client ID to use for PKCE login: prefers an explicit user override if valid,
+     * otherwise falls back seamlessly to the app's build-time `BuildConfig.SPOTIFY_CLIENT_ID` secret
+     * so end users never have to handle developer credentials.
+     */
+    val effectiveClientId: String
+        get() {
+            val userOverride = sanitizeClientId(clientId)
+            if (isValidSpotifyClientId(userOverride)) return userOverride
+            val builtIn = sanitizeClientId(BuildConfig.SPOTIFY_CLIENT_ID)
+            if (isValidSpotifyClientId(builtIn)) return builtIn
+            return userOverride
+        }
+
+    val hasBuiltInClientId: Boolean
+        get() = isValidSpotifyClientId(sanitizeClientId(BuildConfig.SPOTIFY_CLIENT_ID))
+
+    /** True when the user has already configured at least one tier or single playlist. */
+    val hasAnyConfiguredPlaylist: Boolean
+        get() {
+            val p = playlistConfig.sanitized()
+            return p.tier1Id.isNotBlank() ||
+                p.tier2Id.isNotBlank() ||
+                p.tier3Id.isNotBlank() ||
+                p.tier4Id.isNotBlank() ||
+                sanitizePlaylistId(singlePlaylistId).isNotBlank()
+        }
 
     companion object {
         const val DEFAULT_TIER_COUNT = 4
@@ -194,6 +224,7 @@ class AppSettingsStore(
         val LAST_OFFLINE_PLAY_TITLE = stringPreferencesKey("last_offline_play_title")
         val ACTIVE_RANKING_SESSION_ID = stringPreferencesKey("active_ranking_session_id")
         val ORDER_SESSION_ANCHOR_COUNT = intPreferencesKey("order_session_anchor_count")
+        val HAS_COMPLETED_ONBOARDING = booleanPreferencesKey("has_completed_onboarding")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -320,6 +351,7 @@ class AppSettingsStore(
             orderSessionAnchorCount = AppSettings.normalizeOrderSessionAnchorCount(
                 prefs[Keys.ORDER_SESSION_ANCHOR_COUNT] ?: AppSettings.DEFAULT_ORDER_SESSION_ANCHOR_COUNT,
             ),
+            hasCompletedOnboarding = prefs[Keys.HAS_COMPLETED_ONBOARDING] ?: false,
         )
     }
 
@@ -587,6 +619,12 @@ class AppSettingsStore(
         val normalized = AppSettings.normalizeOrderSessionAnchorCount(count)
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.ORDER_SESSION_ANCHOR_COUNT] = normalized
+        }
+    }
+
+    suspend fun setOnboardingCompleted(completed: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.HAS_COMPLETED_ONBOARDING] = completed
         }
     }
 }
