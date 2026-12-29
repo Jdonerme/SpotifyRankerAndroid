@@ -573,7 +573,9 @@ class FavoriteEntitiesViewModel(
                         "${summary.totalArtists} artists (${summary.artistsInPlaylist} in playlist). Song Elo untouched.",
                 )
             } catch (err: Exception) {
-                emitNotice(err.message ?: "Failed to seed Favorite Albums & Artists.", isError = true)
+                if (!isSurfacedGlobally(err)) {
+                    emitNotice(err.message ?: "Failed to seed Favorite Albums & Artists.", isError = true)
+                }
             } finally {
                 isSeeding.value = false
                 seedingStepText.value = null
@@ -1210,7 +1212,9 @@ class FavoriteEntitiesViewModel(
                 }
                 emitNotice(msg)
             } catch (err: Exception) {
-                emitNotice(err.message ?: "Failed to update playlist.", isError = true)
+                if (!isSurfacedGlobally(err)) {
+                    emitNotice(err.message ?: "Failed to update playlist.", isError = true)
+                }
             } finally {
                 isMutatingSuggestion.value = false
             }
@@ -1265,7 +1269,9 @@ class FavoriteEntitiesViewModel(
                 )
                 emitNotice(msg)
             } catch (err: Exception) {
-                emitNotice(err.message ?: "Failed to add to playlist.", isError = true)
+                if (!isSurfacedGlobally(err)) {
+                    emitNotice(err.message ?: "Failed to add to playlist.", isError = true)
+                }
             } finally {
                 isMutatingSuggestion.value = false
             }
@@ -1304,7 +1310,7 @@ class FavoriteEntitiesViewModel(
                 reorderState.value = reorderState.value.copy(
                     isPlanning = false,
                     plan = null,
-                    errorMessage = err.message ?: "Failed to plan playlist sort.",
+                    errorMessage = if (isSurfacedGlobally(err)) null else (err.message ?: "Failed to plan playlist sort."),
                 )
             }
         }
@@ -1355,11 +1361,15 @@ class FavoriteEntitiesViewModel(
                 reorderState.value = reorderState.value.copy(
                     isExecuting = false,
                     progress = null,
-                    errorMessage = err.message ?: "Playlist sort failed.",
+                    errorMessage = if (isSurfacedGlobally(err)) null else (err.message ?: "Playlist sort failed."),
                 )
             }
         }
     }
+
+    private fun isSurfacedGlobally(err: Throwable): Boolean =
+        container.spotifyApiStatusTracker.isAlreadySurfacedGlobally(err) ||
+            container.spotifyApiStatusTracker.matchesActiveIssueMessage(err.message)
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")

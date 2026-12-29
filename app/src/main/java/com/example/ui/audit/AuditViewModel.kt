@@ -305,7 +305,12 @@ class AuditViewModel(
         )
     }
 
-    val uiState: StateFlow<AuditUiState> = combine(coreFlow, localFlow, stagedFlow) { core, local, staged ->
+    val uiState: StateFlow<AuditUiState> = combine(
+        coreFlow,
+        localFlow,
+        stagedFlow,
+        container.spotifyApiStatusTracker.state,
+    ) { core, local, staged, _ ->
         val activeWork = core.workInfos.firstOrNull {
             it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED
         }
@@ -324,6 +329,10 @@ class AuditViewModel(
             AuditProgress()
         }
 
+        val visibleAuditError = core.snapshotError?.takeUnless {
+            container.spotifyApiStatusTracker.matchesActiveIssueMessage(it)
+        }
+
         AuditUiState(
             authState = core.auth,
             settings = core.settings,
@@ -331,7 +340,7 @@ class AuditViewModel(
             isRunning = isRunning,
             progress = progress,
             result = core.snapshotResult,
-            lastError = core.snapshotError,
+            lastError = visibleAuditError,
             selectedTab = local.tab,
             searchQuery = local.query,
             busyActionKey = local.busyKey,
@@ -451,10 +460,14 @@ class AuditViewModel(
                     writeForbiddenFlag.value = true
                 }
                 _cumulativeSyncState.value = CumulativeAutoPopulateUiState()
-                feedbackState.value = (err.message ?: "Cumulative auto-populate failed.") to true
+                if (!container.spotifyApiStatusTracker.isAlreadySurfacedGlobally(err)) {
+                    feedbackState.value = (err.message ?: "Cumulative auto-populate failed.") to true
+                }
             } catch (err: Exception) {
                 _cumulativeSyncState.value = CumulativeAutoPopulateUiState()
-                feedbackState.value = (err.message ?: "Cumulative auto-populate failed.") to true
+                if (!container.spotifyApiStatusTracker.matchesActiveIssueMessage(err.message)) {
+                    feedbackState.value = (err.message ?: "Cumulative auto-populate failed.") to true
+                }
             }
         }
     }
@@ -469,6 +482,12 @@ class AuditViewModel(
 
     fun dismissFeedback() {
         feedbackState.value = null to false
+    }
+
+    fun dismissAuditError() {
+        viewModelScope.launch {
+            container.auditResultStore.clearError()
+        }
     }
 
     fun buildMarkdownReport(): String? {
@@ -1205,15 +1224,21 @@ class AuditViewModel(
                     } else {
                         " (${outcome.remainingActionsCount} action(s) remain staged.)"
                     }
-                    feedbackState.value = "${outcome.errorMessage ?: "Bulk commit failed."}$partialNote" to true
+                    if (outcome.committedTrackOps > 0 || !container.spotifyApiStatusTracker.matchesActiveIssueMessage(outcome.errorMessage)) {
+                        feedbackState.value = "${outcome.errorMessage ?: "Bulk commit failed."}$partialNote" to true
+                    }
                 }
             } catch (err: SpotifyApiException) {
                 if (err.status == 403) {
                     writeForbiddenFlag.value = true
                 }
-                feedbackState.value = (err.message ?: "Spotify bulk commit failed.") to true
+                if (!container.spotifyApiStatusTracker.isAlreadySurfacedGlobally(err)) {
+                    feedbackState.value = (err.message ?: "Spotify bulk commit failed.") to true
+                }
             } catch (err: Exception) {
-                feedbackState.value = (err.message ?: "Bulk commit failed.") to true
+                if (!container.spotifyApiStatusTracker.matchesActiveIssueMessage(err.message)) {
+                    feedbackState.value = (err.message ?: "Bulk commit failed.") to true
+                }
             } finally {
                 isCommittingStaged.value = false
                 commitProgressState.value = StagedCommitProgress()
@@ -1272,11 +1297,15 @@ class AuditViewModel(
                 feedbackState.value = "Album scan paused — checked songs saved to DB so you can resume without repeating API calls." to false
             } catch (err: SpotifyApiException) {
                 if (err.status == 403) writeForbiddenFlag.value = true
-                upgradeError.value = err.message ?: "Spotify search failed during album scan."
-                feedbackState.value = upgradeError.value to true
+                if (!container.spotifyApiStatusTracker.isAlreadySurfacedGlobally(err)) {
+                    upgradeError.value = err.message ?: "Spotify search failed during album scan."
+                    feedbackState.value = upgradeError.value to true
+                }
             } catch (err: Exception) {
-                upgradeError.value = err.message ?: "Album upgrade scan failed."
-                feedbackState.value = upgradeError.value to true
+                if (!container.spotifyApiStatusTracker.matchesActiveIssueMessage(err.message)) {
+                    upgradeError.value = err.message ?: "Album upgrade scan failed."
+                    feedbackState.value = upgradeError.value to true
+                }
             } finally {
                 isScanningUpgrades.value = false
                 upgradeProgress.value = AlbumUpgradeScanProgress()
@@ -1444,9 +1473,13 @@ class AuditViewModel(
                 if (err.status == 403) {
                     writeForbiddenFlag.value = true
                 }
-                feedbackState.value = (err.message ?: "Spotify write action failed.") to true
+                if (!container.spotifyApiStatusTracker.isAlreadySurfacedGlobally(err)) {
+                    feedbackState.value = (err.message ?: "Spotify write action failed.") to true
+                }
             } catch (err: Exception) {
-                feedbackState.value = (err.message ?: "Action failed.") to true
+                if (!container.spotifyApiStatusTracker.matchesActiveIssueMessage(err.message)) {
+                    feedbackState.value = (err.message ?: "Action failed.") to true
+                }
             } finally {
                 busyActionKey.value = null
                 librarySyncRefreshTrigger.value += 1L
@@ -1501,7 +1534,11 @@ class AuditViewModel(
                 }
             } catch (err: Exception) {
                 _librarySyncState.value = LibrarySyncUiState()
-                feedbackState.value = (err.message ?: "Failed to prepare Library Sync.") to true
+                if (!container.spotifyApiStatusTracker.isAlreadySurfacedGlobally(err) &&
+                    !container.spotifyApiStatusTracker.matchesActiveIssueMessage(err.message)
+                ) {
+                    feedbackState.value = (err.message ?: "Failed to prepare Library Sync.") to true
+                }
             }
         }
     }

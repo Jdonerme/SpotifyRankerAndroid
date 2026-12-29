@@ -475,7 +475,11 @@ class SessionsViewModel(
                     "Logged ${summary.newPlayEventsSaved} new plays across ${summary.sessionsCreatedOrUpdated} session(s)$coalesceNote$mockTag." to false
                 }
             } catch (err: Exception) {
-                statusFeedback.value = (err.message ?: "Failed to sync recently played history.") to true
+                if (!container.spotifyApiStatusTracker.isAlreadySurfacedGlobally(err) &&
+                    !container.spotifyApiStatusTracker.matchesActiveIssueMessage(err.message)
+                ) {
+                    statusFeedback.value = (err.message ?: "Failed to sync recently played history.") to true
+                }
             } finally {
                 isSyncing.value = false
             }

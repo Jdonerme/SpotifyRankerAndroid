@@ -96,7 +96,6 @@ import com.example.domain.EffectiveScoreEngine
 import com.example.domain.ListeningHistorySyncer
 import com.example.domain.SpotifyNotificationListenerService
 import com.example.domain.guide.GuideTopicId
-import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatTimestamp
 import com.example.ui.components.rememberSyncActionWithNotificationPermission
@@ -500,15 +499,6 @@ fun SettingsScreen(
                             }
                         }
                     }
-                }
-            }
-
-            if (state.authState.needsScopeUpgrade) {
-                item(key = "scope_upgrade") {
-                    ScopeUpgradeBanner(
-                        missingScopes = state.authState.missingScopes,
-                        onReconnect = { viewModel.connectSpotify(context, clientIdInput) },
-                    )
                 }
             }
 

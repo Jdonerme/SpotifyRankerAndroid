@@ -53,7 +53,6 @@ import com.example.domain.ListenMoreGraduation
 import com.example.domain.formatCappedPlaysLabel
 import com.example.domain.guide.GuideTopicId
 import com.example.ui.components.AlbumArtworkThumbnail
-import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatElo
 import com.example.ui.guide.InlineHelpButton
@@ -164,15 +163,6 @@ fun SuggestionsScreen(
                             )
                         }
                     }
-                }
-            }
-
-            if (state.authState.needsScopeUpgrade && !isMockMode) {
-                item(key = "suggestions_scope_banner") {
-                    ScopeUpgradeBanner(
-                        missingScopes = state.authState.missingScopes,
-                        onReconnect = onReconnectSpotify,
-                    )
                 }
             }
 

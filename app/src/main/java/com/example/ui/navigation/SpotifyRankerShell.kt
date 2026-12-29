@@ -71,6 +71,7 @@ import com.example.AppContainer
 import com.example.domain.guide.GuideTopicId
 import com.example.ui.audit.AuditScreen
 import com.example.ui.audit.AuditViewModel
+import com.example.ui.components.GlobalSpotifyStatusBanner
 import com.example.ui.favorites.FavoriteEntitiesViewModel
 import com.example.ui.guide.ContextualHelpSheet
 import com.example.ui.guide.InAppGuideScreen
@@ -141,6 +142,8 @@ fun SpotifyRankerShell(
         initialValue = com.example.data.store.AppSettings(),
     )
     val settingsUiState by settingsViewModel.uiState.collectAsStateWithLifecycle()
+    val apiStatusState by container.spotifyApiStatusTracker.state.collectAsStateWithLifecycle()
+    val authState by container.authManager.authState.collectAsStateWithLifecycle()
 
     // In-App User Guide, Contextual (?) Help Sheet, and First-Launch Onboarding overlay states
     var activeHelpTopic by remember { mutableStateOf<GuideTopicId?>(null) }
@@ -404,6 +407,18 @@ fun SpotifyRankerShell(
                             }
                         }
                     }
+
+                    GlobalSpotifyStatusBanner(
+                        statusState = apiStatusState,
+                        authState = authState,
+                        isMockMode = settings.mockDevModeEnabled,
+                        onReconnectSpotify = reconnectAction,
+                        onDismissOrCollapse = { container.spotifyApiStatusTracker.dismissOrCollapse() },
+                        onDismissEndpointIssue = { group -> container.spotifyApiStatusTracker.dismissEndpointIssue(group) },
+                        onExpand = { container.spotifyApiStatusTracker.expand() },
+                        onClearRateLimitOverride = { group -> container.spotifyApiStatusTracker.clearRateLimitOverride(group) },
+                        onExpireRateLimit = { container.spotifyApiStatusTracker.expireIfElapsed() },
+                    )
 
                     Box(modifier = Modifier.weight(1f).fillMaxSize()) {
                         NavHost(

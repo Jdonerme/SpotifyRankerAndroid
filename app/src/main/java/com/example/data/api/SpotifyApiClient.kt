@@ -79,6 +79,7 @@ class SpotifyApiClient(
     private val moshi: Moshi,
     private val onWritePermissionDenied: (() -> Unit)? = null,
     private val waitForNetwork: (suspend (timeoutMs: Long) -> Boolean)? = null,
+    private val statusTracker: SpotifyApiStatusTracker? = null,
 ) {
     private val paginatedAdapter = moshi.adapter(SpotifyPaginatedResponseDto::class.java)
     private val errorBodyAdapter = moshi.adapter(SpotifyErrorBodyDto::class.java)
@@ -119,6 +120,7 @@ class SpotifyApiClient(
             val dto = fetchJson(
                 url = "$SPOTIFY_API_BASE/me",
                 accessToken = accessToken,
+                reportNonBlockingError = false,
                 parse = { userProfileAdapter.fromJson(it) },
             )
             dto.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: dto.id
@@ -171,6 +173,7 @@ class SpotifyApiClient(
                 method = "POST",
                 accessToken = accessToken,
                 jsonBody = bodyJson,
+                reportNonBlockingError = false,
             )
         } catch (err: SpotifyApiException) {
             if (err.status == 404 || err.status == 405) {
@@ -218,6 +221,7 @@ class SpotifyApiClient(
                 url = "$SPOTIFY_API_BASE/playlists/$encodedId?fields=name,snapshot_id",
                 accessToken = accessToken,
                 onRateLimitWait = onRateLimitWait,
+                reportNonBlockingError = false,
                 parse = { playlistMetaAdapter.fromJson(it) },
             )
             PlaylistMeta(
@@ -380,6 +384,7 @@ class SpotifyApiClient(
                         url = currentUrl,
                         accessToken = accessToken,
                         onRateLimitWait = onRateLimitWait,
+                        reportNonBlockingError = !(pagesFetched == 0 && currentUrl.contains("/items?")),
                         parse = { paginatedAdapter.fromJson(it) },
                     )
                 } catch (err: SpotifyApiException) {
@@ -584,6 +589,7 @@ class SpotifyApiClient(
                 method = "POST",
                 accessToken = accessToken,
                 jsonBody = bodyJson,
+                reportNonBlockingError = false,
             )
         } catch (err: SpotifyApiException) {
             if (err.status == 404 || err.status == 405) {
@@ -761,6 +767,7 @@ class SpotifyApiClient(
                 method = "POST",
                 accessToken = accessToken,
                 jsonBody = bodyJson,
+                reportNonBlockingError = false,
             )
         } catch (err: SpotifyApiException) {
             if (err.status == 404 || err.status == 405) {
@@ -833,6 +840,7 @@ class SpotifyApiClient(
                 method = "PUT",
                 accessToken = accessToken,
                 jsonBody = bodyJson,
+                reportNonBlockingError = false,
             )
         } catch (err: SpotifyApiException) {
             if (err.status == 404 || err.status == 405) {
@@ -855,9 +863,11 @@ class SpotifyApiClient(
         url: String,
         accessToken: String,
         onRateLimitWait: RateLimitWaitListener? = null,
+        reportNonBlockingError: Boolean = true,
         parse: (String) -> T?,
     ): T {
         validateSpotifyApiUrl(url)
+        statusTracker?.checkGateBeforeRequest(url, isWrite = false)
         var rateAttempt = 0
         var networkAttempt = 0
         while (true) {
@@ -891,37 +901,61 @@ class SpotifyApiClient(
                     delay(backoffMs)
                     continue
                 }
-                throw SpotifyTransientNetworkException(
+                val netEx = SpotifyTransientNetworkException(
                     message = formatNetworkErrorMessage(io),
                     cause = io,
                 )
+                if (reportNonBlockingError) {
+                    statusTracker?.recordEndpointError(
+                        url = url,
+                        status = null,
+                        isNetworkError = true,
+                        detailMessage = netEx.message.orEmpty(),
+                    )
+                }
+                throw netEx
             }
 
             if (result.code == 429) {
                 val parsed429 = parse429Response(result.retryAfterHeader, result.body)
-                if (parsed429.isQuotaExceeded) {
-                    throw buildRateLimitException(
-                        isQuotaExceeded = true,
-                        retryAfterSeconds = parsed429.retryAfterSeconds,
+                val waitSec = parsed429.retryAfterSeconds?.takeIf { it > 0L }
+                if (parsed429.isQuotaExceeded || (waitSec != null && waitSec > MAX_INLINE_RETRY_AFTER_SEC)) {
+                    val rateEx = buildRateLimitException(
+                        isQuotaExceeded = parsed429.isQuotaExceeded,
+                        retryAfterSeconds = waitSec,
                         apiMessage = parsed429.apiMessage,
                     )
+                    statusTracker?.recordRateLimit(
+                        url = url,
+                        isQuotaExceeded = parsed429.isQuotaExceeded,
+                        retryAfterSeconds = waitSec,
+                        detailMessage = rateEx.message.orEmpty(),
+                    )
+                    throw rateEx
                 }
                 if (rateAttempt < MAX_RATE_LIMIT_RETRIES) {
-                    val waitSec = parsed429.retryAfterSeconds?.takeIf { it > 0 }
-                        ?: DEFAULT_RETRY_AFTER_SEC
-                    onRateLimitWait?.onRateLimitWait(waitSec, rateAttempt + 1, MAX_RATE_LIMIT_RETRIES)
-                    delay(waitSec * 1000L)
+                    val inlineWaitSec = waitSec ?: DEFAULT_RETRY_AFTER_SEC
+                    onRateLimitWait?.onRateLimitWait(inlineWaitSec, rateAttempt + 1, MAX_RATE_LIMIT_RETRIES)
+                    delay(inlineWaitSec * 1000L)
                     rateAttempt += 1
                     continue
                 }
-                throw buildRateLimitException(
+                val rateEx = buildRateLimitException(
                     isQuotaExceeded = false,
-                    retryAfterSeconds = parsed429.retryAfterSeconds,
+                    retryAfterSeconds = waitSec,
                     apiMessage = parsed429.apiMessage,
                 )
+                statusTracker?.recordRateLimit(
+                    url = url,
+                    isQuotaExceeded = false,
+                    retryAfterSeconds = waitSec,
+                    detailMessage = rateEx.message.orEmpty(),
+                )
+                throw rateEx
             }
 
-            throwIfErrorStatus(result, isWrite = false)
+            throwIfErrorStatus(url, result, isWrite = false, reportNonBlockingError = reportNonBlockingError)
+            statusTracker?.recordSuccess(url = url, isWrite = false)
 
             return parse(result.body)
                 ?: throw SpotifyApiException("Unexpected empty Spotify response.", status = result.code)
@@ -933,8 +967,9 @@ class SpotifyApiClient(
         method: String,
         accessToken: String,
         jsonBody: String?,
+        reportNonBlockingError: Boolean = true,
     ) {
-        writeRequestForBody(url, method, accessToken, jsonBody)
+        writeRequestForBody(url, method, accessToken, jsonBody, reportNonBlockingError)
     }
 
     private suspend fun writeRequestForBody(
@@ -942,8 +977,10 @@ class SpotifyApiClient(
         method: String,
         accessToken: String,
         jsonBody: String?,
+        reportNonBlockingError: Boolean = true,
     ): String {
         validateSpotifyApiUrl(url)
+        statusTracker?.checkGateBeforeRequest(url, isWrite = true)
         var rateAttempt = 0
         var networkAttempt = 0
         while (true) {
@@ -989,59 +1026,92 @@ class SpotifyApiClient(
                     delay(backoffMs)
                     continue
                 }
-                throw SpotifyTransientNetworkException(
+                val netEx = SpotifyTransientNetworkException(
                     message = formatNetworkErrorMessage(io),
                     cause = io,
                 )
+                if (reportNonBlockingError) {
+                    statusTracker?.recordEndpointError(
+                        url = url,
+                        status = null,
+                        isNetworkError = true,
+                        detailMessage = netEx.message.orEmpty(),
+                    )
+                }
+                throw netEx
             }
 
             if (result.code == 429) {
                 val parsed429 = parse429Response(result.retryAfterHeader, result.body)
-                if (parsed429.isQuotaExceeded) {
-                    throw buildRateLimitException(
-                        isQuotaExceeded = true,
-                        retryAfterSeconds = parsed429.retryAfterSeconds,
+                val waitSec = parsed429.retryAfterSeconds?.takeIf { it > 0L }
+                if (parsed429.isQuotaExceeded || (waitSec != null && waitSec > MAX_INLINE_RETRY_AFTER_SEC)) {
+                    val rateEx = buildRateLimitException(
+                        isQuotaExceeded = parsed429.isQuotaExceeded,
+                        retryAfterSeconds = waitSec,
                         apiMessage = parsed429.apiMessage,
                     )
+                    statusTracker?.recordRateLimit(
+                        url = url,
+                        isQuotaExceeded = parsed429.isQuotaExceeded,
+                        retryAfterSeconds = waitSec,
+                        detailMessage = rateEx.message.orEmpty(),
+                    )
+                    throw rateEx
                 }
                 if (rateAttempt < MAX_RATE_LIMIT_RETRIES) {
-                    val waitSec = parsed429.retryAfterSeconds?.takeIf { it > 0 }
-                        ?: DEFAULT_RETRY_AFTER_SEC
-                    delay(waitSec * 1000L)
+                    val inlineWaitSec = waitSec ?: DEFAULT_RETRY_AFTER_SEC
+                    delay(inlineWaitSec * 1000L)
                     rateAttempt += 1
                     continue
                 }
-                throw buildRateLimitException(
+                val rateEx = buildRateLimitException(
                     isQuotaExceeded = false,
-                    retryAfterSeconds = parsed429.retryAfterSeconds,
+                    retryAfterSeconds = waitSec,
                     apiMessage = parsed429.apiMessage,
                 )
+                statusTracker?.recordRateLimit(
+                    url = url,
+                    isQuotaExceeded = false,
+                    retryAfterSeconds = waitSec,
+                    detailMessage = rateEx.message.orEmpty(),
+                )
+                throw rateEx
             }
 
-            throwIfErrorStatus(result, isWrite = true)
+            throwIfErrorStatus(url, result, isWrite = true, reportNonBlockingError = reportNonBlockingError)
+            statusTracker?.recordSuccess(url = url, isWrite = true)
             return result.body
         }
     }
 
-    private fun throwIfErrorStatus(result: ResponseCapture, isWrite: Boolean) {
+    private fun throwIfErrorStatus(
+        url: String,
+        result: ResponseCapture,
+        isWrite: Boolean,
+        reportNonBlockingError: Boolean,
+    ) {
         if (result.code in 200..299) return
         when (result.code) {
-            401 -> throw SpotifyApiException(
-                "Spotify authorization expired (401). Please reconnect your account in Settings.",
-                status = 401,
-            )
+            401 -> {
+                val msg = "Spotify authorization expired (401). Please reconnect your account in Settings."
+                statusTracker?.recordAuthExpired(url = url, detailMessage = msg)
+                throw SpotifyApiException(msg, status = 401)
+            }
             403 -> {
                 if (isWrite) {
                     onWritePermissionDenied?.invoke()
                 }
-                throw SpotifyApiException(
-                    if (isWrite) {
-                        "Missing edit permission (403). Reconnect Spotify to update permissions for playlist & library edits."
-                    } else {
-                        "Spotify denied access (403). Ensure your account is added in the Spotify Dashboard and scopes are granted."
-                    },
-                    status = 403,
+                val msg = if (isWrite) {
+                    "Missing edit permission (403). Reconnect Spotify to update permissions for playlist & library edits."
+                } else {
+                    "Spotify denied access (403). Ensure your account is added in the Spotify Dashboard and scopes are granted."
+                }
+                statusTracker?.recordAccessDenied(
+                    url = url,
+                    isWriteOnly = isWrite,
+                    detailMessage = msg,
                 )
+                throw SpotifyApiException(msg, status = 403)
             }
             else -> {
                 val apiMsg = runCatching { errorBodyAdapter.fromJson(result.body) }.getOrNull()
@@ -1051,7 +1121,16 @@ class SpotifyApiClient(
                 } else {
                     "${result.code} ${result.message}".trim()
                 }
-                throw SpotifyApiException("Spotify API error ($detail)", status = result.code)
+                val msg = "Spotify API error ($detail)"
+                if (reportNonBlockingError) {
+                    statusTracker?.recordEndpointError(
+                        url = url,
+                        status = result.code,
+                        isNetworkError = false,
+                        detailMessage = msg,
+                    )
+                }
+                throw SpotifyApiException(msg, status = result.code)
             }
         }
     }
@@ -1105,6 +1184,7 @@ class SpotifyApiClient(
         const val PAGE_PACE_DELAY_MS = 150L
         private const val MAX_RATE_LIMIT_RETRIES = 3
         private const val DEFAULT_RETRY_AFTER_SEC = 2L
+        private const val MAX_INLINE_RETRY_AFTER_SEC = 30L
         private const val MAX_NETWORK_RETRIES = 4
         private const val NETWORK_RECOVERY_WAIT_MS = 15_000L
         private val NETWORK_RETRY_BACKOFF_MS = longArrayOf(1_500L, 3_000L, 6_000L, 10_000L)
@@ -1265,11 +1345,12 @@ class SpotifyApiClient(
             isQuotaExceeded: Boolean,
             retryAfterSeconds: Long? = null,
             apiMessage: String? = null,
+            nowMs: Long = System.currentTimeMillis(),
         ): SpotifyRateLimitException {
             if (isQuotaExceeded) {
                 val waitClause = if (retryAfterSeconds != null && retryAfterSeconds > 0L) {
                     "Try again in ${formatRetryAfterDuration(retryAfterSeconds)} — resets around " +
-                        "${formatResetClockTime(retryAfterSeconds)} (Retry-After: ${retryAfterSeconds}s)."
+                        "${formatResetClockTime(retryAfterSeconds, nowMs)} (Retry-After: ${retryAfterSeconds}s)."
                 } else {
                     "${if (!apiMessage.isNullOrBlank()) "$apiMessage. " else ""}Please try again later once Spotify resets your quota window."
                 }
@@ -1281,7 +1362,7 @@ class SpotifyApiClient(
             }
 
             val waitClause = if (retryAfterSeconds != null && retryAfterSeconds > 0L) {
-                "Wait ${formatRetryAfterDuration(retryAfterSeconds)} — resets around ${formatResetClockTime(retryAfterSeconds)}."
+                "Wait ${formatRetryAfterDuration(retryAfterSeconds)} — resets around ${formatResetClockTime(retryAfterSeconds, nowMs)}."
             } else {
                 "Wait a moment before retrying."
             }

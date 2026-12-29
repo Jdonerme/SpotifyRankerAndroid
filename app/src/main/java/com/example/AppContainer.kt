@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Context
 import com.example.data.api.SpotifyApiClient
+import com.example.data.api.SpotifyApiStatusTracker
 import com.example.data.auth.SpotifyAuthManager
 import com.example.data.db.SpotifyRankerDatabase
 import com.example.data.drive.GoogleDriveApiClient
@@ -34,6 +35,10 @@ import com.example.domain.TierSyncEngine
 import com.squareup.moshi.Moshi
 import java.io.File
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
 /**
@@ -57,10 +62,28 @@ class AppContainer(context: Context) {
 
     val settingsStore: AppSettingsStore = AppSettingsStore(appContext, moshi)
 
+    private val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    val auditResultStore: AuditResultStore = AuditResultStore(
+        snapshotFile = File(appContext.filesDir, "audit_snapshot.json"),
+        moshi = moshi,
+    )
+
+    val spotifyApiStatusTracker: SpotifyApiStatusTracker = SpotifyApiStatusTracker(
+        context = appContext,
+        onGlobalErrorCleared = {
+            appScope.launch {
+                runCatching { auditResultStore.clearError() }
+            }
+        },
+    )
+
     val authManager: SpotifyAuthManager = SpotifyAuthManager(
         context = appContext,
         okHttpClient = okHttpClient,
         moshi = moshi,
+        onAuthRestored = { spotifyApiStatusTracker.clearAuthIssues() },
+        onAuthExpired = { msg -> spotifyApiStatusTracker.recordAuthExpired(url = null, detailMessage = msg) },
     )
 
     val cacheStore: PlaylistCacheStore = PlaylistCacheStore(
@@ -82,11 +105,6 @@ class AppContainer(context: Context) {
 
     val mockDataProvider: OfflineMockDataProvider = OfflineMockDataProvider()
 
-    val auditResultStore: AuditResultStore = AuditResultStore(
-        snapshotFile = File(appContext.filesDir, "audit_snapshot.json"),
-        moshi = moshi,
-    )
-
     val stagedAuditCommitStore: StagedAuditCommitStore = StagedAuditCommitStore(
         queueFile = File(appContext.filesDir, "staged_audit_edits.json"),
         moshi = moshi,
@@ -104,6 +122,7 @@ class AppContainer(context: Context) {
         waitForNetwork = { timeoutMs ->
             SyncForegroundHelper.waitForInternetCapability(appContext, timeoutMs)
         },
+        statusTracker = spotifyApiStatusTracker,
     )
 
     val librarySyncEventHolder: LibrarySyncEventHolder = LibrarySyncEventHolder()

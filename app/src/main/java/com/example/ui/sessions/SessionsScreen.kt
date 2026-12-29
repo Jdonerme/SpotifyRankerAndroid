@@ -56,7 +56,6 @@ import com.example.data.db.FavoriteEntityType
 import com.example.data.db.RankingSessionEntity
 import com.example.data.store.AppSettings
 import com.example.domain.PairwiseMatchmaker
-import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatTimestamp
 import com.example.ui.favorites.EntityPairwiseArenaView
@@ -252,16 +251,6 @@ fun SessionsScreen(
                     )
                 }
             } else {
-            // Scope warning if live signed in without user-read-recently-played
-            if (!isMockMode && state.authState.isConnected && !state.authState.hasRecentlyPlayedScope) {
-                item(key = "scope_banner") {
-                    ScopeUpgradeBanner(
-                        missingScopes = listOf("user-read-recently-played"),
-                        onReconnect = onReconnectSpotify,
-                    )
-                }
-            }
-
             // Status / Error Banner
             if (!state.statusMessage.isNullOrBlank()) {
                 item(key = "status_banner") {

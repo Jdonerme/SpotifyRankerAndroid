@@ -95,7 +95,6 @@ import coil.compose.AsyncImage
 import com.example.data.db.FavoriteEntityElo
 import com.example.data.db.FavoriteEntityType
 import com.example.ui.components.LeaderboardFastScrollOverlay
-import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
 import com.example.domain.TrackRecentForm
 import com.example.ui.rankings.DetailMetricTile
@@ -183,12 +182,6 @@ fun FavoriteEntityLeaderboardContent(
                 .padding(top = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (state.authState.needsScopeUpgrade && !state.settings.mockDevModeEnabled) {
-                ScopeUpgradeBanner(
-                    missingScopes = state.authState.missingScopes,
-                    onReconnect = onReconnectSpotify,
-                )
-            }
             StudioCard(
                 borderColor = studio.borderStrong,
                 contentPadding = 18.dp,
@@ -311,7 +304,7 @@ fun FavoriteEntityLeaderboardContent(
         }
     }
 
-    val headerItemCount = 1 + if (state.authState.needsScopeUpgrade && !state.settings.mockDevModeEnabled) 1 else 0
+    val headerItemCount = 1
 
     // Smooth scroll to entity after "Locate in Full List" or Binary Search completion clears filters
     LaunchedEffect(
@@ -388,15 +381,6 @@ fun FavoriteEntityLeaderboardContent(
             contentPadding = PaddingValues(top = 6.dp, end = 12.dp, bottom = 84.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (state.authState.needsScopeUpgrade && !state.settings.mockDevModeEnabled) {
-                item(key = "entity_scope_banner") {
-                    ScopeUpgradeBanner(
-                        missingScopes = state.authState.missingScopes,
-                        onReconnect = onReconnectSpotify,
-                    )
-                }
-            }
-
             // Standardized Action Bar + Search + Filters + View Only / Edit Order Toggle
             item(key = "actions_bar") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

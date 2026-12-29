@@ -75,7 +75,6 @@ import com.example.domain.PlaylistFetchStatus
 import com.example.domain.PlaylistManifestEntry
 import com.example.ui.components.LibrarySyncReviewSheet
 import com.example.ui.components.PostAuditLibrarySyncBanner
-import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
 import com.example.domain.guide.GuideTopicId
 import com.example.ui.components.formatTimestamp
@@ -265,18 +264,6 @@ fun AuditScreen(
                 }
             }
 
-            // Scope upgrade banner (if signed in without all required scopes or 403 encountered)
-            if (state.authState.needsScopeUpgrade || state.needsWriteReconnect) {
-                item(key = "scope_banner") {
-                    ScopeUpgradeBanner(
-                        missingScopes = state.authState.missingScopes.ifEmpty {
-                            listOf("playlist-modify-public", "playlist-modify-private", "user-library-modify")
-                        },
-                        onReconnect = onReconnectSpotify,
-                    )
-                }
-            }
-
             // Single-Playlist Mode info banner (automatically active when Tier Count == 1)
             if (state.settings.isSinglePlaylistMode) {
                 item(key = "single_playlist_mode_notice") {
@@ -328,6 +315,7 @@ fun AuditScreen(
                         onSetAuditTiersOnly = { viewModel.setAuditTiersOnly(it) },
                         onRequestAutoPopulateCumulative = { showConfirmAutoPopulateDialog = true },
                         onNavigateToSettings = onNavigateToSettings,
+                        onDismissError = { viewModel.dismissAuditError() },
                     )
                 }
             }
@@ -842,6 +830,7 @@ private fun AuditControlCard(
     onSetAuditTiersOnly: (Boolean) -> Unit,
     onRequestAutoPopulateCumulative: () -> Unit,
     onNavigateToSettings: () -> Unit,
+    onDismissError: () -> Unit,
 ) {
     val studio = LocalStudioColors.current
     val isMockMode = state.settings.mockDevModeEnabled
@@ -1168,9 +1157,9 @@ private fun AuditControlCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.Top,
+                        .padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.ErrorOutline,
@@ -1182,7 +1171,21 @@ private fun AuditControlCard(
                         text = state.lastError.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = 4.dp),
                     )
+                    IconButton(
+                        onClick = onDismissError,
+                        modifier = Modifier.testTag("dismiss_audit_error_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Dismiss audit error",
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }

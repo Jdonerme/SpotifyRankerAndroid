@@ -59,6 +59,8 @@ class SpotifyAuthManager(
     private val context: Context,
     private val okHttpClient: OkHttpClient,
     moshi: Moshi,
+    private val onAuthRestored: (() -> Unit)? = null,
+    private val onAuthExpired: ((String) -> Unit)? = null,
 ) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val tokenAdapter = moshi.adapter(SpotifyTokenResponseDto::class.java)
@@ -230,9 +232,9 @@ class SpotifyAuthManager(
                 ?: fallbackClientId?.let { sanitizeClientId(it) }?.takeIf { it.isNotBlank() }
 
             if (refreshToken.isNullOrBlank() || clientId.isNullOrBlank()) {
-                throw IllegalStateException(
-                    "Spotify session expired. Please reconnect your account in Settings.",
-                )
+                val msg = "Spotify session expired. Please reconnect your account in Settings."
+                onAuthExpired?.invoke(msg)
+                throw IllegalStateException(msg)
             }
 
             withContext(Dispatchers.IO) {
@@ -253,12 +255,12 @@ class SpotifyAuthManager(
                     val parsed = runCatching { tokenAdapter.fromJson(rawBody) }.getOrNull()
                     if (!response.isSuccessful || parsed?.accessToken.isNullOrBlank()) {
                         val reason = parsed?.errorDescription ?: parsed?.error ?: "HTTP ${response.code}"
+                        val msg = "Spotify session refresh failed ($reason). Reconnect in Settings."
                         if (response.code == 400 || response.code == 401) {
                             disconnect("Spotify refresh failed ($reason). Please reconnect in Settings.")
+                            onAuthExpired?.invoke(msg)
                         }
-                        throw IllegalStateException(
-                            "Spotify session refresh failed ($reason). Reconnect in Settings.",
-                        )
+                        throw IllegalStateException(msg)
                     }
                     persistTokens(
                         clientId = clientId,
@@ -301,6 +303,9 @@ class SpotifyAuthManager(
             lastAuthError = errorMessage,
             permissionUpgradeRequired = false,
         )
+        if (errorMessage == null) {
+            onAuthRestored?.invoke()
+        }
     }
 
     private fun persistTokens(
@@ -332,6 +337,7 @@ class SpotifyAuthManager(
             lastAuthError = null,
             permissionUpgradeRequired = false,
         )
+        onAuthRestored?.invoke()
     }
 
     private fun generateRandomUrlSafe(byteCount: Int): String {

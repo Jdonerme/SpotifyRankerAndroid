@@ -333,7 +333,9 @@ class RankingsViewModel(
                     }
                     is LibrarySyncWorkerOutcome.Failed -> {
                         _librarySyncState.value = LibrarySyncUiState()
-                        emitTransientNotice(outcome.message)
+                        if (!container.spotifyApiStatusTracker.matchesActiveIssueMessage(outcome.message)) {
+                            emitTransientNotice(outcome.message)
+                        }
                         container.librarySyncEventHolder.consume(outcome.eventId)
                     }
                     null -> Unit
@@ -1241,7 +1243,7 @@ class RankingsViewModel(
                 tierSyncControlState.value = tierSyncControlState.value.copy(
                     isApplying = false,
                     progress = null,
-                    errorMessage = err.message ?: "Batch tier sync failed.",
+                    errorMessage = if (isSurfacedGlobally(err)) null else (err.message ?: "Batch tier sync failed."),
                 )
             }
         }
@@ -1337,7 +1339,7 @@ class RankingsViewModel(
                 tier1AutoSortState.value = tier1AutoSortState.value.copy(
                     isPlanning = false,
                     plan = null,
-                    errorMessage = err.message ?: "Failed to compute playlist sort plan.",
+                    errorMessage = if (isSurfacedGlobally(err)) null else (err.message ?: "Failed to compute playlist sort plan."),
                 )
             }
         }
@@ -1394,7 +1396,7 @@ class RankingsViewModel(
                 tier1AutoSortState.value = tier1AutoSortState.value.copy(
                     isExecuting = false,
                     progress = null,
-                    errorMessage = err.message ?: "Playlist auto-sort failed.",
+                    errorMessage = if (isSurfacedGlobally(err)) null else (err.message ?: "Playlist auto-sort failed."),
                 )
             }
         }
@@ -1433,7 +1435,7 @@ class RankingsViewModel(
                 effectiveRotationState.value = effectiveRotationState.value.copy(
                     isPlanning = false,
                     plan = null,
-                    errorMessage = err.message ?: "Failed to build Effective Score Rotation plan.",
+                    errorMessage = if (isSurfacedGlobally(err)) null else (err.message ?: "Failed to build Effective Score Rotation plan."),
                 )
             }
         }
@@ -1486,7 +1488,7 @@ class RankingsViewModel(
                 effectiveRotationState.value = effectiveRotationState.value.copy(
                     isExecuting = false,
                     progress = null,
-                    errorMessage = err.message ?: "Effective Score Rotation sync failed.",
+                    errorMessage = if (isSurfacedGlobally(err)) null else (err.message ?: "Effective Score Rotation sync failed."),
                 )
             }
         }
@@ -1526,7 +1528,7 @@ class RankingsViewModel(
                 listenMoreState.value = listenMoreState.value.copy(
                     isPlanning = false,
                     plan = null,
-                    errorMessage = err.message ?: "Failed to build Listen More smart queue.",
+                    errorMessage = if (isSurfacedGlobally(err)) null else (err.message ?: "Failed to build Listen More smart queue."),
                 )
             }
         }
@@ -1616,7 +1618,7 @@ class RankingsViewModel(
                 listenMoreState.value = listenMoreState.value.copy(
                     isSyncing = false,
                     progress = null,
-                    errorMessage = err.message ?: "Failed to sync Songs to Listen to More.",
+                    errorMessage = if (isSurfacedGlobally(err)) null else (err.message ?: "Failed to sync Songs to Listen to More."),
                 )
             }
         }
@@ -1685,7 +1687,9 @@ class RankingsViewModel(
                     lastResult = null,
                 )
             } catch (err: Exception) {
-                seedError.value = err.message ?: "Elo seeding failed."
+                if (!isSurfacedGlobally(err)) {
+                    seedError.value = err.message ?: "Elo seeding failed."
+                }
             } finally {
                 isSeeding.value = false
             }
@@ -1808,6 +1812,10 @@ class RankingsViewModel(
                 logsForTrack = logs,
             )
         }
+
+    private fun isSurfacedGlobally(err: Throwable): Boolean =
+        container.spotifyApiStatusTracker.isAlreadySurfacedGlobally(err) ||
+            container.spotifyApiStatusTracker.matchesActiveIssueMessage(err.message)
 
     private data class Quad<A, B, C, D>(
         val first: A,

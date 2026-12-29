@@ -61,7 +61,11 @@ class AuditWorker(
                     return Result.retry()
                 }
                 val msg = err.message ?: "Unable to refresh Spotify session."
-                container.auditResultStore.save(result = null, error = msg)
+                val existingResult = container.auditResultStore.snapshot.value.result
+                val errorToPersist = msg.takeUnless {
+                    container.spotifyApiStatusTracker.matchesActiveIssueMessage(it)
+                }
+                container.auditResultStore.save(result = existingResult, error = errorToPersist)
                 return Result.failure(workDataOf(KEY_ERROR to msg))
             }
         } else {
@@ -124,9 +128,13 @@ class AuditWorker(
             return Result.retry()
         }
 
+        val existingResult = container.auditResultStore.snapshot.value.result
+        val errorToPersist = outcome.errorMessage?.takeUnless {
+            container.spotifyApiStatusTracker.matchesActiveIssueMessage(it)
+        }
         container.auditResultStore.save(
-            result = outcome.result,
-            error = outcome.errorMessage,
+            result = outcome.result ?: existingResult,
+            error = errorToPersist,
         )
 
         return if (outcome.errorMessage != null && outcome.result == null) {

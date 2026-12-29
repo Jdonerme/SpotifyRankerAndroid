@@ -48,7 +48,6 @@ import coil.compose.AsyncImage
 import com.example.data.db.FavoriteEntityType
 import com.example.domain.FavoriteEntitySuggestion
 import com.example.domain.FavoriteSuggestionAction
-import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
 import kotlin.math.roundToInt
@@ -147,13 +146,6 @@ fun FavoriteEntitySuggestionsView(
                         Text("Restore ($dismissedCount)")
                     }
                 }
-            }
-
-            if (state.authState.needsScopeUpgrade && !state.settings.mockDevModeEnabled) {
-                ScopeUpgradeBanner(
-                    missingScopes = state.authState.missingScopes,
-                    onReconnect = onReconnectSpotify,
-                )
             }
 
             if (cacheMode) {

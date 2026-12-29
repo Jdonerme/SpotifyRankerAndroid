@@ -84,7 +84,6 @@ import com.example.domain.SeedStepStatus
 import com.example.domain.SeedSummary
 import com.example.ui.components.LeaderboardFastScrollOverlay
 import com.example.ui.components.LibrarySyncReviewSheet
-import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
 import com.example.ui.components.rememberSyncActionWithNotificationPermission
 import com.example.ui.favorites.FavoriteEntitiesViewModel
@@ -733,15 +732,6 @@ fun RankingsScreen(
                     },
                     testTagPrefix = "leaderboard_subtab",
                 )
-            }
-
-            if (state.authState.needsScopeUpgrade && !isMockMode) {
-                item(key = "rankings_scope_banner") {
-                    ScopeUpgradeBanner(
-                        missingScopes = state.authState.missingScopes,
-                        onReconnect = onReconnectSpotify,
-                    )
-                }
             }
 
             if (isDbFrozen) {
