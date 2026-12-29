@@ -978,4 +978,173 @@ class FavoriteEntitiesTest {
         assertEquals(2, repaired.rankedSongCount)
         assertEquals(14, repaired.totalAlbumTracks)
     }
+
+    @Test
+    fun playlistAlbumsSeedStrictlyInPlaylistOrderWithoutAlbumScoreReshuffling() {
+        val config = FavoriteEntitiesConfig(minSongsForAlbum = 2, minSongsForArtist = 3)
+        // 88-album playlist where Playlist #1 has a LOWER Album Score than Playlist #2/#3/#4
+        val playlistTracks = (0 until 88).map { idx ->
+            makePlaylistTrack("pl_$idx", "Track $idx", listOf("Artist $idx"), "Album $idx")
+        }
+        val libraryTracks = mutableListOf<TrackEloEntity>()
+        // Playlist #1: only 2/10 songs @ 1500 (low Album Score)
+        for (s in 0 until 2) {
+            libraryTracks.add(makeTrack("p0_$s", "Song $s", listOf("Artist 0"), "Album 0", elo = 1500.0, albumTotalTracks = 10))
+        }
+        // Playlist #2..#4: 10/10 songs @ 1780 (very high Album Score)
+        for (idx in 1..3) {
+            for (s in 0 until 10) {
+                libraryTracks.add(makeTrack("p${idx}_$s", "Song $s", listOf("Artist $idx"), "Album $idx", elo = 1780.0, albumTotalTracks = 10))
+            }
+        }
+
+        val (albums, _) = FavoriteEntitySeedingEngine.computeSeededEntities(
+            libraryTracks = libraryTracks,
+            favoriteAlbumPlaylistTracks = playlistTracks,
+            favoriteArtistPlaylistTracks = emptyList(),
+            config = config,
+            nowMs = 10_000L,
+        )
+
+        val inPlaylistSorted = albums.filter { it.inPlaylist }
+        assertEquals("Album 0", inPlaylistSorted[0].displayName)
+        assertEquals("Album 1", inPlaylistSorted[1].displayName)
+        assertEquals("Album 2", inPlaylistSorted[2].displayName)
+        assertEquals("Album 3", inPlaylistSorted[3].displayName)
+        assertEquals(1800.0, inPlaylistSorted[0].elo, 0.001)
+        assertTrue(inPlaylistSorted[0].elo > inPlaylistSorted[1].elo)
+        assertTrue(inPlaylistSorted[1].elo > inPlaylistSorted[2].elo)
+        assertTrue(inPlaylistSorted[2].elo > inPlaylistSorted[3].elo)
+    }
+
+    @Test
+    fun redDeluxePlusTaylorsVersionResolvesExpandedCoreInsteadOf30TrackPenalty() {
+        // 14 tracks from Red (Deluxe Edition) (22 tracks) + 7 Vault tracks from Red (Taylor's Version) (30 tracks)
+        val deluxeTracks = (1..14).map { i ->
+            makeTrack(
+                id = "red_dlx_$i",
+                title = "Red Track $i",
+                artists = listOf("Taylor Swift"),
+                albumName = "Red (Deluxe Edition)",
+                elo = 1560.0,
+                albumTotalTracks = 22,
+            )
+        }
+        val tvVaultTracks = (15..21).map { i ->
+            makeTrack(
+                id = "red_tv_$i",
+                title = "Vault Track $i (Taylor's Version) (From The Vault)",
+                artists = listOf("Taylor Swift"),
+                albumName = "Red (Taylor's Version)",
+                elo = 1555.0,
+                albumTotalTracks = 30,
+            )
+        }
+
+        assertTrue(FavoriteEntityNormalizer.isExpandedEditionTitle("Red (Taylor's Version)"))
+        assertTrue(FavoriteEntityNormalizer.isExpandedEditionTitle("Red (Deluxe Edition)"))
+
+        val metrics = EntityScoreCalculator.computeAlbumMetrics(deluxeTracks + tvVaultTracks)
+        // Both editions are expanded -> caps core denominator at 14 -> 14/14 (100%) +7 bonus (NOT 21/30 = 70%)
+        assertEquals(14, metrics.totalAlbumTracks)
+        assertEquals(21, metrics.rankedSongCount)
+        assertEquals(7, metrics.bonusTrackCount)
+        assertEquals(100.0, metrics.presencePercent!!, 0.01)
+        assertEquals("14/14 (100%) +7 bonus", metrics.formatAlbumPresenceLabel())
+    }
+
+    @Test
+    fun albumRecentFormExcludesPlacementLogsAndAppliesMomentumAndRdPause() {
+        val now = 1_750_000_000_000L
+        val albumA = FavoriteEntityElo(
+            entityKey = "album:artist a::lp a",
+            entityType = FavoriteEntityType.ALBUM.dbValue,
+            displayName = "LP A",
+            subtitle = "Artist A",
+            inPlaylist = true,
+            elo = 1650.0,
+            ratingDeviation = 140.0,
+            baseElo = 1650.0,
+            matchCount = 6,
+            updatedAt = now,
+        )
+        val albumB = albumA.copy(
+            entityKey = "album:artist b::lp b",
+            displayName = "LP B",
+            subtitle = "Artist B",
+        )
+
+        // 4 real wins + 1 drag placement log (loserEloDelta == 0.0 -> excluded!)
+        val logs = listOf(
+            com.example.data.db.EntityComparisonLogEntity(
+                id = 1L,
+                entityType = FavoriteEntityType.ALBUM.dbValue,
+                winnerEntityKey = albumA.entityKey,
+                loserEntityKey = "opp_1",
+                winnerEloDelta = 15.0,
+                loserEloDelta = -15.0,
+                kFactor = 30.0,
+                createdAt = now - 4_000L,
+            ),
+            com.example.data.db.EntityComparisonLogEntity(
+                id = 2L,
+                entityType = FavoriteEntityType.ALBUM.dbValue,
+                winnerEntityKey = albumA.entityKey,
+                loserEntityKey = "opp_2",
+                winnerEloDelta = 15.0,
+                loserEloDelta = -15.0,
+                kFactor = 30.0,
+                createdAt = now - 3_000L,
+            ),
+            com.example.data.db.EntityComparisonLogEntity(
+                id = 3L,
+                entityType = FavoriteEntityType.ALBUM.dbValue,
+                winnerEntityKey = albumA.entityKey,
+                loserEntityKey = "opp_3",
+                winnerEloDelta = 15.0,
+                loserEloDelta = -15.0,
+                kFactor = 30.0,
+                createdAt = now - 2_000L,
+            ),
+            com.example.data.db.EntityComparisonLogEntity(
+                id = 4L,
+                entityType = FavoriteEntityType.ALBUM.dbValue,
+                winnerEntityKey = albumA.entityKey,
+                loserEntityKey = "opp_4",
+                winnerEloDelta = 15.0,
+                loserEloDelta = -15.0,
+                kFactor = 30.0,
+                createdAt = now - 1_000L,
+            ),
+            // Drag placement log (loserEloDelta == 0.0) should NOT affect Recent Form
+            com.example.data.db.EntityComparisonLogEntity(
+                id = 5L,
+                entityType = FavoriteEntityType.ALBUM.dbValue,
+                winnerEntityKey = "opp_drag",
+                loserEntityKey = albumA.entityKey,
+                winnerEloDelta = 0.0,
+                loserEloDelta = -20.0,
+                kFactor = 14.0,
+                createdAt = now - 500L,
+            ),
+        )
+
+        val formA = com.example.domain.TrackFormCalculator.fromEntityLogs(albumA, logs, nowMs = now)
+        assertEquals(4, formA.wins)
+        assertEquals(0, formA.losses)
+        assertEquals(com.example.domain.FormStatus.RISING, formA.status)
+        assertEquals("4W · 0L", formA.recordSummary)
+
+        val evalNoForm = FavoriteEntityMatchmaker.evaluateMatchup(albumA, albumB, ComparisonOutcome.WINNER_A, nowMs = now)
+        val evalWithForm = FavoriteEntityMatchmaker.evaluateMatchup(
+            entityA = albumA,
+            entityB = albumB,
+            outcome = ComparisonOutcome.WINNER_A,
+            nowMs = now,
+            recentFormA = formA,
+        )
+        // Hot-streak momentum gives a larger gain and pauses RD decay while winning peer matchups
+        assertTrue(evalWithForm.deltaA > evalNoForm.deltaA)
+        assertEquals(albumA.ratingDeviation, evalWithForm.updatedA.ratingDeviation, 0.001)
+    }
 }

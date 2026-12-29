@@ -1011,9 +1011,9 @@ private fun RemovedCandidateDiffRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 val songWord = if (entity.rankedSongCount == 1) "song" else "songs"
-                val voteWord = if (entity.matchCount == 1) "vote" else "votes"
+                val matchWord = if (entity.matchCount == 1) "match" else "matches"
                 Text(
-                    text = "${entity.rankedSongCount} $songWord left · Elo ${formatElo(entity.elo)} · ${entity.matchCount} $voteWord",
+                    text = "${entity.rankedSongCount} $songWord left · Elo ${formatElo(entity.elo)} · ${entity.matchCount} $matchWord",
                     style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                     color = if (isRanked) studio.amber else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

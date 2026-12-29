@@ -571,6 +571,7 @@ fun RankingsScreen(
                     onLocateEntity = { favoriteEntitiesViewModel.locateEntityInFullList(it) },
                     onConsumePendingScroll = { favoriteEntitiesViewModel.consumePendingScroll() },
                     onClearHighlight = { favoriteEntitiesViewModel.clearHighlight(it) },
+                    onLoadEntityRecentForm = { favoriteEntitiesViewModel.loadEntityRecentForm(it) },
                     modifier = Modifier.weight(1f),
                 )
             }

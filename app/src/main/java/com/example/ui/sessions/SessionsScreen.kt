@@ -181,9 +181,9 @@ fun SessionsScreen(
                                 RankingCategoryTab.SONGS ->
                                     "${state.totalComparisonsCount} lifetime comparisons · Quick Compare & listening sessions"
                                 RankingCategoryTab.ALBUMS ->
-                                    "${favoriteState.albums.size} albums · ${favoriteState.albumComparisonsCount} pairwise votes"
+                                    "${favoriteState.albums.size} albums · ${favoriteState.albumComparisonsCount} pairwise matches"
                                 RankingCategoryTab.ARTISTS ->
-                                    "${favoriteState.artists.size} artists · ${favoriteState.artistComparisonsCount} pairwise votes"
+                                    "${favoriteState.artists.size} artists · ${favoriteState.artistComparisonsCount} pairwise matches"
                             },
                             style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

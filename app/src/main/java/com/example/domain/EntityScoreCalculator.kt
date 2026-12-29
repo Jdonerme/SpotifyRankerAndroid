@@ -199,12 +199,12 @@ object EntityScoreCalculator {
 
         val lpEditions = editions.filter { it.totalTracks >= ALBUM_EP_FLOOR_TRACKS && !it.isSingleOrEp }
         if (lpEditions.isNotEmpty()) {
+            val minAnyLp = lpEditions.minOf { it.totalTracks }
             val standardLps = lpEditions.filter { !it.isExpanded }
             if (standardLps.isNotEmpty()) {
-                return standardLps.minOf { it.totalTracks }
+                return min(standardLps.minOf { it.totalTracks }, minAnyLp)
             }
-            val minDeluxeTotal = lpEditions.minOf { it.totalTracks }
-            return min(minDeluxeTotal, ALBUM_DELUXE_CORE_CAP_TRACKS)
+            return min(minAnyLp, ALBUM_DELUXE_CORE_CAP_TRACKS)
         }
         return editions.maxOf { it.totalTracks }
     }

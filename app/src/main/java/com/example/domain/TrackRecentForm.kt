@@ -1,6 +1,8 @@
 package com.example.domain
 
 import com.example.data.db.ComparisonLogEntity
+import com.example.data.db.EntityComparisonLogEntity
+import com.example.data.db.FavoriteEntityElo
 import com.example.data.db.TrackEloEntity
 import kotlin.math.abs
 import kotlin.math.sqrt
@@ -239,6 +241,79 @@ object TrackFormCalculator {
             ties = ties,
             lastComparedAtMs = lastComparedAt,
             storedRd = track.ratingDeviation,
+            effectiveRd = effectiveRd,
+        )
+    }
+
+    /**
+     * Returns true when an album/artist comparison log row represents a drag-reorder or
+     * binary-search placement (where only one side received an Elo delta) rather than a real
+     * head-to-head match.
+     */
+    fun isExcludedEntityPlacementLog(log: EntityComparisonLogEntity): Boolean {
+        if (!log.isTie && (log.winnerEloDelta == 0.0 || log.loserEloDelta == 0.0)) return true
+        if (log.isTie && ((log.winnerEloDelta == 0.0) != (log.loserEloDelta == 0.0))) return true
+        return false
+    }
+
+    /**
+     * Builds [TrackRecentForm] for a Favorite Album or Favorite Artist from its head-to-head
+     * [EntityComparisonLogEntity] history, excluding drag-reorder and binary-search placement logs.
+     */
+    fun fromEntityLogs(
+        entity: FavoriteEntityElo,
+        logsForEntity: List<EntityComparisonLogEntity>,
+        nowMs: Long = System.currentTimeMillis(),
+        window: Int = RECENT_FORM_WINDOW,
+    ): TrackRecentForm {
+        val events = ArrayList<FormEvent>(logsForEntity.size)
+        for (log in logsForEntity) {
+            if (isExcludedEntityPlacementLog(log)) continue
+            val isWinner = log.winnerEntityKey == entity.entityKey
+            val isLoser = log.loserEntityKey == entity.entityKey
+            if (!isWinner && !isLoser) continue
+            val outcome = when {
+                log.isTie -> EventOutcome.TIE
+                isWinner -> EventOutcome.WIN
+                else -> EventOutcome.LOSS
+            }
+            events.add(FormEvent(createdAt = log.createdAt, sortId = log.id, outcome = outcome))
+        }
+
+        val recentEvents = events
+            .sortedWith(compareByDescending<FormEvent> { it.createdAt }.thenByDescending { it.sortId })
+            .take(window)
+
+        var wins = 0
+        var losses = 0
+        var ties = 0
+        var lastComparedAt: Long? = null
+
+        for (event in recentEvents) {
+            if (lastComparedAt == null || event.createdAt > lastComparedAt) {
+                lastComparedAt = event.createdAt
+            }
+            when (event.outcome) {
+                EventOutcome.WIN -> wins++
+                EventOutcome.LOSS -> losses++
+                EventOutcome.TIE -> ties++
+            }
+        }
+
+        val effectiveRd = computeEffectiveRd(
+            storedRd = entity.ratingDeviation,
+            matchCount = entity.matchCount,
+            lastComparedAtMs = lastComparedAt,
+            nowMs = nowMs,
+        )
+
+        return TrackRecentForm(
+            trackId = entity.entityKey,
+            wins = wins,
+            losses = losses,
+            ties = ties,
+            lastComparedAtMs = lastComparedAt,
+            storedRd = entity.ratingDeviation,
             effectiveRd = effectiveRd,
         )
     }

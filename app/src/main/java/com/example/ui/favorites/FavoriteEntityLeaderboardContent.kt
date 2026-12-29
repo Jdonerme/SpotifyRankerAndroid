@@ -97,12 +97,15 @@ import com.example.data.db.FavoriteEntityType
 import com.example.ui.components.LeaderboardFastScrollOverlay
 import com.example.ui.components.ScopeUpgradeBanner
 import com.example.ui.components.StudioCard
+import com.example.domain.TrackRecentForm
 import com.example.ui.rankings.DetailMetricTile
 import com.example.ui.rankings.FloatingDragOverlay
 import com.example.ui.rankings.LeaderboardEditModeBar
 import com.example.ui.rankings.LeaderboardSortModeRow
 import com.example.ui.rankings.LeaderboardSortOption
+import com.example.ui.rankings.RecentFormDetailRow
 import com.example.ui.rankings.SecondaryStatPill
+import com.example.ui.rankings.formatMatchCountLabel
 import com.example.ui.rankings.leaderboardDragGestureHost
 import com.example.ui.rankings.rememberLeaderboardDragController
 import com.example.ui.theme.LocalStudioColors
@@ -140,6 +143,7 @@ fun FavoriteEntityLeaderboardContent(
     onLocateEntity: (String) -> Unit,
     onConsumePendingScroll: () -> Unit,
     onClearHighlight: (String) -> Unit = {},
+    onLoadEntityRecentForm: (suspend (FavoriteEntityElo) -> TrackRecentForm)? = null,
     modifier: Modifier = Modifier,
 ) {
     val studio = LocalStudioColors.current
@@ -330,9 +334,24 @@ fun FavoriteEntityLeaderboardContent(
         onClearHighlight(key)
     }
 
+    var detailRecentForm by remember { mutableStateOf<TrackRecentForm?>(null) }
+    LaunchedEffect(
+        detailRow?.entity?.entityKey,
+        detailRow?.entity?.matchCount,
+        detailRow?.entity?.ratingDeviation,
+    ) {
+        val selectedEntity = detailRow?.entity
+        detailRecentForm = if (selectedEntity != null && onLoadEntityRecentForm != null) {
+            onLoadEntityRecentForm(selectedEntity)
+        } else {
+            null
+        }
+    }
+
     detailRow?.let { selected ->
         FavoriteEntityDetailBottomSheet(
             row = selected,
+            recentForm = detailRecentForm,
             isMutating = state.isMutatingSuggestion,
             showLocateAction = isFiltered,
             canRankEntity = canRankEntity,
@@ -1027,7 +1046,7 @@ private fun DraggableFavoriteEntityRow(
                         }
                     }
                     SecondaryStatPill("RD ${entity.ratingDeviation.roundToInt()}")
-                    SecondaryStatPill("${entity.matchCount} votes")
+                    SecondaryStatPill(formatMatchCountLabel(entity.matchCount))
                     if (metrics.hasLibrarySongs) {
                         val avgDetail = if (isAlbum) {
                             "${metrics.formatAlbumPresenceLabel()} · avg ${metrics.roundedAvgSongElo}"
@@ -1049,6 +1068,7 @@ private fun DraggableFavoriteEntityRow(
 @Composable
 private fun FavoriteEntityDetailBottomSheet(
     row: RankedEntityRow,
+    recentForm: TrackRecentForm? = null,
     isMutating: Boolean,
     showLocateAction: Boolean,
     canRankEntity: Boolean,
@@ -1153,11 +1173,15 @@ private fun FavoriteEntityDetailBottomSheet(
                     modifier = Modifier.weight(1f),
                 )
                 DetailMetricTile(
-                    label = "Votes",
+                    label = "Matches",
                     value = "${entity.matchCount}",
                     accentColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
+            }
+
+            if (recentForm != null) {
+                RecentFormDetailRow(recentForm = recentForm)
             }
 
             val metrics = row.scoreMetrics

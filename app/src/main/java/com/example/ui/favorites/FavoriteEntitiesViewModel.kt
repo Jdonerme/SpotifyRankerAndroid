@@ -30,6 +30,8 @@ import com.example.domain.FavoriteSuggestionAction
 import com.example.domain.PairwiseMatchmaker
 import com.example.domain.RepresentativeTrackPick
 import com.example.domain.Tier1ReorderProgress
+import com.example.domain.TrackFormCalculator
+import com.example.domain.TrackRecentForm
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
@@ -682,9 +684,21 @@ class FavoriteEntitiesViewModel(
 
         viewModelScope.launch {
             val dbPair = withContext(Dispatchers.IO) {
+                val nowMs = System.currentTimeMillis()
                 val freshA = container.rankerDao.getFavoriteEntityByKey(matchup.entityA.entityKey) ?: matchup.entityA
                 val freshB = container.rankerDao.getFavoriteEntityByKey(matchup.entityB.entityKey) ?: matchup.entityB
-                val eval = FavoriteEntityMatchmaker.evaluateMatchup(freshA, freshB, outcome)
+                val logsA = container.rankerDao.getEntityComparisonLogsForKey(freshA.entityKey)
+                val logsB = container.rankerDao.getEntityComparisonLogsForKey(freshB.entityKey)
+                val formA = TrackFormCalculator.fromEntityLogs(freshA, logsA, nowMs = nowMs)
+                val formB = TrackFormCalculator.fromEntityLogs(freshB, logsB, nowMs = nowMs)
+                val eval = FavoriteEntityMatchmaker.evaluateMatchup(
+                    entityA = freshA,
+                    entityB = freshB,
+                    outcome = outcome,
+                    nowMs = nowMs,
+                    recentFormA = formA,
+                    recentFormB = formB,
+                )
                 val logId = container.rankerDao.applyEntityComparison(
                     updatedA = eval.updatedA,
                     updatedB = eval.updatedB,
@@ -1202,6 +1216,12 @@ class FavoriteEntitiesViewModel(
             }
         }
     }
+
+    suspend fun loadEntityRecentForm(entity: FavoriteEntityElo): TrackRecentForm =
+        withContext(Dispatchers.IO) {
+            val logs = container.rankerDao.getEntityComparisonLogsForKey(entity.entityKey)
+            TrackFormCalculator.fromEntityLogs(entity = entity, logsForEntity = logs)
+        }
 
     fun manualAddCandidateToPlaylist(entity: FavoriteEntityElo) {
         if (isMutatingSuggestion.value) return

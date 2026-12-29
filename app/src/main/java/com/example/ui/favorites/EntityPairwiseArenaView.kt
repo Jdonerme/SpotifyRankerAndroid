@@ -120,7 +120,7 @@ fun EntityPairwiseArenaView(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "${arena.comparisonsInRun} votes this run · Tap the stronger ${activeType.singularLabel.lowercase()}",
+                            text = "${com.example.ui.rankings.formatMatchCountLabel(arena.comparisonsInRun)} this run · Tap the stronger ${activeType.singularLabel.lowercase()}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -514,7 +514,7 @@ private fun EntityDuelCard(
                         val fallbackLine = if (entity.rankedSongCount > 0) {
                             "${entity.rankedSongCount} ranked songs · avg ${entity.avgSongElo.roundToInt()} Elo"
                         } else {
-                            "From playlist · ${entity.matchCount} votes"
+                            "From playlist · ${com.example.ui.rankings.formatMatchCountLabel(entity.matchCount)}"
                         }
                         Text(
                             text = fallbackLine,

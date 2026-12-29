@@ -670,6 +670,9 @@ interface RankerDao {
     @Query("SELECT * FROM entity_comparison_log WHERE entityType = :entityType AND createdAt >= :sinceMs ORDER BY createdAt DESC")
     suspend fun getEntityComparisonLogsSince(entityType: String, sinceMs: Long): List<EntityComparisonLogEntity>
 
+    @Query("SELECT * FROM entity_comparison_log WHERE winnerEntityKey = :entityKey OR loserEntityKey = :entityKey ORDER BY createdAt DESC, id DESC")
+    suspend fun getEntityComparisonLogsForKey(entityKey: String): List<EntityComparisonLogEntity>
+
     @Query("SELECT * FROM entity_comparison_log ORDER BY createdAt DESC")
     suspend fun getAllEntityComparisonLogsOnce(): List<EntityComparisonLogEntity>
 

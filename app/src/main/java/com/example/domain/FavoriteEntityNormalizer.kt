@@ -84,6 +84,15 @@ object FavoriteEntityNormalizer {
         "ultimate",
         "archive",
         "box set",
+        "taylor's version",
+        "taylors version",
+        "from the vault",
+        "vault",
+        "3am",
+        "til dawn",
+        "anthology",
+        "director's cut",
+        "directors cut",
     )
 
     private val TRAILING_BRACKET_REGEX = Regex("""\s*[\(\[（【]([^\(\)\[\]（）【】]+)[\)\]）】]\s*$""")

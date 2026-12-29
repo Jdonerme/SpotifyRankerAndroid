@@ -1071,7 +1071,7 @@ fun DraggableRankingTrackRow(
                         SecondaryStatPill("Tier ${entity.currentTier}")
                     }
                     SecondaryStatPill("RD ${entity.ratingDeviation.roundToInt()}")
-                    SecondaryStatPill("${entity.matchCount} ${if (entity.matchCount == 1) "match" else "matches"}")
+                    SecondaryStatPill(formatMatchCountLabel(entity.matchCount))
                     val playsLabel = when {
                         showEffective && breakdown.isOverplayed ->
                             "${formatCappedPlaysLabel(breakdown.recentPlays, recent = true)} · shielded"
@@ -1086,6 +1086,9 @@ fun DraggableRankingTrackRow(
         }
     }
 }
+
+fun formatMatchCountLabel(matchCount: Int): String =
+    "$matchCount ${if (matchCount == 1) "match" else "matches"}"
 
 @Composable
 fun SecondaryStatPill(
@@ -1105,6 +1108,44 @@ fun SecondaryStatPill(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
+fun RecentFormDetailRow(
+    recentForm: com.example.domain.TrackRecentForm,
+    modifier: Modifier = Modifier,
+) {
+    val studio = LocalStudioColors.current
+    val formAccent = when (recentForm.status) {
+        com.example.domain.FormStatus.RISING -> studio.emerald
+        com.example.domain.FormStatus.COOLING -> studio.amber
+        com.example.domain.FormStatus.STEADY -> studio.sky
+        com.example.domain.FormStatus.BUILDING -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val driftRounded = recentForm.driftAdded.roundToInt()
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        DetailMetricTile(
+            label = "Form (Last 10)",
+            value = recentForm.recordSummary,
+            accentColor = formAccent,
+            modifier = Modifier.weight(1f),
+        )
+        DetailMetricTile(
+            label = "Form Status",
+            value = if (driftRounded >= 1) {
+                "${recentForm.status.label} · RD ${recentForm.effectiveRd.roundToInt()} (+$driftRounded)"
+            } else {
+                recentForm.status.label
+            },
+            accentColor = formAccent,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("detail_recent_form_status"),
         )
     }
 }
@@ -1251,36 +1292,7 @@ fun TrackDetailBottomSheet(
             }
 
             if (recentForm != null) {
-                val formAccent = when (recentForm.status) {
-                    com.example.domain.FormStatus.RISING -> studio.emerald
-                    com.example.domain.FormStatus.COOLING -> studio.amber
-                    com.example.domain.FormStatus.STEADY -> studio.sky
-                    com.example.domain.FormStatus.BUILDING -> MaterialTheme.colorScheme.onSurfaceVariant
-                }
-                val driftRounded = recentForm.driftAdded.roundToInt()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    DetailMetricTile(
-                        label = "Form (Last 10)",
-                        value = recentForm.recordSummary,
-                        accentColor = formAccent,
-                        modifier = Modifier.weight(1f),
-                    )
-                    DetailMetricTile(
-                        label = "Form Status",
-                        value = if (driftRounded >= 1) {
-                            "${recentForm.status.label} · RD ${recentForm.effectiveRd.roundToInt()} (+$driftRounded)"
-                        } else {
-                            recentForm.status.label
-                        },
-                        accentColor = formAccent,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("detail_recent_form_status"),
-                    )
-                }
+                RecentFormDetailRow(recentForm = recentForm)
             }
 
             // Plain-English RD Legend / Tooltip box

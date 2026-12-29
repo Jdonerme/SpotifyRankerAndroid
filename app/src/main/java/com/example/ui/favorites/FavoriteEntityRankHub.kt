@@ -228,7 +228,7 @@ fun FavoriteEntityRankHub(
                 modifier = Modifier.weight(1f),
             )
             MetricTile(
-                label = "Votes",
+                label = "Matches",
                 value = comparisonsCount.toString(),
                 accent = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),

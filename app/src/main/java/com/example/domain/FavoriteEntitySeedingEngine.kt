@@ -45,9 +45,9 @@ data class FavoriteCandidateSyncDiff(
  *    and `artistNamesSerialized` onto existing `track_elo` rows from cached snapshots first (0 API calls)
  *    and, for pre-existing tracks still missing `albumTotalTracks`, via a one-time paced Spotify batch
  *    lookup (`GET /v1/tracks?ids=...`, 50 tracks/call) without touching Song Elo, RD, or history.
- * 2. In-playlist items (already in Favorite Albums / Favorite Artists) stay heavily anchored to their
- *    playlist order (`1800 -> 1550`) with only a subtle ±25 Elo tie-breaking nudge from Album/Artist Score,
- *    keep their pinned representative track forever, and are always retained even below library thresholds.
+ * 2. In-playlist items (already in Favorite Albums / Favorite Artists) seed strictly from their
+ *    playlist order (`1800 -> 1550`) without Album/Artist Score Elo nudging, keep their pinned
+ *    representative track forever, and are always retained even below library thresholds.
  * 3. Library candidates (albums with >= minSongsForAlbum, artists with >= minSongsForArtist counting
  *    all credited artists including features) seed from presence-normalized **Album Score** or
  *    Bayesian quality + catalog-depth **Artist Score**, mapped into the contender band (`1050..1660`)
@@ -443,27 +443,17 @@ class FavoriteEntitySeedingEngine(
         }
 
         /**
-         * Combines the dominant playlist-order anchor (`1800 -> 1550`) with a subtle bounded
-         * tie-breaking nudge (`±25 Elo`) derived from Album Score or Artist Score relative to
-         * the playlist's median score.
+         * Seeds an in-playlist album or artist strictly from its playlist order (`1800 -> 1550`),
+         * keeping initial Elo 100% faithful to the user's playlist ranking until head-to-head
+         * matches are played. (Album Score / Artist Score remain separate display & candidate
+         * seeding metrics and never reshuffle unranked playlist entries.)
          */
         fun computePlaylistSeedElo(
             position: Int,
             totalInPlaylist: Int,
-            entityScore: Double?,
-            playlistMedianScore: Double?,
-        ): Double {
-            val anchor = computePlaylistAnchorElo(position, totalInPlaylist)
-            if (entityScore == null || playlistMedianScore == null || totalInPlaylist <= 1) {
-                return anchor
-            }
-            val nudge = ((entityScore - playlistMedianScore) * PLAYLIST_SCORE_NUDGE_WEIGHT)
-                .coerceIn(-PLAYLIST_SCORE_NUDGE_MAX, PLAYLIST_SCORE_NUDGE_MAX)
-            return (anchor + nudge).coerceIn(
-                PLAYLIST_BOTTOM_ELO - PLAYLIST_SCORE_NUDGE_MAX,
-                PLAYLIST_TOP_ELO + PLAYLIST_SCORE_NUDGE_MAX,
-            )
-        }
+            @Suppress("UNUSED_PARAMETER") entityScore: Double? = null,
+            @Suppress("UNUSED_PARAMETER") playlistMedianScore: Double? = null,
+        ): Double = computePlaylistAnchorElo(position, totalInPlaylist)
 
         /**
          * Maps a library candidate's Album Score or Artist Score (`1000..1820+`) smoothly into the

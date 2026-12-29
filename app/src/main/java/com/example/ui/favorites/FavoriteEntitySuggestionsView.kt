@@ -123,7 +123,7 @@ fun FavoriteEntitySuggestionsView(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "Hysteresis: +${config.suggestionHysteresisElo.roundToInt()} Elo & ${config.minMatchesForSuggestion}+ votes",
+                            text = "Hysteresis: +${config.suggestionHysteresisElo.roundToInt()} Elo & ${config.minMatchesForSuggestion}+ matches",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -197,7 +197,7 @@ fun FavoriteEntitySuggestionsView(
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    text = "Complete more ${entityType.singularLabel.lowercase()} comparisons in Rank (at least ${config.minMatchesForSuggestion} votes per ${entityType.singularLabel.lowercase()}) to surface Add or Remove suggestions.",
+                                    text = "Complete more ${entityType.singularLabel.lowercase()} comparisons in Rank (at least ${config.minMatchesForSuggestion} matches per ${entityType.singularLabel.lowercase()}) to surface Add or Remove suggestions.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
