@@ -106,7 +106,7 @@ object GuideRegistry {
                     body = "Switch each tier slot in the wizard to 'Link Existing' and paste your Spotify playlist link or ID. Existing songs are never overwritten—the app only reads them to seed your local ratings.",
                 ),
             ),
-            liveDefaultSummary = "Initial RD: ${TrackEloEntity.DEFAULT_RATING_DEVIATION.roundToInt()} (Tiers 2–4) · 120 (pre-ordered Tier 1) · Min RD ${TrackEloEntity.MIN_RATING_DEVIATION.roundToInt()}",
+            liveDefaultSummary = "Initial RD: ${TrackEloEntity.DEFAULT_RATING_DEVIATION.roundToInt()} (Tiers 2–4) · ${com.example.domain.EloSeedingEngine.TIER_1_SEEDED_RD.roundToInt()} (pre-ordered Tier 1) · Min RD ${TrackEloEntity.MIN_RATING_DEVIATION.roundToInt()}",
             keywords = listOf("import", "liked songs", "seed", "wizard", "starting tier", "local files", "onboarding"),
         ),
         GuideTopic(
@@ -122,12 +122,12 @@ object GuideRegistry {
                     body = "A brand-new song (0 matches, RD 200, K=${EloMath.K_EARLY.roundToInt()}) beats a veteran (30 matches, RD 45, K=${EloMath.K_STABLE.roundToInt()}). The new song jumps up quickly, while the veteran's loss is dampened by ${(TrackFormCalculator.MIN_OPPONENT_RELIABILITY * 100).roundToInt()}% reliability until the challenger has ${TrackFormCalculator.UNCALIBRATED_OPPONENT_MATCHES}+ matches.",
                 ),
                 GuideExample(
-                    title = "Recent Form & Momentum",
-                    body = "Form tracks your net wins minus losses across the last ${TrackFormCalculator.RECENT_FORM_WINDOW} real matchups (excluding manual drag placements and Binary Search). A song on a genuine winning streak earns up to ${TrackFormCalculator.MAX_MOMENTUM_MULTIPLIER}x same-direction momentum so it reaches its true spot faster.",
+                    title = "Recent Form, Momentum & Streak-Paused RD",
+                    body = "Form tracks your net wins minus losses across the last ${TrackFormCalculator.RECENT_FORM_WINDOW} real matchups (excluding manual drag placements and Binary Search). A song on a genuine streak earns up to ${TrackFormCalculator.MAX_MOMENTUM_MULTIPLIER}x same-direction momentum, and once it hits a Rising/Cooling streak (net ±${EloMath.STREAK_RD_PAUSE_THRESHOLD}+) against peers or upsets, its RD pauses shrinking until mixed results, a tie, or expected mismatches bracket its true spot.",
                 ),
             ),
-            liveDefaultSummary = "K-factor: ${EloMath.K_EARLY.roundToInt()} / ${EloMath.K_MATURE.roundToInt()} / ${EloMath.K_STABLE.roundToInt()} · Form window: last ${TrackFormCalculator.RECENT_FORM_WINDOW} matches",
-            keywords = listOf("elo", "rd", "rating deviation", "momentum", "recent form", "rising", "cooling", "upset", "k-factor"),
+            liveDefaultSummary = "K-factor: ${EloMath.K_EARLY.roundToInt()} / ${EloMath.K_MATURE.roundToInt()} / ${EloMath.K_STABLE.roundToInt()} · Form window: last ${TrackFormCalculator.RECENT_FORM_WINDOW} matches · Streak RD pause at net ±${EloMath.STREAK_RD_PAUSE_THRESHOLD}",
+            keywords = listOf("elo", "rd", "rating deviation", "momentum", "recent form", "rising", "cooling", "upset", "k-factor", "streak"),
         ),
         GuideTopic(
             id = GuideTopicId.SESSION_RANKING,

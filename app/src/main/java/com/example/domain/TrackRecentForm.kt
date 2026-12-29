@@ -54,8 +54,8 @@ object TrackFormCalculator {
     const val MIN_MATCHES_FOR_FORM_LABEL = 3
     const val FORM_TREND_THRESHOLD = 3
 
-    const val MOMENTUM_PER_NET_MATCH = 0.05
-    const val MAX_MOMENTUM_MULTIPLIER = 1.50
+    const val MOMENTUM_PER_NET_MATCH = 0.08
+    const val MAX_MOMENTUM_MULTIPLIER = 1.80
 
     const val RD_DRIFT_C = 5.0
     const val RD_CALIBRATED_DRIFT_CAP = 135.0
@@ -108,7 +108,7 @@ object TrackFormCalculator {
     /**
      * Bounded directional momentum multiplier derived from net count (`wins - losses`) of the
      * last 10 comparisons (never raw win percent, so 1 win != 10 straight wins):
-     * - Same direction as [netForm]: `1.00x + 0.05x * |netForm|`, capped at `1.50x`.
+     * - Same direction as [netForm]: `1.00x + 0.08x * |netForm|`, capped at `1.80x`.
      * - Opposite direction or neutral: `1.00x` (avoids harsh whiplash on a single upset).
      */
     fun momentumMultiplierFor(netForm: Int, delta: Double): Double {

@@ -33,7 +33,7 @@ data class OrderedRankingResult(
 
 /**
  * Dynamic Chess Elo + Glicko-2-inspired Rating Deviation (RD) math engine:
- * - Dynamic K-factors: K=28 (<10 matches), K=18 (10-25 matches or RD <= 125), K=12 (>25 matches or RD <= 75)
+ * - Dynamic K-factors: K=28 (<10 matches), K=18 (10-25 matches or RD <= 85), K=12 (>25 matches or RD <= 60)
  * - Lazy Time-Based RD Drift: when a track rests >= 1 day without comparisons, its effective RD
  *   gently drifts up via `TrackFormCalculator` so long-term tastes can evolve without replaying history.
  * - Asymmetric Uncalibrated Loss Dampening: on upsets, winners keep their full match-count-decayed
@@ -41,7 +41,11 @@ data class OrderedRankingResult(
  *   (`matchCount < 5`) have their negative shift softened by opponent reliability (`0.40x..0.88x`)
  *   without stacking their own upset penalty.
  * - Bounded Same-Direction Momentum: derives net count (`wins - losses`) over the track's last 10
- *   comparisons (`1.00x..1.50x`, same direction only).
+ *   comparisons (`1.00x..1.80x`, same direction only).
+ * - Streak-Aware RD Contraction: pauses RD contraction while a track is on a Rising/Cooling streak
+ *   (`|netForm| >= 3`) continuing in the same direction against peers or upsets, while resuming
+ *   normal 1-step contraction (`0.90x` vs calibrated / `0.93x` vs fresh) on mixed results, ties,
+ *   or expected mismatches (`expected >= 0.70` on wins / `<= 0.30` on losses).
  * - Supports decisive wins (1.0 / 0.0) and Too Close to Call ties (0.5 / 0.5)
  * - Asymmetric Overplay Loss Shield: final safeguard dampening negative deltas during ear fatigue.
  * - Contracts effective RD toward 45.0 with each comparison.
@@ -51,8 +55,14 @@ object EloMath {
     const val K_EARLY = 28.0
     const val K_MATURE = 18.0
     const val K_STABLE = 12.0
-    const val RD_MATURE_CAP = 125.0
-    const val RD_STABLE_CAP = 75.0
+    const val RD_MATURE_CAP = 85.0
+    const val RD_STABLE_CAP = 60.0
+
+    const val RD_DECAY_VS_CALIBRATED = 0.90
+    const val RD_DECAY_VS_UNCALIBRATED = 0.93
+    const val STREAK_RD_PAUSE_THRESHOLD = TrackFormCalculator.FORM_TREND_THRESHOLD
+    const val EXPECTED_MISMATCH_WIN_THRESHOLD = 0.70
+    const val EXPECTED_MISMATCH_LOSS_THRESHOLD = 0.30
 
     const val UPSET_GAP_UNIT_ELO = 200.0
     const val UPSET_EXTRA_PER_200_ELO = 1.85
@@ -104,11 +114,36 @@ object EloMath {
     }
 
     /**
-     * Smooth Glicko-2-inspired uncertainty contraction:
-     * Facing a confident low-RD anchor contracts RD slightly faster than facing another uncertain track.
+     * Smooth Glicko-2-inspired uncertainty contraction with streak-aware pausing:
+     * - Facing a confident low-RD anchor contracts RD slightly faster (`0.90x`) than facing another
+     *   uncertain track (`0.93x`), always floored at `MIN_RATING_DEVIATION` (45.0).
+     * - While on an active Rising/Cooling streak (`|netForm| >= 3`) continuing in the same direction
+     *   on a non-tie matchup against a peer or upset (not an expected mismatch), RD contraction
+     *   pauses so the track remains visibly uncalibrated until it hits its ceiling or floor.
+     * - Once results mix (a loss on a hot streak, a win on a cold streak, a tie, or an expected
+     *   mismatch like a #1 favorite beating a far weaker track), RD resumes contracting by 1 normal
+     *   step without retroactive catch-up.
      */
-    fun nextRatingDeviation(currentRd: Double, opponentRd: Double): Double {
-        val factor = if (opponentRd <= 110.0) 0.86 else 0.90
+    fun nextRatingDeviation(
+        currentRd: Double,
+        opponentRd: Double,
+        netForm: Int = 0,
+        delta: Double = 0.0,
+        expectedScore: Double = 0.5,
+        isTie: Boolean = false,
+    ): Double {
+        if (!isTie) {
+            val sameDirectionStreak =
+                (netForm >= STREAK_RD_PAUSE_THRESHOLD && delta > 0.0) ||
+                    (netForm <= -STREAK_RD_PAUSE_THRESHOLD && delta < 0.0)
+            val isExpectedMismatch =
+                (delta > 0.0 && expectedScore >= EXPECTED_MISMATCH_WIN_THRESHOLD) ||
+                    (delta < 0.0 && expectedScore <= EXPECTED_MISMATCH_LOSS_THRESHOLD)
+            if (sameDirectionStreak && !isExpectedMismatch) {
+                return max(TrackEloEntity.MIN_RATING_DEVIATION, currentRd)
+            }
+        }
+        val factor = if (opponentRd <= 110.0) RD_DECAY_VS_CALIBRATED else RD_DECAY_VS_UNCALIBRATED
         return max(TrackEloEntity.MIN_RATING_DEVIATION, currentRd * factor)
     }
 
@@ -185,20 +220,35 @@ object EloMath {
         val deltaA = if (shieldActiveA) rawDeltaA * shieldMultiplier else rawDeltaA
         val deltaB = if (shieldActiveB) rawDeltaB * shieldMultiplier else rawDeltaB
 
+        val isTie = outcome == ComparisonOutcome.TIE
+
         val updatedA = trackA.copy(
             elo = trackA.elo + deltaA,
-            ratingDeviation = nextRatingDeviation(effRdA, effRdB),
+            ratingDeviation = nextRatingDeviation(
+                currentRd = effRdA,
+                opponentRd = effRdB,
+                netForm = recentFormA?.netForm ?: 0,
+                delta = deltaA,
+                expectedScore = expectedA,
+                isTie = isTie,
+            ),
             matchCount = trackA.matchCount + 1,
             updatedAt = nowMs,
         )
         val updatedB = trackB.copy(
             elo = trackB.elo + deltaB,
-            ratingDeviation = nextRatingDeviation(effRdB, effRdA),
+            ratingDeviation = nextRatingDeviation(
+                currentRd = effRdB,
+                opponentRd = effRdA,
+                netForm = recentFormB?.netForm ?: 0,
+                delta = deltaB,
+                expectedScore = expectedB,
+                isTie = isTie,
+            ),
             matchCount = trackB.matchCount + 1,
             updatedAt = nowMs,
         )
 
-        val isTie = outcome == ComparisonOutcome.TIE
         val winnerId: String
         val loserId: String
         val winnerDelta: Double
@@ -270,6 +320,7 @@ object EloMath {
         val shieldMultiplier = 1.0 - (clampedShield / 100.0)
         val pairCountByTrack = HashMap<String, Int>(n)
         val rdSumByTrack = HashMap<String, Double>(n)
+        val expectedSumByTrack = HashMap<String, Double>(n)
 
         fun effectiveRdFor(track: TrackEloEntity): Double =
             recentFormsByTrackId[track.trackId]?.effectiveRd ?: track.ratingDeviation
@@ -281,13 +332,17 @@ object EloMath {
                 val loser = orderedTracks[j]
                 val loserIsAnchor = loser.trackId in readOnlyAnchorIds
                 if (winnerIsAnchor && loserIsAnchor) continue
+                val expW = expectedScore(winner.elo, loser.elo)
+                val expL = 1.0 - expW
                 if (!winnerIsAnchor) {
                     pairCountByTrack[winner.trackId] = (pairCountByTrack[winner.trackId] ?: 0) + 1
                     rdSumByTrack[winner.trackId] = (rdSumByTrack[winner.trackId] ?: 0.0) + effectiveRdFor(loser)
+                    expectedSumByTrack[winner.trackId] = (expectedSumByTrack[winner.trackId] ?: 0.0) + expW
                 }
                 if (!loserIsAnchor) {
                     pairCountByTrack[loser.trackId] = (pairCountByTrack[loser.trackId] ?: 0) + 1
                     rdSumByTrack[loser.trackId] = (rdSumByTrack[loser.trackId] ?: 0.0) + effectiveRdFor(winner)
+                    expectedSumByTrack[loser.trackId] = (expectedSumByTrack[loser.trackId] ?: 0.0) + expL
                 }
             }
         }
@@ -389,9 +444,16 @@ object EloMath {
             val pairCount = pairCountByTrack[track.trackId] ?: return@mapNotNull null
             val delta = deltaAccum[track.trackId] ?: 0.0
             val avgOpponentRd = (rdSumByTrack[track.trackId] ?: (effectiveRdFor(track) * pairCount)) / pairCount.toDouble()
+            val avgExpected = (expectedSumByTrack[track.trackId] ?: (0.5 * pairCount)) / pairCount.toDouble()
             track.copy(
                 elo = track.elo + delta,
-                ratingDeviation = nextRatingDeviation(effectiveRdFor(track), avgOpponentRd),
+                ratingDeviation = nextRatingDeviation(
+                    currentRd = effectiveRdFor(track),
+                    opponentRd = avgOpponentRd,
+                    netForm = recentFormsByTrackId[track.trackId]?.netForm ?: 0,
+                    delta = delta,
+                    expectedScore = avgExpected,
+                ),
                 matchCount = track.matchCount + 1,
                 updatedAt = nowMs,
             )

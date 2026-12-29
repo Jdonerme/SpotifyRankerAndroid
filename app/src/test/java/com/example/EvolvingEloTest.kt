@@ -96,19 +96,19 @@ class EvolvingEloTest {
 
     @Test
     fun momentumMultiplier_usesNetCountNotPercentageAndIsSameDirectionOnly() {
-        // 1 win / 0 losses (net +1) -> 1.05x, far smaller than 10 wins / 0 losses (net +10) -> 1.50x
-        assertEquals(1.05, TrackFormCalculator.momentumMultiplierFor(netForm = 1, delta = 10.0), 0.001)
-        assertEquals(1.50, TrackFormCalculator.momentumMultiplierFor(netForm = 10, delta = 10.0), 0.001)
+        // 1 win / 0 losses (net +1) -> 1.08x, far smaller than 10 wins / 0 losses (net +10) -> 1.80x
+        assertEquals(1.08, TrackFormCalculator.momentumMultiplierFor(netForm = 1, delta = 10.0), 0.001)
+        assertEquals(1.80, TrackFormCalculator.momentumMultiplierFor(netForm = 10, delta = 10.0), 0.001)
         // Clamped past 10
-        assertEquals(1.50, TrackFormCalculator.momentumMultiplierFor(netForm = 14, delta = 10.0), 0.001)
+        assertEquals(1.80, TrackFormCalculator.momentumMultiplierFor(netForm = 14, delta = 10.0), 0.001)
         // 5W / 5L (net 0) -> neutral
         assertEquals(1.00, TrackFormCalculator.momentumMultiplierFor(netForm = 0, delta = 10.0), 0.001)
         // Counter-streak loss during hot streak stays 1.00x (no harsh whiplash)
         assertEquals(1.00, TrackFormCalculator.momentumMultiplierFor(netForm = 8, delta = -10.0), 0.001)
         // Counter-streak win during cold streak stays 1.00x
         assertEquals(1.00, TrackFormCalculator.momentumMultiplierFor(netForm = -6, delta = 10.0), 0.001)
-        // Same-direction loss during cold streak scales up to 1.30x
-        assertEquals(1.30, TrackFormCalculator.momentumMultiplierFor(netForm = -6, delta = -10.0), 0.001)
+        // Same-direction loss during cold streak scales up to 1.48x
+        assertEquals(1.48, TrackFormCalculator.momentumMultiplierFor(netForm = -6, delta = -10.0), 0.001)
     }
 
     @Test
@@ -136,11 +136,11 @@ class EvolvingEloTest {
         val coldTrack = makeTrack("cold", elo = 1600.0, rd = 100.0, matches = 10)
         val opponent = makeTrack("opp", elo = 1600.0, rd = 100.0, matches = 10)
 
-        // Cold track: 0W / 8L -> netForm = -8 -> 1.40x on loss
+        // Cold track: 0W / 8L -> netForm = -8 -> 1.64x on loss
         val coldForm = TrackRecentForm("cold", wins = 0, losses = 8, ties = 0, lastComparedAtMs = now, storedRd = 100.0, effectiveRd = 100.0)
         val neutralForm = TrackRecentForm("opp", wins = 4, losses = 4, ties = 0, lastComparedAtMs = now, storedRd = 100.0, effectiveRd = 100.0)
 
-        // Equal Elo, K=18 -> base loss = -9.0 -> momentum 1.40x = -12.6 -> 50% overplay shield = -6.3
+        // Equal Elo, K=18 -> base loss = -9.0 -> momentum 1.64x = -14.76 -> 50% overplay shield = -7.38
         val res = EloMath.evaluateMatchup(
             trackA = coldTrack,
             trackB = opponent,
@@ -154,7 +154,7 @@ class EvolvingEloTest {
             recentFormB = neutralForm,
         )
         assertTrue(res.trackALossShielded)
-        assertEquals(-6.3, res.deltaA, 0.05)
+        assertEquals(-7.38, res.deltaA, 0.05)
         assertEquals(9.0, res.deltaB, 0.05)
     }
 
@@ -210,7 +210,10 @@ class EvolvingEloTest {
         )
         val baseGain = baseline.deltasByTrackId["hot"]!!
         val hotGain = boosted.deltasByTrackId["hot"]!!
-        assertEquals(baseGain * 1.50, hotGain, 0.05)
+        assertEquals(baseGain * 1.80, hotGain, 0.05)
+        // Hot winner (netForm +10) against an equal-Elo peer pauses RD contraction in ordered list too
+        val updatedHot = boosted.updatedTracks.first { it.trackId == "hot" }
+        assertEquals(hotWinner.ratingDeviation, updatedHot.ratingDeviation, 0.001)
     }
 
     @Test
@@ -374,5 +377,118 @@ class EvolvingEloTest {
         assertEquals(5, combinedForm.wins)
         assertEquals(0, combinedForm.losses)
         assertEquals(FormStatus.RISING, combinedForm.status)
+    }
+
+    @Test
+    fun streakRdPause_pausesAtNet3ResumesBySingleStepOnBreakOrTieAndContractsOnExpectedMismatches() {
+        val now = 1_800_000_000_000L
+        val (initRd, initMatches) = com.example.domain.EloSeedingEngine.initialMaturityForTier(1)
+
+        var track = makeTrack("streak", elo = 1600.0, rd = initRd, matches = initMatches, tier = 1)
+        val logs = mutableListOf<ComparisonLogEntity>()
+        val rdAfterMatch = mutableListOf<Double>()
+
+        // 1. Run 10 straight wins against equal-Elo calibrated peers (RD = 90)
+        for (i in 0 until 10) {
+            val t = now + i * 1_000L
+            val form = TrackFormCalculator.fromLogs(track, logs, t)
+            val opp = makeTrack("opp_$i", elo = track.elo, rd = 90.0, matches = 10, tier = 1)
+            val res = EloMath.evaluateMatchup(
+                trackA = track,
+                trackB = opp,
+                outcome = ComparisonOutcome.WINNER_A,
+                sessionId = null,
+                nowMs = t,
+                recentFormA = form,
+            )
+            track = res.updatedTrackA
+            logs.add(res.log.copy(id = (i + 1).toLong()))
+            rdAfterMatch.add(track.ratingDeviation)
+        }
+
+        // First 3 wins (prior netForm 0, +1, +2) contract RD normally (0.90x each step)
+        assertTrue(rdAfterMatch[0] < initRd)
+        assertTrue(rdAfterMatch[1] < rdAfterMatch[0])
+        assertTrue(rdAfterMatch[2] < rdAfterMatch[1])
+        val pausedRd = rdAfterMatch[2]
+
+        // Wins 4..10 (prior netForm +3..+9) pause RD contraction cleanly at the exact same value
+        for (idx in 3 until 10) {
+            assertEquals("Expected RD to stay paused on win #${idx + 1}", pausedRd, rdAfterMatch[idx], 0.001)
+        }
+
+        // 2. Taking a counter-streak loss resumes RD contraction by exactly 1 normal step (no retroactive catch-up)
+        val hotForm = TrackFormCalculator.fromLogs(track, logs, now + 20_000L)
+        val peerOpp = makeTrack("peer_loss", elo = track.elo, rd = 90.0, matches = 10, tier = 1)
+        val lossRes = EloMath.evaluateMatchup(
+            trackA = track,
+            trackB = peerOpp,
+            outcome = ComparisonOutcome.WINNER_B,
+            sessionId = null,
+            nowMs = now + 20_000L,
+            recentFormA = hotForm,
+        )
+        assertEquals(pausedRd * EloMath.RD_DECAY_VS_CALIBRATED, lossRes.updatedTrackA.ratingDeviation, 0.001)
+
+        // 3. A tie during a hot streak also contracts RD by exactly 1 normal step (even if delta > 0 vs higher Elo)
+        val higherOpp = makeTrack("higher_tie", elo = track.elo + 80.0, rd = 90.0, matches = 10, tier = 1)
+        val tieRes = EloMath.evaluateMatchup(
+            trackA = track,
+            trackB = higherOpp,
+            outcome = ComparisonOutcome.TIE,
+            sessionId = null,
+            nowMs = now + 21_000L,
+            recentFormA = hotForm,
+        )
+        assertEquals(pausedRd * EloMath.RD_DECAY_VS_CALIBRATED, tieRes.updatedTrackA.ratingDeviation, 0.001)
+
+        // 4. Expected-mismatch safeguard: a #1 favorite (2000 Elo) on a hot streak beating a 1800 Elo track
+        //    (expectedScore ~= 0.76 >= 0.70) still contracts RD normally so #1 never gets stuck at high RD
+        val kingTrack = makeTrack("king", elo = 2000.0, rd = 110.0, matches = 10, tier = 1)
+        val weakerOpp = makeTrack("weak", elo = 1800.0, rd = 90.0, matches = 10, tier = 1)
+        val kingForm = TrackRecentForm("king", wins = 8, losses = 0, ties = 0, lastComparedAtMs = now, storedRd = 110.0, effectiveRd = 110.0)
+        val kingWin = EloMath.evaluateMatchup(
+            trackA = kingTrack,
+            trackB = weakerOpp,
+            outcome = ComparisonOutcome.WINNER_A,
+            sessionId = null,
+            nowMs = now + 22_000L,
+            recentFormA = kingForm,
+        )
+        assertEquals(110.0 * EloMath.RD_DECAY_VS_CALIBRATED, kingWin.updatedTrackA.ratingDeviation, 0.001)
+
+        // 5. Cold streak symmetry: losing to a peer pauses RD, while losing an expected mismatch (last-place track)
+        //    or bouncing back with a win contracts RD by 1 normal step
+        val coldTrack = makeTrack("cold_streak", elo = 1400.0, rd = 110.0, matches = 8, tier = 2)
+        val coldForm = TrackRecentForm("cold_streak", wins = 0, losses = 5, ties = 0, lastComparedAtMs = now, storedRd = 110.0, effectiveRd = 110.0)
+        val coldPeerLoss = EloMath.evaluateMatchup(
+            trackA = coldTrack,
+            trackB = makeTrack("cold_peer", elo = 1400.0, rd = 90.0, matches = 10, tier = 2),
+            outcome = ComparisonOutcome.WINNER_B,
+            sessionId = null,
+            nowMs = now + 23_000L,
+            recentFormA = coldForm,
+        )
+        assertEquals(110.0, coldPeerLoss.updatedTrackA.ratingDeviation, 0.001)
+
+        val coldMismatchLoss = EloMath.evaluateMatchup(
+            trackA = coldTrack,
+            trackB = makeTrack("much_stronger", elo = 1650.0, rd = 90.0, matches = 10, tier = 1),
+            outcome = ComparisonOutcome.WINNER_B,
+            sessionId = null,
+            nowMs = now + 24_000L,
+            recentFormA = coldForm,
+        )
+        assertEquals(110.0 * EloMath.RD_DECAY_VS_CALIBRATED, coldMismatchLoss.updatedTrackA.ratingDeviation, 0.001)
+
+        val coldBounceWin = EloMath.evaluateMatchup(
+            trackA = coldTrack,
+            trackB = makeTrack("cold_peer_win", elo = 1400.0, rd = 90.0, matches = 10, tier = 2),
+            outcome = ComparisonOutcome.WINNER_A,
+            sessionId = null,
+            nowMs = now + 25_000L,
+            recentFormA = coldForm,
+        )
+        assertEquals(110.0 * EloMath.RD_DECAY_VS_CALIBRATED, coldBounceWin.updatedTrackA.ratingDeviation, 0.001)
     }
 }

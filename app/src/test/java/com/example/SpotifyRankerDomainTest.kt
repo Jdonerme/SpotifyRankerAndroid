@@ -251,7 +251,7 @@ class SpotifyRankerDomainTest {
         val b = sampleTrackElo("b", "Track B", tier = 2, elo = 1400.0, rd = 200.0, matches = 0)
 
         // Equal ratings (both 0 matches): winner gets +14 with K=28, loser is softened by 0.40x
-        // uncalibrated opponent reliability (-5.6), RD contracts from 200 -> 180
+        // uncalibrated opponent reliability (-5.6), RD contracts from 200 -> 186 (0.93x vs fresh opponent)
         val winRes = com.example.domain.EloMath.evaluateMatchup(
             a, b, com.example.domain.ComparisonOutcome.WINNER_A, sessionId = "s1", nowMs = now,
         )
@@ -259,7 +259,7 @@ class SpotifyRankerDomainTest {
         assertEquals(-5.6, winRes.deltaB, 0.01)
         assertTrue(winRes.trackBLossDampened)
         assertEquals(1414.0, winRes.updatedTrackA.elo, 0.01)
-        assertEquals(180.0, winRes.updatedTrackA.ratingDeviation, 0.01)
+        assertEquals(186.0, winRes.updatedTrackA.ratingDeviation, 0.01)
         assertEquals(1, winRes.updatedTrackA.matchCount)
         assertFalse(winRes.log.isTie)
 
@@ -272,8 +272,8 @@ class SpotifyRankerDomainTest {
         assertTrue(tieRes.log.isTie)
         assertTrue(tieRes.deltaA < 0.0)
         assertTrue(tieRes.deltaB > 0.0)
-        // Underdog faced low-RD anchor (<=110) so contracts at 0.86x -> 172.0
-        assertEquals(172.0, tieRes.updatedTrackB.ratingDeviation, 0.01)
+        // Underdog faced low-RD anchor (<=110) so contracts at 0.90x -> 180.0
+        assertEquals(180.0, tieRes.updatedTrackB.ratingDeviation, 0.01)
 
         // Ordered list (drag-and-drop) awards positive delta to #1 and negative delta to #4
         val ordered = listOf(
@@ -854,10 +854,10 @@ class SpotifyRankerDomainTest {
     @Test
     fun `eloMath applies asymmetric overplay loss shield to losses while preserving 100pct win Elo`() {
         val now = 1_700_000_000_000L
-        val overplayed = sampleTrackElo("hot", "Overplayed Favorite", tier = 1, elo = 1600.0, rd = 100.0, matches = 5)
-        val fresh = sampleTrackElo("fresh", "Fresh Challenger", tier = 1, elo = 1600.0, rd = 100.0, matches = 5)
+        val overplayed = sampleTrackElo("hot", "Overplayed Favorite", tier = 1, elo = 1600.0, rd = 80.0, matches = 5)
+        val fresh = sampleTrackElo("fresh", "Fresh Challenger", tier = 1, elo = 1600.0, rd = 80.0, matches = 5)
 
-        // When the overplayed track LOSES (equal Elo, RD=100 -> K=18 -> raw -9), 50% shield dampens loss to -4.5
+        // When the overplayed track LOSES (equal Elo, RD=80 -> K=18 -> raw -9), 50% shield dampens loss to -4.5
         val lossResult = com.example.domain.EloMath.evaluateMatchup(
             trackA = overplayed,
             trackB = fresh,
@@ -1146,16 +1146,17 @@ class SpotifyRankerDomainTest {
         // Single-track edge case -> 2000.0
         assertEquals(2000.0, com.example.domain.EloSeedingEngine.computeSinglePlaylistBaseElo(0, 1, false), 0.001)
 
-        // Tier 1 pre-calibrated maturity (RD=120, honest matchCount=0) vs Tiers 2-4 (RD=200, matchCount=0)
-        assertEquals(120.0 to 0, com.example.domain.EloSeedingEngine.initialMaturityForTier(1))
+        // Tier 1 pre-calibrated maturity (RD=150, honest matchCount=0) vs Tiers 2-4 (RD=200, matchCount=0)
+        assertEquals(150.0 to 0, com.example.domain.EloSeedingEngine.initialMaturityForTier(1))
         assertEquals(200.0 to 0, com.example.domain.EloSeedingEngine.initialMaturityForTier(2))
         assertEquals(200.0 to 0, com.example.domain.EloSeedingEngine.initialMaturityForTier(3))
         assertEquals(200.0 to 0, com.example.domain.EloSeedingEngine.initialMaturityForTier(4))
 
-        // RD-aware K-factor keeps freshly seeded Tier 1 (0 matches, RD=120) calm at K=18 while uncalibrated Tiers 2-4 stay K=28
-        assertEquals(18.0, com.example.domain.EloMath.kFactorFor(0, 120.0), 0.001)
+        // RD-aware K-factor transitions cleanly: RD > 85 -> K=28, RD <= 85 -> K=18, RD <= 60 -> K=12
+        assertEquals(28.0, com.example.domain.EloMath.kFactorFor(0, 150.0), 0.001)
+        assertEquals(18.0, com.example.domain.EloMath.kFactorFor(0, 80.0), 0.001)
         assertEquals(28.0, com.example.domain.EloMath.kFactorFor(0, 200.0), 0.001)
-        assertEquals(12.0, com.example.domain.EloMath.kFactorFor(0, 70.0), 0.001)
+        assertEquals(12.0, com.example.domain.EloMath.kFactorFor(0, 55.0), 0.001)
     }
 
     @Test
@@ -2071,24 +2072,24 @@ class SpotifyRankerDomainTest {
     fun `eloMath scales Tier 1 and cross-tier upsets significantly above equal matchups and decays upset boost with matchCount`() {
         val now = 1_700_000_000_000L
 
-        // 1. Within Tier 1 (0 matches, RD=120, K=18):
+        // 1. Within Tier 1 (0 matches, calibrated RD=80 -> K=18):
         //    - Equal Elo -> winner +9, loser softened by 0.40x uncalibrated reliability (-3.6)
-        val t1EqA = sampleTrackElo("t1_eq_a", "T1 Eq A", tier = 1, elo = 1750.0, rd = 120.0, matches = 0)
-        val t1EqB = sampleTrackElo("t1_eq_b", "T1 Eq B", tier = 1, elo = 1750.0, rd = 120.0, matches = 0)
+        val t1EqA = sampleTrackElo("t1_eq_a", "T1 Eq A", tier = 1, elo = 1750.0, rd = 80.0, matches = 0)
+        val t1EqB = sampleTrackElo("t1_eq_b", "T1 Eq B", tier = 1, elo = 1750.0, rd = 80.0, matches = 0)
         val t1EqRes = com.example.domain.EloMath.evaluateMatchup(t1EqA, t1EqB, com.example.domain.ComparisonOutcome.WINNER_A, null, now)
         assertEquals(9.0, t1EqRes.deltaA, 0.05)
         assertEquals(-3.6, t1EqRes.deltaB, 0.05)
 
         //    - 200 Elo gap upset within Tier 1 (both 0 matches) -> winner still climbs ~+39,
         //      loser is softened (~-5.5) against unproven 0-match winner (no upset stack)
-        val t1Low = sampleTrackElo("t1_low", "T1 Low", tier = 1, elo = 1650.0, rd = 120.0, matches = 0)
-        val t1High = sampleTrackElo("t1_high", "T1 High", tier = 1, elo = 1850.0, rd = 120.0, matches = 0)
+        val t1Low = sampleTrackElo("t1_low", "T1 Low", tier = 1, elo = 1650.0, rd = 80.0, matches = 0)
+        val t1High = sampleTrackElo("t1_high", "T1 High", tier = 1, elo = 1850.0, rd = 80.0, matches = 0)
         val t1Upset200 = com.example.domain.EloMath.evaluateMatchup(t1Low, t1High, com.example.domain.ComparisonOutcome.WINNER_A, null, now)
         assertTrue("Expected Tier 1 200-gap upset winner around +39, got ${t1Upset200.deltaA}", t1Upset200.deltaA in 37.0..42.0)
         assertTrue("Expected Tier 1 early loser dampened around -5.5, got ${t1Upset200.deltaB}", t1Upset200.deltaB in -7.0..-4.0)
 
         // 2. Tiers 2-4 (0 matches, RD=200, K=28): equal Elo winner stays +14, 200-Elo upset climbs (~+60.6),
-        //    while a battle-tested Tier 1 favorite (15 matches, K=12) losing to an uncalibrated 0-match track
+        //    while a battle-tested Tier 1 favorite (15 matches, RD=55 -> K=12) losing to an uncalibrated 0-match track
         //    is further softened (~-3.6) until the challenger proves itself.
         val eqA = sampleTrackElo("eq_a", "Eq A", tier = 2, elo = 1400.0, rd = 200.0, matches = 0)
         val eqB = sampleTrackElo("eq_b", "Eq B", tier = 2, elo = 1400.0, rd = 200.0, matches = 0)
@@ -2096,7 +2097,7 @@ class SpotifyRankerDomainTest {
         assertEquals(14.0, eqRes.deltaA, 0.05)
 
         val tier2Underdog = sampleTrackElo("u200", "Underdog 200", tier = 2, elo = 1400.0, rd = 200.0, matches = 0)
-        val veteranTier1 = sampleTrackElo("vet1600", "Veteran T1", tier = 1, elo = 1600.0, rd = 65.0, matches = 15)
+        val veteranTier1 = sampleTrackElo("vet1600", "Veteran T1", tier = 1, elo = 1600.0, rd = 55.0, matches = 15)
         val crossUpset = com.example.domain.EloMath.evaluateMatchup(
             tier2Underdog, veteranTier1, com.example.domain.ComparisonOutcome.WINNER_A, null, now,
         )
