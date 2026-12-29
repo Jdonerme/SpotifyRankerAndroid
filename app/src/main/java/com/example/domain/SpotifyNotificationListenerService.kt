@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -56,11 +57,20 @@ class SpotifyNotificationListenerService : NotificationListenerService() {
     private val trackerMutex = Mutex()
     private val tracker = OfflinePlayMatcher.PlaybackSessionTracker()
     private var thresholdTimerJob: Job? = null
+    private val persistenceChannel = Channel<TrackerStepResult>(Channel.UNLIMITED)
 
     private var mediaSessionManager: MediaSessionManager? = null
     private var activeController: MediaController? = null
     private var lastSavedSpinTrackId: String? = null
     private var lastSavedSpinPlayedAtMs: Long? = null
+
+    init {
+        serviceScope.launch {
+            for (step in persistenceChannel) {
+                processStepResult(step)
+            }
+        }
+    }
 
     private val sessionsChangedListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
         attachToSpotifyController(controllers)
@@ -124,6 +134,7 @@ class SpotifyNotificationListenerService : NotificationListenerService() {
         unregisterSessionListener()
         detachController()
         thresholdTimerJob?.cancel()
+        persistenceChannel.close()
         serviceScope.cancel()
         _state.value = _state.value.copy(
             isServiceConnected = false,
@@ -249,13 +260,14 @@ class SpotifyNotificationListenerService : NotificationListenerService() {
             }
             return
         }
-        val step = trackerMutex.withLock {
+        trackerMutex.withLock {
             val result = tracker.onMetadataChanged(metadata, eventAtMs)
             rescheduleThresholdTimerLocked(eventAtMs)
-            result
+            if (result.finalizedTimestamp != null || result.qualifiedPlay != null) {
+                persistenceChannel.trySend(result)
+            }
         }
         _state.value = _state.value.copy(lastObservedTrack = metadata.displayLabel)
-        processStepResult(step)
     }
 
     private suspend fun handlePlaybackState(
@@ -272,25 +284,28 @@ class SpotifyNotificationListenerService : NotificationListenerService() {
             }
             return
         }
-        val step = trackerMutex.withLock {
+        trackerMutex.withLock {
             val result = if (isHardStop) {
                 tracker.onStopped(eventAtMs)
             } else {
                 tracker.onPlaybackStateChanged(playing, positionMs, eventAtMs)
             }
             rescheduleThresholdTimerLocked(eventAtMs)
-            result
+            if (result.finalizedTimestamp != null || result.qualifiedPlay != null) {
+                persistenceChannel.trySend(result)
+            }
         }
-        processStepResult(step)
     }
 
     private suspend fun handleSessionStopped(eventAtMs: Long) {
-        val step = trackerMutex.withLock {
+        trackerMutex.withLock {
             thresholdTimerJob?.cancel()
             thresholdTimerJob = null
-            tracker.onStopped(eventAtMs)
+            val result = tracker.onStopped(eventAtMs)
+            if (result.finalizedTimestamp != null || result.qualifiedPlay != null) {
+                persistenceChannel.trySend(result)
+            }
         }
-        processStepResult(step)
     }
 
     private fun rescheduleThresholdTimerLocked(nowMs: Long) {
@@ -300,11 +315,11 @@ class SpotifyNotificationListenerService : NotificationListenerService() {
         thresholdTimerJob = serviceScope.launch {
             delay(remainingMs.coerceAtLeast(1_000L))
             if (!isLoggingEnabled()) return@launch
-            val qualified = trackerMutex.withLock {
-                tracker.flushNow(System.currentTimeMillis())
-            }
-            if (qualified != null) {
-                persistQualifiedPlay(qualified)
+            trackerMutex.withLock {
+                val qualified = tracker.flushNow(System.currentTimeMillis())
+                if (qualified != null) {
+                    persistenceChannel.trySend(TrackerStepResult(qualifiedPlay = qualified))
+                }
             }
         }
     }

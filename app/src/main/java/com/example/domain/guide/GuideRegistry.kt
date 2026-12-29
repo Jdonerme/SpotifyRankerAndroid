@@ -278,7 +278,7 @@ object GuideRegistry {
             category = GuideCategory.SETTINGS_REFERENCE,
             title = "Background Sync, Cache Mode & Google Drive Backups",
             shortSummary = "Keep play history fresh automatically, save API calls, and protect your Elo database.",
-            whatItDoes = "Background Play Sync periodically checks your Spotify Recently Played feed so Listening Sessions appear automatically. The Offline Notification Logger captures plays from Spotify's media notification even when you're offline or listening beyond Spotify's 50-track recent-play limit. Developer Cache Mode reuses cached playlists to minimize API calls, and Google Drive Backups save your full Elo database safely to the cloud.",
+            whatItDoes = "Background Play Sync periodically checks your Spotify Recently Played feed so Listening Sessions appear automatically. The Offline Notification Logger captures plays from Spotify's media notification even when you're offline or listening beyond Spotify's 50-track recent-play limit—cross-source plays are reconciled 1-to-1 within ±10 minutes to prevent double-counting, and each song is placed into at most one session per hour (while genuine replays still count toward play totals and Effective Score). Developer Cache Mode reuses cached playlists to minimize API calls, and Google Drive Backups save your full Elo database safely to the cloud.",
             whyUseIt = "Enable Background Sync (30m or 1h) plus Offline Notification Logger if you listen in long stretches or offline flights so no plays are missed. Turn on Google Drive Auto-Backup so switching phones never loses months of rankings.",
             examples = listOf(
                 GuideExample(

@@ -2096,7 +2096,7 @@ fun SettingsScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Event-driven listener for Spotify's MediaSession (ignores all other apps, zero polling). Logs plays offline after 30s (or 50% of short tracks) and updates each play's timestamp when the track ends so online sync deduplicates cleanly within ±45s.",
+                                text = "Event-driven listener for Spotify's MediaSession (ignores all other apps, zero polling). Logs plays offline after 30s (or 50% of short tracks), reconciles against Spotify sync within ±10m so plays are never double-counted, and caps each song to at most one session card per hour.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

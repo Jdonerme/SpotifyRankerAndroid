@@ -10,6 +10,8 @@ import com.example.data.store.AppSettingsStore
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class HistorySyncSummary(
     val fetchedItems: Int,
@@ -24,7 +26,10 @@ data class HistorySyncSummary(
  * Phase 2 Passive Listening History Syncer:
  * - Polls GET /v1/me/player/recently-played?limit=50 with `after` cursor (or uses deterministic
  *   Offline Mock Dev Mode sessions with 0 API calls)
- * - Deduplicates play events within a +-45s window per track (Phase 4 NotificationListener-ready)
+ * - Deduplicates play events within +-45s for same-source plays and +-10m (1-to-1) across local
+ *   NotificationListener vs. Spotify API sources (reconciling matched local timestamps to API)
+ * - Enforces a 1-hour per-song cooldown across listening sessions so a track gets at most one
+ *   session card per hour while still logging genuine repeat plays for playCount / Effective Score
  * - Groups contiguous plays separated by <= 45 minutes, then coalesces pending sessions below
  *   [MIN_BATCH_TRACKS] (20) distinct tracks into batches of 20–35 tracks (hard capped at 35)
  * - Updates TrackElo.playCount and TrackElo.lastPlayedAt WITHOUT touching Elo or RD
@@ -36,6 +41,8 @@ class ListeningHistorySyncer(
     private val rankerDao: RankerDao,
     private val settingsStore: AppSettingsStore,
 ) {
+    private val syncMutex = Mutex()
+
     @Volatile
     private var inMemoryActiveSessionId: String? = null
 
@@ -58,11 +65,11 @@ class ListeningHistorySyncer(
      * - Coalesces small sessions below [MIN_BATCH_TRACKS] (20) distinct tracks into 20–35 batches
      * Runs inside a single atomic Room transaction.
      */
-    suspend fun coalescePendingSessions(): Int {
+    suspend fun coalescePendingSessions(): Int = syncMutex.withLock {
         val settings = settingsStore.current()
         val existingSessions = rankerDao.getAllSessionsOnce()
         val pending = existingSessions.filter { it.status == RankingSessionEntity.STATUS_PENDING }
-        if (pending.isEmpty()) return 0
+        if (pending.isEmpty()) return@withLock 0
         val existingEvents = rankerDao.getAllPlayEventsOnce()
         val lockedIds = activeLockedSessionIds(persistedActiveId = settings.activeRankingSessionId)
         val maxBatch = settings.sessionMaxBatchTracks
@@ -80,7 +87,7 @@ class ListeningHistorySyncer(
             grouped.sessionsToUpsert.isEmpty() &&
             grouped.eventReassignments.isEmpty()
         ) {
-            return 0
+            return@withLock 0
         }
         rankerDao.applySessionSyncAndCoalesce(
             sessionsToUpsert = grouped.sessionsToUpsert,
@@ -89,7 +96,7 @@ class ListeningHistorySyncer(
             sessionIdsToDelete = grouped.sessionIdsToDelete,
             eventReassignments = grouped.eventReassignments,
         )
-        return grouped.sessionIdsToDelete.size + grouped.sessionsToUpsert.size
+        grouped.sessionIdsToDelete.size + grouped.sessionsToUpsert.size
     }
 
     /**
@@ -123,7 +130,7 @@ class ListeningHistorySyncer(
         accessToken: String?,
         mockDevModeEnabled: Boolean,
         nowMs: Long = System.currentTimeMillis(),
-    ): HistorySyncSummary {
+    ): HistorySyncSummary = syncMutex.withLock {
         val settings = settingsStore.current()
         val seededTracks = rankerDao.getAllTracksOnce()
         if (seededTracks.isEmpty()) {
@@ -161,10 +168,8 @@ class ListeningHistorySyncer(
         val existingSessions = rankerDao.getAllSessionsOnce()
         val existingPending = existingSessions.filter { it.status == RankingSessionEntity.STATUS_PENDING }
 
-        // Match only plays that belong to seeded tracks, and deduplicate within +-45 seconds
-        val matchedNewPlays = mutableListOf<Pair<String, Long>>()
-        var matchedTotal = 0
-
+        // Match only plays that belong to seeded tracks
+        val matchedRawPlays = mutableListOf<Pair<String, Long>>()
         for (item in fetchedItems.sortedBy { it.playedAtMs }) {
             val matchedTrackId = when {
                 VersionDuplicateDetector.isLocalTrack(item.track) ->
@@ -175,17 +180,40 @@ class ListeningHistorySyncer(
                 item.track.linkedFromId != null && item.track.linkedFromId in tracksById -> item.track.linkedFromId
                 else -> null
             } ?: continue
+            matchedRawPlays.add(matchedTrackId to item.playedAtMs)
+        }
+        val matchedTotal = matchedRawPlays.size
 
-            matchedTotal += 1
+        // Deduplicate same-source plays (+-45s) and cross-source local vs API plays (+-10m, 1-to-1)
+        val dedup = deduplicateIncomingPlays(
+            incomingPlays = matchedRawPlays,
+            incomingSource = PlayEventEntity.SOURCE_SPOTIFY_API,
+            existingEvents = existingEvents,
+        )
+        val matchedNewPlays = dedup.newPlays
 
-            val alreadyLogged = existingEvents.any { ev ->
-                ev.trackId == matchedTrackId && abs(ev.playedAt - item.playedAtMs) <= DEDUP_WINDOW_MS
-            } || matchedNewPlays.any { (tid, ts) ->
-                tid == matchedTrackId && abs(ts - item.playedAtMs) <= DEDUP_WINDOW_MS
-            }
+        for (rec in dedup.reconciledLocalPlays) {
+            rankerDao.reconcilePlayEventToApi(
+                eventId = rec.eventId,
+                apiPlayedAt = rec.apiPlayedAtMs,
+            )
+            rankerDao.updateTrackLastPlayedAtIfNewer(
+                trackId = rec.trackId,
+                playedAt = rec.apiPlayedAtMs,
+            )
+        }
 
-            if (!alreadyLogged) {
-                matchedNewPlays.add(matchedTrackId to item.playedAtMs)
+        val reconciledById = dedup.reconciledLocalPlays.associateBy { it.eventId }
+        val effectiveExistingEvents = if (reconciledById.isEmpty()) {
+            existingEvents
+        } else {
+            existingEvents.map { ev ->
+                val rec = reconciledById[ev.id]
+                if (rec != null) {
+                    ev.copy(source = PlayEventEntity.SOURCE_SPOTIFY_API, playedAt = rec.apiPlayedAtMs)
+                } else {
+                    ev
+                }
             }
         }
 
@@ -195,7 +223,7 @@ class ListeningHistorySyncer(
         val grouped = groupPlaysIntoSessions(
             newPlays = matchedNewPlays,
             existingPendingSessions = existingPending,
-            existingEvents = existingEvents,
+            existingEvents = effectiveExistingEvents,
             minBatchTracks = minBatch,
             maxBatchTracks = maxBatch,
             lockedSessionIds = lockedIds,
@@ -220,7 +248,7 @@ class ListeningHistorySyncer(
             if (!mockDevModeEnabled) {
                 settingsStore.updateHistorySyncCursor(newCursorMs, nowMs)
             }
-            return HistorySyncSummary(
+            return@withLock HistorySyncSummary(
                 fetchedItems = fetchedItems.size,
                 matchedSeededPlays = matchedTotal,
                 newPlayEventsSaved = 0,
@@ -250,7 +278,7 @@ class ListeningHistorySyncer(
 
         prunePastSessions(nowMs = nowMs)
 
-        return HistorySyncSummary(
+        HistorySyncSummary(
             fetchedItems = fetchedItems.size,
             matchedSeededPlays = matchedTotal,
             newPlayEventsSaved = grouped.eventsToInsert.size,
@@ -261,9 +289,11 @@ class ListeningHistorySyncer(
     }
 
     /**
-     * Records a single locally observed play (e.g., from Spotify Device Broadcast Status while
-     * offline). Deduplicates against existing events within ±[DEDUP_WINDOW_MS] (45s), updates
-     * `playCount` and `lastPlayedAt` without touching Elo/RD, and folds into pending sessions.
+     * Records a single locally observed play (e.g., from Spotify NotificationListener while
+     * offline). Deduplicates against same-source events within ±[DEDUP_WINDOW_MS] (45s) and
+     * against Spotify API events within ±[CROSS_SOURCE_DEDUP_WINDOW_MS] (10m), updates
+     * `playCount` and `lastPlayedAt` without touching Elo/RD, and folds into pending sessions
+     * subject to the 1-hour per-song session cooldown.
      *
      * Returns `true` if a new PlayEvent was persisted, or `false` if skipped (unseeded or duplicate).
      */
@@ -272,13 +302,15 @@ class ListeningHistorySyncer(
         playedAtMs: Long,
         source: String = PlayEventEntity.SOURCE_SPOTIFY_BROADCAST,
         nowMs: Long = playedAtMs,
-    ): Boolean {
-        val track = rankerDao.getAllTracksOnce().firstOrNull { it.trackId == trackId } ?: return false
+    ): Boolean = syncMutex.withLock {
+        val track = rankerDao.getAllTracksOnce().firstOrNull { it.trackId == trackId } ?: return@withLock false
         val existingEvents = rankerDao.getAllPlayEventsOnce()
-        val alreadyLogged = existingEvents.any { ev ->
-            ev.trackId == trackId && abs(ev.playedAt - playedAtMs) <= DEDUP_WINDOW_MS
-        }
-        if (alreadyLogged) return false
+        val dedup = deduplicateIncomingPlays(
+            incomingPlays = listOf(trackId to playedAtMs),
+            incomingSource = source,
+            existingEvents = existingEvents,
+        )
+        if (dedup.newPlays.isEmpty()) return@withLock false
 
         val existingPending = rankerDao.getAllSessionsOnce()
             .filter { it.status == RankingSessionEntity.STATUS_PENDING }
@@ -288,7 +320,7 @@ class ListeningHistorySyncer(
         val maxBatch = settings.sessionMaxBatchTracks
         val minBatch = deriveMinBatchTracks(maxBatch)
         val grouped = groupPlaysIntoSessions(
-            newPlays = listOf(trackId to playedAtMs),
+            newPlays = dedup.newPlays,
             existingPendingSessions = existingPending,
             existingEvents = existingEvents,
             minBatchTracks = minBatch,
@@ -321,7 +353,7 @@ class ListeningHistorySyncer(
         )
 
         prunePastSessions(nowMs = nowMs)
-        return true
+        true
     }
 
     /**
@@ -334,8 +366,8 @@ class ListeningHistorySyncer(
         source: String,
         oldPlayedAtMs: Long,
         newPlayedAtMs: Long,
-    ): Boolean {
-        if (newPlayedAtMs <= oldPlayedAtMs) return false
+    ): Boolean = syncMutex.withLock {
+        if (newPlayedAtMs <= oldPlayedAtMs) return@withLock false
         val updatedRows = rankerDao.updatePlayEventTimestampByMatch(
             trackId = trackId,
             source = source,
@@ -344,19 +376,110 @@ class ListeningHistorySyncer(
         )
         if (updatedRows > 0) {
             rankerDao.updateTrackLastPlayedAtIfNewer(trackId = trackId, playedAt = newPlayedAtMs)
-            return true
+            return@withLock true
         }
-        return false
+        false
     }
 
     companion object {
         const val SESSION_GAP_MS = 45L * 60L * 1000L // 45 minutes
-        const val DEDUP_WINDOW_MS = 45L * 1000L // +-45 seconds
+        const val DEDUP_WINDOW_MS = 45L * 1000L // +-45 seconds (same-source dedup)
+        const val CROSS_SOURCE_DEDUP_WINDOW_MS = 10L * 60L * 1000L // +-10 minutes (local vs Spotify API)
+        const val SESSION_TRACK_COOLDOWN_MS = 60L * 60L * 1000L // 1 hour max per-song session placement
         const val MIN_BATCH_TRACKS = 20
         const val MAX_BATCH_TRACKS = 35
         const val MAX_PAST_SESSIONS = 15
         const val PAST_SESSION_MAX_AGE_DAYS = 30
         private const val MS_PER_DAY = 86_400_000L
+
+        data class ReconciledLocalPlay(
+            val eventId: Long,
+            val trackId: String,
+            val apiPlayedAtMs: Long,
+        )
+
+        data class DeduplicationResult(
+            val newPlays: List<Pair<String, Long>>,
+            val reconciledLocalPlays: List<ReconciledLocalPlay> = emptyList(),
+        )
+
+        fun isLocalPlaySource(source: String): Boolean =
+            source != PlayEventEntity.SOURCE_SPOTIFY_API
+
+        /**
+         * Two-tier play deduplicator:
+         * - Same-source events (API vs API, or local vs local) deduplicate within ±[sameSourceWindowMs] (45s),
+         *   preserving genuine back-to-back repeats of 2–3 minute tracks.
+         * - Cross-source events (NotificationListener / Broadcast vs Spotify API) deduplicate 1-to-1
+         *   using the closest unused timestamp within ±[crossSourceWindowMs] (10 minutes) so missed
+         *   finish-time updates or mid-song pauses never double-count a single listen, while genuine
+         *   second listens (e.g., 2 API plays vs 1 local play) are still preserved.
+         * - When an incoming Spotify API play matches an existing local play, it returns a
+         *   [ReconciledLocalPlay] entry so the DB row can be promoted to Spotify's authoritative
+         *   finish timestamp and `SOURCE_SPOTIFY_API` without incrementing `playCount`.
+         */
+        fun deduplicateIncomingPlays(
+            incomingPlays: List<Pair<String, Long>>,
+            incomingSource: String,
+            existingEvents: List<PlayEventEntity>,
+            sameSourceWindowMs: Long = DEDUP_WINDOW_MS,
+            crossSourceWindowMs: Long = CROSS_SOURCE_DEDUP_WINDOW_MS,
+        ): DeduplicationResult {
+            if (incomingPlays.isEmpty()) return DeduplicationResult(emptyList(), emptyList())
+            val incomingIsLocal = isLocalPlaySource(incomingSource)
+            val accepted = mutableListOf<Pair<String, Long>>()
+            val reconciled = mutableListOf<ReconciledLocalPlay>()
+            val usedCrossSourceIndices = HashSet<Int>()
+
+            for ((trackId, playedAtMs) in incomingPlays.sortedBy { it.second }) {
+                val dupInBatch = accepted.any { (tid, ts) ->
+                    tid == trackId && abs(ts - playedAtMs) <= sameSourceWindowMs
+                }
+                if (dupInBatch) continue
+
+                val dupSameSource = existingEvents.any { ev ->
+                    ev.trackId == trackId &&
+                        isLocalPlaySource(ev.source) == incomingIsLocal &&
+                        abs(ev.playedAt - playedAtMs) <= sameSourceWindowMs
+                }
+                if (dupSameSource) continue
+
+                var bestIdx = -1
+                var bestDelta = Long.MAX_VALUE
+                for (i in existingEvents.indices) {
+                    if (i in usedCrossSourceIndices) continue
+                    val ev = existingEvents[i]
+                    if (ev.trackId != trackId) continue
+                    if (isLocalPlaySource(ev.source) == incomingIsLocal) continue
+                    val delta = abs(ev.playedAt - playedAtMs)
+                    if (delta <= crossSourceWindowMs && delta < bestDelta) {
+                        bestDelta = delta
+                        bestIdx = i
+                    }
+                }
+                if (bestIdx >= 0) {
+                    usedCrossSourceIndices.add(bestIdx)
+                    val matchedExisting = existingEvents[bestIdx]
+                    if (!incomingIsLocal && matchedExisting.id > 0L) {
+                        reconciled.add(
+                            ReconciledLocalPlay(
+                                eventId = matchedExisting.id,
+                                trackId = trackId,
+                                apiPlayedAtMs = playedAtMs,
+                            ),
+                        )
+                    }
+                    continue
+                }
+
+                accepted.add(trackId to playedAtMs)
+            }
+
+            return DeduplicationResult(
+                newPlays = accepted,
+                reconciledLocalPlays = reconciled,
+            )
+        }
 
         /**
          * Derives the small-session coalescing floor from a configured [maxBatchTracks] cap:
@@ -435,6 +558,7 @@ class ListeningHistorySyncer(
             maxBatchTracks: Int = MAX_BATCH_TRACKS,
             source: String = PlayEventEntity.SOURCE_SPOTIFY_API,
             lockedSessionIds: Set<String> = emptySet(),
+            sessionTrackCooldownMs: Long = SESSION_TRACK_COOLDOWN_MS,
         ): GroupedSessionResult {
             val effectiveMin = minBatchTracks.coerceAtLeast(1)
             val effectiveMax = maxBatchTracks.coerceAtLeast(effectiveMin)
@@ -535,6 +659,33 @@ class ListeningHistorySyncer(
 
             val eventsToInsert = mutableListOf<PlayEventEntity>()
 
+            // Track all session-attached plays per track (PENDING, COMPLETED, DISMISSED, plus Stage 0 splits)
+            // so a song is placed into at most one listening session per [sessionTrackCooldownMs] (1 hour).
+            val sessionPlaysByTrack = HashMap<String, MutableList<Pair<String, Long>>>()
+            for (ev in existingEvents) {
+                val rawSid = ev.sessionId?.takeIf { it.isNotBlank() } ?: continue
+                val effectiveSid = rawEventReassignments[ev.id] ?: rawSid
+                sessionPlaysByTrack.getOrPut(ev.trackId) { mutableListOf() }
+                    .add(effectiveSid to ev.playedAt)
+            }
+
+            fun isBlockedByOtherSessionCooldown(
+                trackId: String,
+                playedAt: Long,
+                targetSessionId: String?,
+            ): Boolean {
+                if (sessionTrackCooldownMs <= 0L) return false
+                val priorSessionPlays = sessionPlaysByTrack[trackId] ?: return false
+                return priorSessionPlays.any { (sid, ts) ->
+                    sid != targetSessionId && abs(playedAt - ts) <= sessionTrackCooldownMs
+                }
+            }
+
+            fun recordSessionPlay(trackId: String, sessionId: String, playedAt: Long) {
+                sessionPlaysByTrack.getOrPut(trackId) { mutableListOf() }
+                    .add(sessionId to playedAt)
+            }
+
             fun createNewWorkingSession(firstPlay: Pair<String, Long>): WorkingSession {
                 val (trackId, playedAt) = firstPlay
                 val sessionId = "sess_${playedAt}_${UUID.randomUUID().toString().take(6)}"
@@ -585,9 +736,10 @@ class ListeningHistorySyncer(
                 )
             }
 
-            // Stage 1: Contiguous clustering with hard <= effectiveMax (50) cap per session.
-            // Preserves arrival/discovery order of `newPlays` so out-of-order Spotify API timestamps
-            // still split cleanly at 50 tracks per session without needing timestamp re-sorting.
+            // Stage 1: Contiguous clustering with hard <= effectiveMax cap per session and 1-hour
+            // cross-session per-song cooldown. Plays suppressed from creating/joining a second
+            // session within 1 hour are still persisted with `sessionId = null` so playCount,
+            // Effective Score, and Ear Fatigue remain accurate.
             if (newPlays.isNotEmpty()) {
                 val clusters = mutableListOf<MutableList<Pair<String, Long>>>()
 
@@ -624,19 +776,57 @@ class ListeningHistorySyncer(
                         val (trackId, playedAt) = play
                         val current = activeTarget
                         if (current != null && hasCapacityFor(current, trackId)) {
-                            appendPlayToSession(current, trackId, playedAt)
-                        } else {
-                            val fresh = createNewWorkingSession(play)
-                            eventsToInsert.add(
-                                PlayEventEntity(
+                            val alreadyInThisSession = trackId in current.trackIds
+                            if (!alreadyInThisSession &&
+                                isBlockedByOtherSessionCooldown(
                                     trackId = trackId,
                                     playedAt = playedAt,
-                                    sessionId = fresh.entity.sessionId,
-                                    source = source,
-                                    isRanked = false,
-                                ),
-                            )
-                            activeTarget = fresh
+                                    targetSessionId = current.entity.sessionId,
+                                )
+                            ) {
+                                eventsToInsert.add(
+                                    PlayEventEntity(
+                                        trackId = trackId,
+                                        playedAt = playedAt,
+                                        sessionId = null,
+                                        source = source,
+                                        isRanked = false,
+                                    ),
+                                )
+                            } else {
+                                appendPlayToSession(current, trackId, playedAt)
+                                recordSessionPlay(trackId, current.entity.sessionId, playedAt)
+                            }
+                        } else {
+                            if (isBlockedByOtherSessionCooldown(
+                                    trackId = trackId,
+                                    playedAt = playedAt,
+                                    targetSessionId = null,
+                                )
+                            ) {
+                                eventsToInsert.add(
+                                    PlayEventEntity(
+                                        trackId = trackId,
+                                        playedAt = playedAt,
+                                        sessionId = null,
+                                        source = source,
+                                        isRanked = false,
+                                    ),
+                                )
+                            } else {
+                                val fresh = createNewWorkingSession(play)
+                                eventsToInsert.add(
+                                    PlayEventEntity(
+                                        trackId = trackId,
+                                        playedAt = playedAt,
+                                        sessionId = fresh.entity.sessionId,
+                                        source = source,
+                                        isRanked = false,
+                                    ),
+                                )
+                                recordSessionPlay(trackId, fresh.entity.sessionId, playedAt)
+                                activeTarget = fresh
+                            }
                         }
                     }
                 }

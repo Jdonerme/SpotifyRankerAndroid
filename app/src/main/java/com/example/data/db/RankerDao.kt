@@ -251,6 +251,16 @@ interface RankerDao {
     ): Int
 
     @Query(
+        "UPDATE play_event SET source = :apiSource, playedAt = :apiPlayedAt " +
+            "WHERE id = :eventId",
+    )
+    suspend fun reconcilePlayEventToApi(
+        eventId: Long,
+        apiPlayedAt: Long,
+        apiSource: String = PlayEventEntity.SOURCE_SPOTIFY_API,
+    ): Int
+
+    @Query(
         "UPDATE track_elo SET lastPlayedAt = CASE " +
             "WHEN lastPlayedAt IS NULL OR lastPlayedAt < :playedAt THEN :playedAt " +
             "ELSE lastPlayedAt END " +

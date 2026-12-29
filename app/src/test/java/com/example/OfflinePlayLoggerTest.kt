@@ -1,12 +1,14 @@
 package com.example
 
 import com.example.data.db.PlayEventEntity
+import com.example.data.db.RankingSessionEntity
 import com.example.data.db.TrackEloEntity
 import com.example.domain.ListeningHistorySyncer
 import com.example.domain.OfflinePlayMatcher
 import com.example.domain.PlaybackMetadata
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -167,5 +169,166 @@ class OfflinePlayLoggerTest {
         assertEquals(1, grouped.eventsToInsert.size)
         assertEquals(PlayEventEntity.SOURCE_NOTIFICATION_LISTENER, grouped.eventsToInsert.first().source)
         assertTrue(grouped.sessionsToUpsert.isNotEmpty())
+    }
+
+    @Test
+    fun `deduplicateIncomingPlays reconciles delayed Spotify API plays against NotificationListener without double counting`() {
+        val t0 = 1_750_000_000_000L
+        val min = 60_000L
+        val existingLocal = listOf(
+            // Local logger saved at +30s and missed its finish-time update (e.g., Spotify Connect / pause)
+            PlayEventEntity(
+                id = 42L,
+                trackId = "song_1",
+                playedAt = t0 + 30_000L,
+                sessionId = "sess_1",
+                source = PlayEventEntity.SOURCE_NOTIFICATION_LISTENER,
+            ),
+        )
+
+        // Spotify API syncs 4m30s later with finish timestamp -> matched 1-to-1 & reconciled, zero new plays
+        val singleSync = ListeningHistorySyncer.deduplicateIncomingPlays(
+            incomingPlays = listOf("song_1" to (t0 + 5 * min)),
+            incomingSource = PlayEventEntity.SOURCE_SPOTIFY_API,
+            existingEvents = existingLocal,
+        )
+        assertTrue(singleSync.newPlays.isEmpty())
+        assertEquals(1, singleSync.reconciledLocalPlays.size)
+        assertEquals(42L, singleSync.reconciledLocalPlays.first().eventId)
+        assertEquals(t0 + 5 * min, singleSync.reconciledLocalPlays.first().apiPlayedAtMs)
+
+        // 1-to-1 matching: 1 local spin + 2 API spins (phone spin + laptop replay 4m later) keeps the 2nd spin
+        val twoSpinsSync = ListeningHistorySyncer.deduplicateIncomingPlays(
+            incomingPlays = listOf(
+                "song_1" to (t0 + 3 * min),
+                "song_1" to (t0 + 7 * min),
+            ),
+            incomingSource = PlayEventEntity.SOURCE_SPOTIFY_API,
+            existingEvents = existingLocal,
+        )
+        assertEquals(1, twoSpinsSync.reconciledLocalPlays.size)
+        assertEquals(t0 + 3 * min, twoSpinsSync.reconciledLocalPlays.first().apiPlayedAtMs)
+        assertEquals(listOf("song_1" to (t0 + 7 * min)), twoSpinsSync.newPlays)
+
+        // Same-source back-to-back API plays 3 minutes apart are NOT suppressed (> 45s),
+        // while plays within 45s ARE suppressed.
+        val existingApi = listOf(
+            PlayEventEntity(
+                id = 50L,
+                trackId = "song_1",
+                playedAt = t0 + 3 * min,
+                sessionId = "sess_1",
+                source = PlayEventEntity.SOURCE_SPOTIFY_API,
+            ),
+        )
+        val sameSourceSync = ListeningHistorySyncer.deduplicateIncomingPlays(
+            incomingPlays = listOf(
+                "song_1" to (t0 + 3 * min + 20_000L), // duplicate within 45s
+                "song_1" to (t0 + 6 * min), // genuine repeat 3m later
+            ),
+            incomingSource = PlayEventEntity.SOURCE_SPOTIFY_API,
+            existingEvents = existingApi,
+        )
+        assertEquals(listOf("song_1" to (t0 + 6 * min)), sameSourceSync.newPlays)
+        assertTrue(sameSourceSync.reconciledLocalPlays.isEmpty())
+
+        // Reverse order: if Spotify API already synced first, a delayed local notification within 10m is dropped
+        val lateLocal = ListeningHistorySyncer.deduplicateIncomingPlays(
+            incomingPlays = listOf("song_1" to (t0 + 1 * min)),
+            incomingSource = PlayEventEntity.SOURCE_NOTIFICATION_LISTENER,
+            existingEvents = existingApi,
+        )
+        assertTrue(lateLocal.newPlays.isEmpty())
+    }
+
+    @Test
+    fun `groupPlaysIntoSessions enforces 1-hour per-song cooldown across sessions while keeping play events`() {
+        val t0 = 1_750_000_000_000L
+        val min = 60_000L
+
+        // Existing completed session already contains song_repeat at t0
+        val existingEvents = listOf(
+            PlayEventEntity(
+                id = 1L,
+                trackId = "song_repeat",
+                playedAt = t0,
+                sessionId = "sess_done",
+                source = PlayEventEntity.SOURCE_SPOTIFY_API,
+                isRanked = true,
+            ),
+        )
+
+        // 25 minutes later: song_repeat is replayed alone -> logged with sessionId = null, NO new session card
+        val soloRepeat = ListeningHistorySyncer.groupPlaysIntoSessions(
+            newPlays = listOf("song_repeat" to (t0 + 25 * min)),
+            existingPendingSessions = emptyList(),
+            existingEvents = existingEvents,
+            minBatchTracks = 1,
+            maxBatchTracks = 20,
+        )
+        assertTrue(soloRepeat.sessionsToUpsert.isEmpty())
+        assertEquals(1, soloRepeat.eventsToInsert.size)
+        assertNull(soloRepeat.eventsToInsert.first().sessionId)
+
+        // 30 minutes later: song_new + song_repeat arrive -> only song_new goes into the new session
+        val mixedRepeat = ListeningHistorySyncer.groupPlaysIntoSessions(
+            newPlays = listOf(
+                "song_new" to (t0 + 30 * min),
+                "song_repeat" to (t0 + 33 * min),
+            ),
+            existingPendingSessions = emptyList(),
+            existingEvents = existingEvents,
+            minBatchTracks = 1,
+            maxBatchTracks = 20,
+        )
+        assertEquals(1, mixedRepeat.sessionsToUpsert.size)
+        val createdSession = mixedRepeat.sessionsToUpsert.first()
+        assertEquals(1, createdSession.trackCount)
+        val newEvent = mixedRepeat.eventsToInsert.first { it.trackId == "song_new" }
+        val repeatEvent = mixedRepeat.eventsToInsert.first { it.trackId == "song_repeat" }
+        assertEquals(createdSession.sessionId, newEvent.sessionId)
+        assertNull(repeatEvent.sessionId)
+
+        // Existing full pending session (cap = 2) contains song_repeat at t0;
+        // 20 minutes later song_repeat + song_3 arrive -> song_repeat is NOT duplicated into session 2
+        val fullSession = RankingSessionEntity(
+            sessionId = "sess_full",
+            startedAt = t0,
+            endedAt = t0 + 3 * min,
+            status = RankingSessionEntity.STATUS_PENDING,
+            trackCount = 2,
+            comparisonsDone = 0,
+        )
+        val fullEvents = listOf(
+            PlayEventEntity(id = 10L, trackId = "song_repeat", playedAt = t0, sessionId = "sess_full"),
+            PlayEventEntity(id = 11L, trackId = "song_2", playedAt = t0 + 3 * min, sessionId = "sess_full"),
+        )
+        val overflowRepeat = ListeningHistorySyncer.groupPlaysIntoSessions(
+            newPlays = listOf(
+                "song_repeat" to (t0 + 20 * min),
+                "song_3" to (t0 + 23 * min),
+            ),
+            existingPendingSessions = listOf(fullSession),
+            existingEvents = fullEvents,
+            minBatchTracks = 1,
+            maxBatchTracks = 2,
+        )
+        assertEquals(1, overflowRepeat.sessionsToUpsert.size)
+        val secondSession = overflowRepeat.sessionsToUpsert.first()
+        assertFalse(secondSession.sessionId == "sess_full")
+        assertEquals(1, secondSession.trackCount)
+        assertNull(overflowRepeat.eventsToInsert.first { it.trackId == "song_repeat" }.sessionId)
+        assertEquals(secondSession.sessionId, overflowRepeat.eventsToInsert.first { it.trackId == "song_3" }.sessionId)
+
+        // 65 minutes later (> 1 hour): song_repeat IS eligible for a new session card again!
+        val afterCooldown = ListeningHistorySyncer.groupPlaysIntoSessions(
+            newPlays = listOf("song_repeat" to (t0 + 65 * min)),
+            existingPendingSessions = emptyList(),
+            existingEvents = existingEvents,
+            minBatchTracks = 1,
+            maxBatchTracks = 20,
+        )
+        assertEquals(1, afterCooldown.sessionsToUpsert.size)
+        assertEquals(afterCooldown.sessionsToUpsert.first().sessionId, afterCooldown.eventsToInsert.first().sessionId)
     }
 }
