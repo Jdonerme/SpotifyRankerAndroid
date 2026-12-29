@@ -759,398 +759,172 @@ fun DraggableRankingTrackRow(
     isHiddenPlaceholder: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    var menuExpanded by remember { mutableStateOf(false) }
     val studio = LocalStudioColors.current
     val entity = row.entity
     val breakdown = row.scoreBreakdown
     val dynamicDeltaRounded = breakdown.netDynamicDelta.roundToInt()
     val showEffective = sortMode == RankingsSortMode.EFFECTIVE_SCORE
 
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            isDragging -> studio.emerald
-            isHighlighted -> studio.emerald.copy(alpha = 0.85f)
-            isEditMode -> studio.borderStrong
-            else -> studio.border
-        },
-        label = "drag_row_border",
-    )
-    val containerColor by animateColorAsState(
-        targetValue = when {
-            isDragging -> studio.surfaceElevated
-            isHighlighted -> studio.emeraldContainer.copy(alpha = 0.55f).compositeOver(MaterialTheme.colorScheme.surface)
-            else -> MaterialTheme.colorScheme.surface
-        },
-        label = "drag_row_bg",
-    )
+    val primaryScoreText = formatElo(if (showEffective) breakdown.effectiveScore else entity.elo)
+    val primaryScoreColor = when {
+        isDragging -> studio.emerald
+        showEffective -> studio.sky
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val deltaBadgeText: String?
+    val deltaBadgePositive: Boolean
+    if (recentDragDelta != null) {
+        deltaBadgeText = formatSignedDelta(recentDragDelta)
+        deltaBadgePositive = recentDragDelta.roundToInt() >= 0
+    } else if (showEffective && dynamicDeltaRounded > 0) {
+        deltaBadgeText = formatSignedDelta(breakdown.netDynamicDelta)
+        deltaBadgePositive = true
+    } else {
+        deltaBadgeText = null
+        deltaBadgePositive = true
+    }
 
-    StudioCard(
-        containerColor = containerColor,
-        borderColor = borderColor,
-        contentPadding = 0.dp,
-        modifier = modifier
-            .then(
-                if (isHiddenPlaceholder) {
-                    Modifier.graphicsLayer { alpha = 0f }
-                } else {
-                    Modifier
-                },
+    val showCompactTier = showTierBadge && !showSecondaryStats
+    val showCompactBaseElo = showEffective && !showSecondaryStats
+
+    LeaderboardEntityCardShell(
+        globalRank = row.globalRank,
+        title = entity.title,
+        subtitle = entity.artist,
+        primaryScoreText = primaryScoreText,
+        primaryScoreColor = primaryScoreColor,
+        deltaBadgeText = deltaBadgeText,
+        deltaBadgePositive = deltaBadgePositive,
+        isEditMode = isEditMode,
+        isDragging = isDragging,
+        isHighlighted = isHighlighted,
+        isHiddenPlaceholder = isHiddenPlaceholder,
+        showLocateAction = showLocateAction,
+        cardTestTag = "ranking_track_row_${entity.trackId}",
+        dragHandleTestTag = "drag_handle_${entity.trackId}",
+        locateButtonTestTag = "locate_track_${entity.trackId}",
+        menuButtonTestTag = "track_row_menu_${entity.trackId}",
+        onRowClick = onRowClick,
+        onLocateClick = onLocateClick,
+        artwork = {
+            AlbumArtworkThumbnail(
+                imageUrl = entity.albumArtUrl,
+                contentDescription = "${entity.title} artwork",
+                size = 40.dp,
             )
-            .then(
-                if (!isEditMode && !isDragging && !isHiddenPlaceholder) {
-                    Modifier.clickable(onClick = onRowClick)
-                } else {
-                    Modifier
-                },
-            )
-            .testTag("ranking_track_row_${entity.trackId}"),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    start = if (isEditMode) 2.dp else 10.dp,
-                    end = if (!isEditMode) 2.dp else 10.dp,
-                    top = 10.dp,
-                    bottom = 10.dp,
-                ),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (isEditMode) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("drag_handle_${entity.trackId}"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DragIndicator,
-                            contentDescription = "Drag to reorder ${entity.title}",
-                            tint = if (isDragging) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
+        },
+        compactMetaRow = if (showCompactTier || showCompactBaseElo) {
+            {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (showCompactTier) {
+                        Surface(
+                            color = studio.surfaceElevated,
+                            shape = MaterialTheme.shapes.extraSmall,
+                        ) {
+                            Text(
+                                text = "Tier ${entity.currentTier}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                    if (showCompactBaseElo) {
+                        Text(
+                            text = "Elo ${formatElo(entity.elo)}",
+                            style = MonoTabularStyle.copy(
+                                fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = studio.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-
-                Text(
-                    text = "#${row.globalRank}",
-                    style = MonoTabularStyle.copy(
-                        fontSize = MaterialTheme.typography.labelMedium.fontSize,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = if (row.globalRank <= 10 || isDragging) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = if (isEditMode) TextAlign.Start else TextAlign.End,
-                    maxLines = 1,
-                    modifier = Modifier.widthIn(min = 32.dp),
-                )
-
-                Spacer(modifier = Modifier.width(6.dp))
-
-                AlbumArtworkThumbnail(
-                    imageUrl = entity.albumArtUrl,
-                    contentDescription = "${entity.title} artwork",
-                    size = 40.dp,
-                )
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = entity.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+            }
+        } else {
+            null
+        },
+        menuContent = { dismiss ->
+            DropdownMenuItem(
+                text = { Text("Rank This Song") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.CompareArrows,
+                        contentDescription = null,
+                        tint = studio.emerald,
                     )
-                    Text(
-                        text = entity.artist,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                },
+                enabled = canRankSong,
+                onClick = {
+                    dismiss()
+                    onRankSongClick()
+                },
+                modifier = Modifier.testTag("row_menu_rank_song_${entity.trackId}"),
+            )
+            DropdownMenuItem(
+                text = { Text("Song Details") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    val showCompactTier = showTierBadge && !showSecondaryStats
-                    val showCompactBaseElo = showEffective && !showSecondaryStats
-                    if (showCompactTier || showCompactBaseElo) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (showCompactTier) {
-                                Surface(
-                                    color = studio.surfaceElevated,
-                                    shape = MaterialTheme.shapes.extraSmall,
-                                ) {
-                                    Text(
-                                        text = "Tier ${entity.currentTier}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                    )
-                                }
-                            }
-                            if (showCompactBaseElo) {
-                                Text(
-                                    text = "Elo ${formatElo(entity.elo)}",
-                                    style = MonoTabularStyle.copy(
-                                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                                        fontWeight = FontWeight.Medium,
-                                    ),
-                                    color = studio.muted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (showLocateAction) {
-                    IconButton(
-                        onClick = onLocateClick,
-                        modifier = Modifier.testTag("locate_track_${entity.trackId}"),
-                    ) {
+                },
+                onClick = {
+                    dismiss()
+                    onRowClick()
+                },
+            )
+            if (showLocateAction) {
+                DropdownMenuItem(
+                    text = { Text("Locate in Full List") },
+                    leadingIcon = {
                         Icon(
                             imageVector = Icons.Outlined.MyLocation,
-                            contentDescription = "Locate ${entity.title} in full leaderboard",
+                            contentDescription = null,
                             tint = studio.sky,
-                            modifier = Modifier.size(20.dp),
                         )
-                    }
-                } else {
-                    Spacer(modifier = Modifier.width(6.dp))
-                }
-
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = formatElo(if (showEffective) breakdown.effectiveScore else entity.elo),
-                        style = MonoTabularStyle.copy(
-                            fontSize = MaterialTheme.typography.titleMedium.fontSize,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = when {
-                            isDragging -> studio.emerald
-                            showEffective -> studio.sky
-                            else -> MaterialTheme.colorScheme.onSurface
-                        },
-                        maxLines = 1,
-                    )
-                    if (recentDragDelta != null) {
-                        val dragDeltaRounded = recentDragDelta.roundToInt()
-                        val deltaColor = if (dragDeltaRounded >= 0) studio.emerald else studio.amber
-                        Surface(
-                            color = if (dragDeltaRounded >= 0) studio.emeraldContainer else studio.amberContainer,
-                            shape = MaterialTheme.shapes.extraSmall,
-                        ) {
-                            Text(
-                                text = formatSignedDelta(recentDragDelta),
-                                style = MonoTabularStyle.copy(
-                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                                color = deltaColor,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                            )
-                        }
-                    } else if (showEffective && dynamicDeltaRounded > 0) {
-                        Surface(
-                            color = studio.emeraldContainer,
-                            shape = MaterialTheme.shapes.extraSmall,
-                        ) {
-                            Text(
-                                text = formatSignedDelta(breakdown.netDynamicDelta),
-                                style = MonoTabularStyle.copy(
-                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                                color = studio.emerald,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                            )
-                        }
-                    }
-                }
-
-                if (!isEditMode) {
-                    Box {
-                        IconButton(
-                            onClick = { menuExpanded = true },
-                            modifier = Modifier.testTag("track_row_menu_${entity.trackId}"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "More actions for ${entity.title}",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = menuExpanded,
-                            onDismissRequest = { menuExpanded = false },
-                            containerColor = studio.surfaceElevated,
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Rank This Song") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.CompareArrows,
-                                        contentDescription = null,
-                                        tint = studio.emerald,
-                                    )
-                                },
-                                enabled = canRankSong,
-                                onClick = {
-                                    menuExpanded = false
-                                    onRankSongClick()
-                                },
-                                modifier = Modifier.testTag("row_menu_rank_song_${entity.trackId}"),
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Song Details") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Info,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onRowClick()
-                                },
-                            )
-                            if (showLocateAction) {
-                                DropdownMenuItem(
-                                    text = { Text("Locate in Full List") },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.MyLocation,
-                                            contentDescription = null,
-                                            tint = studio.sky,
-                                        )
-                                    },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onLocateClick()
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
+                    },
+                    onClick = {
+                        dismiss()
+                        onLocateClick()
+                    },
+                )
             }
-
-            // Optional secondary metadata row — cleanly wrapped across full card width so RD/matches/plays never clip!
-            if (showSecondaryStats) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            start = if (isEditMode) 48.dp else 0.dp,
-                            end = if (!isEditMode) 8.dp else 0.dp,
-                        ),
-                ) {
-                    if (showEffective) {
-                        SecondaryStatPill("Elo ${formatElo(entity.elo)}")
-                    }
-                    if (showTierBadge) {
-                        SecondaryStatPill("Tier ${entity.currentTier}")
-                    }
-                    SecondaryStatPill("RD ${entity.ratingDeviation.roundToInt()}")
-                    SecondaryStatPill(formatMatchCountLabel(entity.matchCount))
-                    val playsLabel = when {
-                        showEffective && breakdown.isOverplayed ->
-                            "${formatCappedPlaysLabel(breakdown.recentPlays, recent = true)} · shielded"
-                        showEffective && breakdown.recentPlays > 0 ->
-                            formatCappedPlaysLabel(breakdown.recentPlays, recent = true)
-                        else ->
-                            formatCappedPlaysLabel(entity.playCount)
-                    }
-                    SecondaryStatPill(playsLabel)
+        },
+        secondaryRowContent = if (showSecondaryStats) {
+            {
+                if (showEffective) {
+                    SecondaryStatPill("Elo ${formatElo(entity.elo)}")
                 }
+                if (showTierBadge) {
+                    SecondaryStatPill("Tier ${entity.currentTier}")
+                }
+                SecondaryStatPill("RD ${entity.ratingDeviation.roundToInt()}")
+                SecondaryStatPill(formatMatchCountLabel(entity.matchCount))
+                val playsLabel = when {
+                    showEffective && breakdown.isOverplayed ->
+                        "${formatCappedPlaysLabel(breakdown.recentPlays, recent = true)} · shielded"
+                    showEffective && breakdown.recentPlays > 0 ->
+                        formatCappedPlaysLabel(breakdown.recentPlays, recent = true)
+                    else ->
+                        formatCappedPlaysLabel(entity.playCount)
+                }
+                SecondaryStatPill(playsLabel)
             }
-        }
-    }
-}
-
-fun formatMatchCountLabel(matchCount: Int): String =
-    "$matchCount ${if (matchCount == 1) "match" else "matches"}"
-
-@Composable
-fun SecondaryStatPill(
-    text: String,
-    modifier: Modifier = Modifier,
-) {
-    val studio = LocalStudioColors.current
-    Surface(
-        color = studio.surfaceElevated,
-        shape = MaterialTheme.shapes.extraSmall,
-        border = BorderStroke(1.dp, studio.border),
+        } else {
+            null
+        },
         modifier = modifier,
-    ) {
-        Text(
-            text = text,
-            style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-        )
-    }
+    )
 }
 
-@Composable
-fun RecentFormDetailRow(
-    recentForm: com.example.domain.TrackRecentForm,
-    modifier: Modifier = Modifier,
-) {
-    val studio = LocalStudioColors.current
-    val formAccent = when (recentForm.status) {
-        com.example.domain.FormStatus.RISING -> studio.emerald
-        com.example.domain.FormStatus.COOLING -> studio.amber
-        com.example.domain.FormStatus.STEADY -> studio.sky
-        com.example.domain.FormStatus.BUILDING -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val driftRounded = recentForm.driftAdded.roundToInt()
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        DetailMetricTile(
-            label = "Form (Last 10)",
-            value = recentForm.recordSummary,
-            accentColor = formAccent,
-            modifier = Modifier.weight(1f),
-        )
-        DetailMetricTile(
-            label = "Form Status",
-            value = if (driftRounded >= 1) {
-                "${recentForm.status.label} · RD ${recentForm.effectiveRd.roundToInt()} (+$driftRounded)"
-            } else {
-                recentForm.status.label
-            },
-            accentColor = formAccent,
-            modifier = Modifier
-                .weight(1f)
-                .testTag("detail_recent_form_status"),
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TrackDetailBottomSheet(
     row: RankedTrackRow,
@@ -1165,245 +939,110 @@ fun TrackDetailBottomSheet(
     onDismiss: () -> Unit,
 ) {
     val studio = LocalStudioColors.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val entity = row.entity
     val breakdown = row.scoreBreakdown
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
+    LeaderboardDetailSheetShell(
+        title = entity.title,
+        subtitle = entity.artist,
+        rankSummaryLabel = if (showTierBadge) {
+            "Rank #${row.globalRank} · Tier ${entity.currentTier}"
+        } else {
+            "Rank #${row.globalRank}"
+        },
+        artwork = {
+            AlbumArtworkThumbnail(
+                imageUrl = entity.albumArtUrl,
+                contentDescription = "${entity.title} artwork",
+                size = 56.dp,
+            )
+        },
+        infoBoxContentDescription = "About RD",
+        infoBoxParagraphs = listOf(
+            "What is RD? Rating Deviation measures rating uncertainty from 200 (newly seeded Tiers 2–4) or 120 (pre-calibrated Tier 1) down to 45 (high confidence). As you compare this song more, RD shrinks and its Elo stabilizes — and if a song sits idle for weeks or months, RD gently drifts back up so evolving tastes stay responsive.",
+        ),
+        rankButtonLabel = "Rank This Song (Binary Search)",
+        rankButtonEnabled = canRankSong,
+        rankButtonTestTag = "detail_rank_song_button",
+        onRankClick = onRankSongClick,
+        showLocateAction = showLocateAction,
+        onLocateClick = onLocateClick,
+        onDismiss = onDismiss,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                AlbumArtworkThumbnail(
-                    imageUrl = entity.albumArtUrl,
-                    contentDescription = "${entity.title} artwork",
-                    size = 56.dp,
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = entity.title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = entity.artist,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (showTierBadge) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        SecondaryStatPill("Rank #${row.globalRank} · Tier ${entity.currentTier}")
-                    } else {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        SecondaryStatPill("Rank #${row.globalRank}")
-                    }
-                }
-            }
+            DetailMetricTile(
+                label = "Pure Elo",
+                value = formatElo(entity.elo),
+                accentColor = studio.emerald,
+                modifier = Modifier.weight(1f),
+            )
+            DetailMetricTile(
+                label = "Effective",
+                value = formatElo(breakdown.effectiveScore),
+                accentColor = studio.sky,
+                modifier = Modifier.weight(1f),
+            )
+            DetailMetricTile(
+                label = "RD",
+                value = entity.ratingDeviation.roundToInt().toString(),
+                accentColor = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+        }
 
-            HorizontalDivider(color = studio.border)
-
-            // Primary stat grid
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                DetailMetricTile(
-                    label = "Pure Elo",
-                    value = formatElo(entity.elo),
-                    accentColor = studio.emerald,
-                    modifier = Modifier.weight(1f),
-                )
-                DetailMetricTile(
-                    label = "Effective",
-                    value = formatElo(breakdown.effectiveScore),
-                    accentColor = studio.sky,
-                    modifier = Modifier.weight(1f),
-                )
-                DetailMetricTile(
-                    label = "RD",
-                    value = entity.ratingDeviation.roundToInt().toString(),
-                    accentColor = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                DetailMetricTile(
-                    label = "Matches",
-                    value = "${entity.matchCount}",
-                    accentColor = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
-                DetailMetricTile(
-                    label = "Total Plays",
-                    value = formatCappedPlayCount(entity.playCount),
-                    accentColor = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
-                val cappedRecentPlays = formatCappedPlayCount(breakdown.recentPlays)
-                DetailMetricTile(
-                    label = "Boost (${recentBoostWindowDays}d)",
-                    value = if (breakdown.momentumBoost > 0.5) {
-                        "$cappedRecentPlays (+${breakdown.momentumBoost.roundToInt()})"
-                    } else {
-                        cappedRecentPlays
-                    },
-                    accentColor = if (breakdown.momentumBoost > 0.5) studio.sky else MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            if (breakdown.fatiguePlays > 0 || breakdown.isOverplayed) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val fatigueLabel = formatCappedPlaysLabel(breakdown.fatiguePlays)
-                    DetailMetricTile(
-                        label = "Ear Fatigue (${earFatigueWindowDays}d)",
-                        value = if (breakdown.isOverplayed) {
-                            "$fatigueLabel · shield on"
-                        } else {
-                            "$fatigueLabel · fresh"
-                        },
-                        accentColor = if (breakdown.isOverplayed) studio.amber else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-
-            if (recentForm != null) {
-                RecentFormDetailRow(recentForm = recentForm)
-            }
-
-            // Plain-English RD Legend / Tooltip box
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                color = studio.surfaceElevated,
-                border = BorderStroke(1.dp, studio.border),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Info,
-                        contentDescription = "About RD",
-                        tint = studio.sky,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = "What is RD? Rating Deviation measures rating uncertainty from 200 (newly seeded Tiers 2–4) or 120 (pre-calibrated Tier 1) down to 45 (high confidence). As you compare this song more, RD shrinks and its Elo stabilizes — and if a song sits idle for weeks or months, RD gently drifts back up so evolving tastes stay responsive.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            Button(
-                onClick = {
-                    onDismiss()
-                    onRankSongClick()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            DetailMetricTile(
+                label = "Matches",
+                value = "${entity.matchCount}",
+                accentColor = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            DetailMetricTile(
+                label = "Total Plays",
+                value = formatCappedPlayCount(entity.playCount),
+                accentColor = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            val cappedRecentPlays = formatCappedPlayCount(breakdown.recentPlays)
+            DetailMetricTile(
+                label = "Boost (${recentBoostWindowDays}d)",
+                value = if (breakdown.momentumBoost > 0.5) {
+                    "$cappedRecentPlays (+${breakdown.momentumBoost.roundToInt()})"
+                } else {
+                    cappedRecentPlays
                 },
-                enabled = canRankSong,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = studio.emerald,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("detail_rank_song_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.CompareArrows,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Rank This Song (Binary Search)")
-            }
+                accentColor = if (breakdown.momentumBoost > 0.5) studio.sky else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+        }
 
-            if (showLocateAction) {
-                OutlinedButton(
-                    onClick = {
-                        onDismiss()
-                        onLocateClick()
+        if (breakdown.fatiguePlays > 0 || breakdown.isOverplayed) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val fatigueLabel = formatCappedPlaysLabel(breakdown.fatiguePlays)
+                DetailMetricTile(
+                    label = "Ear Fatigue (${earFatigueWindowDays}d)",
+                    value = if (breakdown.isOverplayed) {
+                        "$fatigueLabel · shield on"
+                    } else {
+                        "$fatigueLabel · fresh"
                     },
-                    border = BorderStroke(1.dp, studio.sky.copy(alpha = 0.6f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.sky),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.MyLocation,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Locate in Full Leaderboard")
-                }
+                    accentColor = if (breakdown.isOverplayed) studio.amber else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
-    }
-}
 
-@Composable
-fun DetailMetricTile(
-    label: String,
-    value: String,
-    accentColor: androidx.compose.ui.graphics.Color,
-    modifier: Modifier = Modifier,
-) {
-    val studio = LocalStudioColors.current
-    Surface(
-        shape = MaterialTheme.shapes.small,
-        color = studio.surfaceElevated,
-        border = BorderStroke(1.dp, studio.border),
-        modifier = modifier,
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
-            Text(
-                text = value,
-                style = MonoTabularStyle.copy(
-                    fontSize = MaterialTheme.typography.titleSmall.fontSize,
-                    fontWeight = FontWeight.Bold,
-                ),
-                color = accentColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        if (recentForm != null) {
+            RecentFormDetailRow(recentForm = recentForm)
         }
     }
 }

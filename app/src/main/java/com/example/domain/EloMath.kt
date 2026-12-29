@@ -147,6 +147,139 @@ object EloMath {
         return max(TrackEloEntity.MIN_RATING_DEVIATION, currentRd * factor)
     }
 
+    data class PairwiseOutcomeMath(
+        val deltaA: Double,
+        val deltaB: Double,
+        val nextRdA: Double,
+        val nextRdB: Double,
+        val effectiveK: Double,
+        val lossDampenedA: Boolean,
+        val lossDampenedB: Boolean,
+        val lossShieldedA: Boolean,
+        val lossShieldedB: Boolean,
+    )
+
+    /**
+     * Single shared pairwise Elo/Glicko evaluation core used by Songs (`evaluateMatchup`) and
+     * Favorite Albums / Artists (`FavoriteEntityMatchmaker.evaluateMatchup`).
+     *
+     * Runs the full pipeline in order: lazy idle RD drift -> dynamic K -> asymmetric uncalibrated
+     * loss dampening / upset boost -> bounded same-direction momentum -> optional ear-fatigue
+     * overplay shield -> streak-aware RD contraction.
+     */
+    fun computePairwiseOutcome(
+        eloA: Double,
+        rdA: Double,
+        matchCountA: Int,
+        eloB: Double,
+        rdB: Double,
+        matchCountB: Int,
+        outcome: ComparisonOutcome,
+        recentFormA: TrackRecentForm? = null,
+        recentFormB: TrackRecentForm? = null,
+        minRd: Double = TrackEloEntity.MIN_RATING_DEVIATION,
+        recentPlaysA: Int = 0,
+        recentPlaysB: Int = 0,
+        overplayThreshold: Int = 5,
+        overplayLossShieldPct: Double = 0.0,
+    ): PairwiseOutcomeMath {
+        val scoreA = when (outcome) {
+            ComparisonOutcome.WINNER_A -> 1.0
+            ComparisonOutcome.WINNER_B -> 0.0
+            ComparisonOutcome.TIE -> 0.5
+        }
+        val scoreB = 1.0 - scoreA
+
+        val effRdA = recentFormA?.effectiveRd ?: rdA
+        val effRdB = recentFormB?.effectiveRd ?: rdB
+
+        val expectedA = expectedScore(eloA, eloB)
+        val expectedB = 1.0 - expectedA
+
+        val kA = kFactorFor(matchCountA, effRdA)
+        val kB = kFactorFor(matchCountB, effRdB)
+
+        val baseDeltaA = kA * (scoreA - expectedA)
+        val baseDeltaB = kB * (scoreB - expectedB)
+
+        val upsetGap = when (outcome) {
+            ComparisonOutcome.WINNER_A -> (eloB - eloA).coerceAtLeast(0.0)
+            ComparisonOutcome.WINNER_B -> (eloA - eloB).coerceAtLeast(0.0)
+            ComparisonOutcome.TIE -> abs(eloA - eloB)
+        }
+
+        // Upset boost on winner/tie; soften losses against uncalibrated opponents (< 5 matches)
+        // without stacking the loser's own upset penalty.
+        val oppBReliability = TrackFormCalculator.opponentReliabilityFor(matchCountB)
+        val oppAReliability = TrackFormCalculator.opponentReliabilityFor(matchCountA)
+
+        val lossDampenedA = baseDeltaA < 0.0 && oppBReliability < 1.0
+        val lossDampenedB = baseDeltaB < 0.0 && oppAReliability < 1.0
+
+        val adjustedA = if (lossDampenedA) {
+            baseDeltaA * oppBReliability
+        } else {
+            baseDeltaA * upsetMultiplierFor(upsetGap, matchCountA)
+        }
+        val adjustedB = if (lossDampenedB) {
+            baseDeltaB * oppAReliability
+        } else {
+            baseDeltaB * upsetMultiplierFor(upsetGap, matchCountB)
+        }
+
+        // Bounded same-direction momentum from net count of the last 10 comparisons.
+        val momentumMultA = TrackFormCalculator.momentumMultiplierFor(recentFormA?.netForm ?: 0, adjustedA)
+        val momentumMultB = TrackFormCalculator.momentumMultiplierFor(recentFormB?.netForm ?: 0, adjustedB)
+
+        val rawDeltaA = adjustedA * momentumMultA
+        val rawDeltaB = adjustedB * momentumMultB
+
+        // Optional overplay loss shield runs last as final safeguard against ear fatigue (Songs only).
+        val clampedShield = overplayLossShieldPct.coerceIn(0.0, 90.0)
+        val shieldMultiplier = 1.0 - (clampedShield / 100.0)
+        val shieldActiveA = clampedShield > 0.0 && recentPlaysA > overplayThreshold && rawDeltaA < 0.0
+        val shieldActiveB = clampedShield > 0.0 && recentPlaysB > overplayThreshold && rawDeltaB < 0.0
+
+        val deltaA = if (shieldActiveA) rawDeltaA * shieldMultiplier else rawDeltaA
+        val deltaB = if (shieldActiveB) rawDeltaB * shieldMultiplier else rawDeltaB
+
+        val isTie = outcome == ComparisonOutcome.TIE
+        val nextRdA = max(
+            minRd,
+            nextRatingDeviation(
+                currentRd = effRdA,
+                opponentRd = effRdB,
+                netForm = recentFormA?.netForm ?: 0,
+                delta = deltaA,
+                expectedScore = expectedA,
+                isTie = isTie,
+            ),
+        )
+        val nextRdB = max(
+            minRd,
+            nextRatingDeviation(
+                currentRd = effRdB,
+                opponentRd = effRdA,
+                netForm = recentFormB?.netForm ?: 0,
+                delta = deltaB,
+                expectedScore = expectedB,
+                isTie = isTie,
+            ),
+        )
+
+        return PairwiseOutcomeMath(
+            deltaA = deltaA,
+            deltaB = deltaB,
+            nextRdA = nextRdA,
+            nextRdB = nextRdB,
+            effectiveK = (kA + kB) / 2.0,
+            lossDampenedA = lossDampenedA,
+            lossDampenedB = lossDampenedB,
+            lossShieldedA = shieldActiveA,
+            lossShieldedB = shieldActiveB,
+        )
+    }
+
     fun evaluateMatchup(
         trackA: TrackEloEntity,
         trackB: TrackEloEntity,
@@ -160,91 +293,32 @@ object EloMath {
         recentFormA: TrackRecentForm? = null,
         recentFormB: TrackRecentForm? = null,
     ): ComparisonUpdateResult {
-        val scoreA = when (outcome) {
-            ComparisonOutcome.WINNER_A -> 1.0
-            ComparisonOutcome.WINNER_B -> 0.0
-            ComparisonOutcome.TIE -> 0.5
-        }
-        val scoreB = 1.0 - scoreA
-
-        val effRdA = recentFormA?.effectiveRd ?: trackA.ratingDeviation
-        val effRdB = recentFormB?.effectiveRd ?: trackB.ratingDeviation
-
-        val expectedA = expectedScore(trackA.elo, trackB.elo)
-        val expectedB = 1.0 - expectedA
-
-        val kA = kFactorFor(trackA.matchCount, effRdA)
-        val kB = kFactorFor(trackB.matchCount, effRdB)
-
-        val baseDeltaA = kA * (scoreA - expectedA)
-        val baseDeltaB = kB * (scoreB - expectedB)
-
-        val upsetGap = when (outcome) {
-            ComparisonOutcome.WINNER_A -> (trackB.elo - trackA.elo).coerceAtLeast(0.0)
-            ComparisonOutcome.WINNER_B -> (trackA.elo - trackB.elo).coerceAtLeast(0.0)
-            ComparisonOutcome.TIE -> abs(trackA.elo - trackB.elo)
-        }
-
-        // Step 3: Upset boost on winner/tie; soften losses against uncalibrated opponents (< 5 matches)
-        // without stacking the loser's own upset penalty.
-        val oppBRawReliability = TrackFormCalculator.opponentReliabilityFor(trackB.matchCount)
-        val oppARawReliability = TrackFormCalculator.opponentReliabilityFor(trackA.matchCount)
-
-        val lossDampenedA = baseDeltaA < 0.0 && oppBRawReliability < 1.0
-        val lossDampenedB = baseDeltaB < 0.0 && oppARawReliability < 1.0
-
-        val adjustedA = if (lossDampenedA) {
-            baseDeltaA * oppBRawReliability
-        } else {
-            baseDeltaA * upsetMultiplierFor(upsetGap, trackA.matchCount)
-        }
-        val adjustedB = if (lossDampenedB) {
-            baseDeltaB * oppARawReliability
-        } else {
-            baseDeltaB * upsetMultiplierFor(upsetGap, trackB.matchCount)
-        }
-
-        // Step 4: Bounded same-direction momentum from net count of the last 10 comparisons.
-        val momentumMultA = TrackFormCalculator.momentumMultiplierFor(recentFormA?.netForm ?: 0, adjustedA)
-        val momentumMultB = TrackFormCalculator.momentumMultiplierFor(recentFormB?.netForm ?: 0, adjustedB)
-
-        val rawDeltaA = adjustedA * momentumMultA
-        val rawDeltaB = adjustedB * momentumMultB
-
-        // Step 5: Overplay loss shield runs last as final safeguard against ear fatigue.
-        val clampedShield = overplayLossShieldPct.coerceIn(0.0, 90.0)
-        val shieldMultiplier = 1.0 - (clampedShield / 100.0)
-        val shieldActiveA = clampedShield > 0.0 && recentPlaysA > overplayThreshold && rawDeltaA < 0.0
-        val shieldActiveB = clampedShield > 0.0 && recentPlaysB > overplayThreshold && rawDeltaB < 0.0
-
-        val deltaA = if (shieldActiveA) rawDeltaA * shieldMultiplier else rawDeltaA
-        val deltaB = if (shieldActiveB) rawDeltaB * shieldMultiplier else rawDeltaB
-
-        val isTie = outcome == ComparisonOutcome.TIE
+        val math = computePairwiseOutcome(
+            eloA = trackA.elo,
+            rdA = trackA.ratingDeviation,
+            matchCountA = trackA.matchCount,
+            eloB = trackB.elo,
+            rdB = trackB.ratingDeviation,
+            matchCountB = trackB.matchCount,
+            outcome = outcome,
+            recentFormA = recentFormA,
+            recentFormB = recentFormB,
+            minRd = TrackEloEntity.MIN_RATING_DEVIATION,
+            recentPlaysA = recentPlaysA,
+            recentPlaysB = recentPlaysB,
+            overplayThreshold = overplayThreshold,
+            overplayLossShieldPct = overplayLossShieldPct,
+        )
 
         val updatedA = trackA.copy(
-            elo = trackA.elo + deltaA,
-            ratingDeviation = nextRatingDeviation(
-                currentRd = effRdA,
-                opponentRd = effRdB,
-                netForm = recentFormA?.netForm ?: 0,
-                delta = deltaA,
-                expectedScore = expectedA,
-                isTie = isTie,
-            ),
+            elo = trackA.elo + math.deltaA,
+            ratingDeviation = math.nextRdA,
             matchCount = trackA.matchCount + 1,
             updatedAt = nowMs,
         )
         val updatedB = trackB.copy(
-            elo = trackB.elo + deltaB,
-            ratingDeviation = nextRatingDeviation(
-                currentRd = effRdB,
-                opponentRd = effRdA,
-                netForm = recentFormB?.netForm ?: 0,
-                delta = deltaB,
-                expectedScore = expectedB,
-                isTie = isTie,
-            ),
+            elo = trackB.elo + math.deltaB,
+            ratingDeviation = math.nextRdB,
             matchCount = trackB.matchCount + 1,
             updatedAt = nowMs,
         )
@@ -257,38 +331,37 @@ object EloMath {
         if (outcome == ComparisonOutcome.WINNER_B) {
             winnerId = trackB.trackId
             loserId = trackA.trackId
-            winnerDelta = deltaB
-            loserDelta = deltaA
+            winnerDelta = math.deltaB
+            loserDelta = math.deltaA
         } else {
             winnerId = trackA.trackId
             loserId = trackB.trackId
-            winnerDelta = deltaA
-            loserDelta = deltaB
+            winnerDelta = math.deltaA
+            loserDelta = math.deltaB
         }
 
-        val effectiveK = (kA + kB) / 2.0
         val log = ComparisonLogEntity(
             sessionId = sessionId,
             winnerTrackId = winnerId,
             loserTrackId = loserId,
-            isTie = isTie,
+            isTie = outcome == ComparisonOutcome.TIE,
             winnerEloDelta = winnerDelta,
             loserEloDelta = loserDelta,
-            kFactor = effectiveK,
+            kFactor = math.effectiveK,
             createdAt = nowMs,
         )
 
         return ComparisonUpdateResult(
             updatedTrackA = updatedA,
             updatedTrackB = updatedB,
-            deltaA = deltaA,
-            deltaB = deltaB,
-            effectiveK = effectiveK,
+            deltaA = math.deltaA,
+            deltaB = math.deltaB,
+            effectiveK = math.effectiveK,
             log = log,
-            trackALossShielded = shieldActiveA,
-            trackBLossShielded = shieldActiveB,
-            trackALossDampened = lossDampenedA,
-            trackBLossDampened = lossDampenedB,
+            trackALossShielded = math.lossShieldedA,
+            trackBLossShielded = math.lossShieldedB,
+            trackALossDampened = math.lossDampenedA,
+            trackBLossDampened = math.lossDampenedB,
         )
     }
 

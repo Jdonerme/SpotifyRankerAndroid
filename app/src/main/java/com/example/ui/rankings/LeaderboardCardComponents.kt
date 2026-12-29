@@ -1,0 +1,574 @@
+package com.example.ui.rankings
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.FlowRowScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CompareArrows
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.MyLocation
+import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.domain.FormStatus
+import com.example.domain.TrackRecentForm
+import com.example.ui.components.StudioCard
+import com.example.ui.theme.LocalStudioColors
+import com.example.ui.theme.MonoTabularStyle
+import kotlin.math.roundToInt
+
+/**
+ * Shared leaderboard card shell used across Songs, Albums, and Artists tabs so rank badge,
+ * drag-handle hit area, artwork alignment, score/delta column, overflow menu, highlight/drag
+ * borders, and wrapped secondary metadata pills stay visually and ergonomically identical.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun LeaderboardEntityCardShell(
+    globalRank: Int,
+    title: String,
+    subtitle: String?,
+    primaryScoreText: String,
+    primaryScoreColor: Color,
+    isEditMode: Boolean,
+    isDragging: Boolean,
+    isHighlighted: Boolean,
+    showLocateAction: Boolean,
+    cardTestTag: String,
+    dragHandleTestTag: String,
+    locateButtonTestTag: String,
+    menuButtonTestTag: String,
+    onRowClick: () -> Unit,
+    onLocateClick: () -> Unit,
+    artwork: @Composable () -> Unit,
+    menuContent: @Composable ColumnScope.(dismiss: () -> Unit) -> Unit,
+    modifier: Modifier = Modifier,
+    deltaBadgeText: String? = null,
+    deltaBadgePositive: Boolean = true,
+    isHiddenPlaceholder: Boolean = false,
+    compactMetaRow: (@Composable () -> Unit)? = null,
+    secondaryRowContent: (@Composable FlowRowScope.() -> Unit)? = null,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val studio = LocalStudioColors.current
+
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isDragging -> studio.emerald
+            isHighlighted -> studio.emerald.copy(alpha = 0.85f)
+            isEditMode -> studio.borderStrong
+            else -> studio.border
+        },
+        label = "leaderboard_card_border",
+    )
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            isDragging -> studio.surfaceElevated
+            isHighlighted -> studio.emeraldContainer.copy(alpha = 0.55f).compositeOver(MaterialTheme.colorScheme.surface)
+            else -> MaterialTheme.colorScheme.surface
+        },
+        label = "leaderboard_card_bg",
+    )
+
+    StudioCard(
+        containerColor = containerColor,
+        borderColor = borderColor,
+        contentPadding = 0.dp,
+        modifier = modifier
+            .then(
+                if (isHiddenPlaceholder) {
+                    Modifier.graphicsLayer { alpha = 0f }
+                } else {
+                    Modifier
+                },
+            )
+            .then(
+                if (!isEditMode && !isDragging && !isHiddenPlaceholder) {
+                    Modifier.clickable(onClick = onRowClick)
+                } else {
+                    Modifier
+                },
+            )
+            .testTag(cardTestTag),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = if (isEditMode) 2.dp else 10.dp,
+                    end = if (!isEditMode) 2.dp else 10.dp,
+                    top = 10.dp,
+                    bottom = 10.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (isEditMode) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag(dragHandleTestTag),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DragIndicator,
+                            contentDescription = "Drag to reorder $title",
+                            tint = if (isDragging) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+
+                Text(
+                    text = "#$globalRank",
+                    style = MonoTabularStyle.copy(
+                        fontSize = MaterialTheme.typography.labelMedium.fontSize,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = if (globalRank <= 10 || isDragging) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = if (isEditMode) TextAlign.Start else TextAlign.End,
+                    maxLines = 1,
+                    modifier = Modifier.widthIn(min = 32.dp),
+                )
+
+                Spacer(modifier = Modifier.width(6.dp))
+
+                artwork()
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    compactMetaRow?.invoke()
+                }
+
+                if (showLocateAction) {
+                    IconButton(
+                        onClick = onLocateClick,
+                        modifier = Modifier.testTag(locateButtonTestTag),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MyLocation,
+                            contentDescription = "Locate $title in full leaderboard",
+                            tint = studio.sky,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = primaryScoreText,
+                        style = MonoTabularStyle.copy(
+                            fontSize = MaterialTheme.typography.titleMedium.fontSize,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = primaryScoreColor,
+                        maxLines = 1,
+                    )
+                    if (!deltaBadgeText.isNullOrBlank()) {
+                        Surface(
+                            color = if (deltaBadgePositive) studio.emeraldContainer else studio.amberContainer,
+                            shape = MaterialTheme.shapes.extraSmall,
+                        ) {
+                            Text(
+                                text = deltaBadgeText,
+                                style = MonoTabularStyle.copy(
+                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = if (deltaBadgePositive) studio.emerald else studio.amber,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
+
+                if (!isEditMode) {
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier.testTag(menuButtonTestTag),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "More actions for $title",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                            containerColor = studio.surfaceElevated,
+                        ) {
+                            menuContent { menuExpanded = false }
+                        }
+                    }
+                }
+            }
+
+            if (secondaryRowContent != null) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = if (isEditMode) 48.dp else 0.dp,
+                            end = if (!isEditMode) 8.dp else 0.dp,
+                        ),
+                    content = secondaryRowContent,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Shared tap-to-inspect detail bottom sheet shell used by Songs, Albums, and Artists tabs.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LeaderboardDetailSheetShell(
+    title: String,
+    subtitle: String?,
+    rankSummaryLabel: String,
+    artwork: @Composable () -> Unit,
+    infoBoxContentDescription: String,
+    infoBoxParagraphs: List<String>,
+    rankButtonLabel: String,
+    rankButtonEnabled: Boolean,
+    rankButtonTestTag: String,
+    onRankClick: () -> Unit,
+    showLocateAction: Boolean,
+    onLocateClick: () -> Unit,
+    onDismiss: () -> Unit,
+    locateButtonTestTag: String? = null,
+    extraFooterActions: (@Composable ColumnScope.() -> Unit)? = null,
+    metricsContent: @Composable ColumnScope.() -> Unit,
+) {
+    val studio = LocalStudioColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.statusBarsPadding(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                artwork()
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    SecondaryStatPill(rankSummaryLabel)
+                }
+            }
+
+            HorizontalDivider(color = studio.border)
+
+            metricsContent()
+
+            DetailInfoBox(
+                contentDescription = infoBoxContentDescription,
+                paragraphs = infoBoxParagraphs,
+            )
+
+            Button(
+                onClick = {
+                    onDismiss()
+                    onRankClick()
+                },
+                enabled = rankButtonEnabled,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = studio.emerald,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag(rankButtonTestTag),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.CompareArrows,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(rankButtonLabel)
+            }
+
+            if (showLocateAction) {
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onLocateClick()
+                    },
+                    border = BorderStroke(1.dp, studio.sky.copy(alpha = 0.6f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.sky),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .then(
+                            if (locateButtonTestTag != null) {
+                                Modifier.testTag(locateButtonTestTag)
+                            } else {
+                                Modifier
+                            },
+                        ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.MyLocation,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Locate in Full Leaderboard")
+                }
+            }
+
+            extraFooterActions?.invoke(this)
+        }
+    }
+}
+
+@Composable
+fun DetailInfoBox(
+    contentDescription: String,
+    paragraphs: List<String>,
+    modifier: Modifier = Modifier,
+) {
+    val studio = LocalStudioColors.current
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = studio.surfaceElevated,
+        border = BorderStroke(1.dp, studio.border),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Info,
+                contentDescription = contentDescription,
+                tint = studio.sky,
+                modifier = Modifier.size(18.dp),
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (paragraph in paragraphs) {
+                    Text(
+                        text = paragraph,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+fun formatMatchCountLabel(matchCount: Int): String =
+    "$matchCount ${if (matchCount == 1) "match" else "matches"}"
+
+@Composable
+fun SecondaryStatPill(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    val studio = LocalStudioColors.current
+    Surface(
+        color = studio.surfaceElevated,
+        shape = MaterialTheme.shapes.extraSmall,
+        border = BorderStroke(1.dp, studio.border),
+        modifier = modifier,
+    ) {
+        Text(
+            text = text,
+            style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
+fun RecentFormDetailRow(
+    recentForm: TrackRecentForm,
+    modifier: Modifier = Modifier,
+) {
+    val studio = LocalStudioColors.current
+    val formAccent = when (recentForm.status) {
+        FormStatus.RISING -> studio.emerald
+        FormStatus.COOLING -> studio.amber
+        FormStatus.STEADY -> studio.sky
+        FormStatus.BUILDING -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val driftRounded = recentForm.driftAdded.roundToInt()
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        DetailMetricTile(
+            label = "Form (Last 10)",
+            value = recentForm.recordSummary,
+            accentColor = formAccent,
+            modifier = Modifier.weight(1f),
+        )
+        DetailMetricTile(
+            label = "Form Status",
+            value = if (driftRounded >= 1) {
+                "${recentForm.status.label} · RD ${recentForm.effectiveRd.roundToInt()} (+$driftRounded)"
+            } else {
+                recentForm.status.label
+            },
+            accentColor = formAccent,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("detail_recent_form_status"),
+        )
+    }
+}
+
+@Composable
+fun DetailMetricTile(
+    label: String,
+    value: String,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val studio = LocalStudioColors.current
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = studio.surfaceElevated,
+        border = BorderStroke(1.dp, studio.border),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+            Text(
+                text = value,
+                style = MonoTabularStyle.copy(
+                    fontSize = MaterialTheme.typography.titleSmall.fontSize,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = accentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}

@@ -3,8 +3,6 @@ package com.example.domain
 import com.example.data.db.EntityComparisonLogEntity
 import com.example.data.db.FavoriteEntityElo
 import kotlin.math.abs
-import kotlin.math.max
-import kotlin.math.sqrt
 
 enum class EntityCompareScope(val label: String) {
     ALL_ELIGIBLE("All Eligible"),
@@ -74,79 +72,28 @@ object FavoriteEntityMatchmaker {
         recentFormA: TrackRecentForm? = null,
         recentFormB: TrackRecentForm? = null,
     ): EntityComparisonResult {
-        val scoreA = when (outcome) {
-            ComparisonOutcome.WINNER_A -> 1.0
-            ComparisonOutcome.WINNER_B -> 0.0
-            ComparisonOutcome.TIE -> 0.5
-        }
-        val scoreB = 1.0 - scoreA
-
-        val effRdA = recentFormA?.effectiveRd ?: entityA.ratingDeviation
-        val effRdB = recentFormB?.effectiveRd ?: entityB.ratingDeviation
-
-        val expectedA = EloMath.expectedScore(entityA.elo, entityB.elo)
-        val expectedB = 1.0 - expectedA
-
-        val kA = EloMath.kFactorFor(entityA.matchCount, effRdA)
-        val kB = EloMath.kFactorFor(entityB.matchCount, effRdB)
-
-        val baseDeltaA = kA * (scoreA - expectedA)
-        val baseDeltaB = kB * (scoreB - expectedB)
-        val upsetGap = when (outcome) {
-            ComparisonOutcome.WINNER_A -> (entityB.elo - entityA.elo).coerceAtLeast(0.0)
-            ComparisonOutcome.WINNER_B -> (entityA.elo - entityB.elo).coerceAtLeast(0.0)
-            ComparisonOutcome.TIE -> abs(entityA.elo - entityB.elo)
-        }
-
-        val oppBReliability = TrackFormCalculator.opponentReliabilityFor(entityB.matchCount)
-        val oppAReliability = TrackFormCalculator.opponentReliabilityFor(entityA.matchCount)
-        val adjustedA = if (baseDeltaA < 0.0 && oppBReliability < 1.0) {
-            baseDeltaA * oppBReliability
-        } else {
-            baseDeltaA * EloMath.upsetMultiplierFor(upsetGap, entityA.matchCount)
-        }
-        val adjustedB = if (baseDeltaB < 0.0 && oppAReliability < 1.0) {
-            baseDeltaB * oppAReliability
-        } else {
-            baseDeltaB * EloMath.upsetMultiplierFor(upsetGap, entityB.matchCount)
-        }
-
-        val deltaA = adjustedA * TrackFormCalculator.momentumMultiplierFor(recentFormA?.netForm ?: 0, adjustedA)
-        val deltaB = adjustedB * TrackFormCalculator.momentumMultiplierFor(recentFormB?.netForm ?: 0, adjustedB)
-        val isTie = outcome == ComparisonOutcome.TIE
-
-        val nextRdA = max(
-            FavoriteEntityElo.MIN_RATING_DEVIATION,
-            EloMath.nextRatingDeviation(
-                currentRd = effRdA,
-                opponentRd = effRdB,
-                netForm = recentFormA?.netForm ?: 0,
-                delta = deltaA,
-                expectedScore = expectedA,
-                isTie = isTie,
-            ),
-        )
-        val nextRdB = max(
-            FavoriteEntityElo.MIN_RATING_DEVIATION,
-            EloMath.nextRatingDeviation(
-                currentRd = effRdB,
-                opponentRd = effRdA,
-                netForm = recentFormB?.netForm ?: 0,
-                delta = deltaB,
-                expectedScore = expectedB,
-                isTie = isTie,
-            ),
+        val math = EloMath.computePairwiseOutcome(
+            eloA = entityA.elo,
+            rdA = entityA.ratingDeviation,
+            matchCountA = entityA.matchCount,
+            eloB = entityB.elo,
+            rdB = entityB.ratingDeviation,
+            matchCountB = entityB.matchCount,
+            outcome = outcome,
+            recentFormA = recentFormA,
+            recentFormB = recentFormB,
+            minRd = FavoriteEntityElo.MIN_RATING_DEVIATION,
         )
 
         val updatedA = entityA.copy(
-            elo = entityA.elo + deltaA,
-            ratingDeviation = nextRdA,
+            elo = entityA.elo + math.deltaA,
+            ratingDeviation = math.nextRdA,
             matchCount = entityA.matchCount + 1,
             updatedAt = nowMs,
         )
         val updatedB = entityB.copy(
-            elo = entityB.elo + deltaB,
-            ratingDeviation = nextRdB,
+            elo = entityB.elo + math.deltaB,
+            ratingDeviation = math.nextRdB,
             matchCount = entityB.matchCount + 1,
             updatedAt = nowMs,
         )
@@ -158,16 +105,15 @@ object FavoriteEntityMatchmaker {
         if (outcome == ComparisonOutcome.WINNER_B) {
             winnerKey = entityB.entityKey
             loserKey = entityA.entityKey
-            winnerDelta = deltaB
-            loserDelta = deltaA
+            winnerDelta = math.deltaB
+            loserDelta = math.deltaA
         } else {
             winnerKey = entityA.entityKey
             loserKey = entityB.entityKey
-            winnerDelta = deltaA
-            loserDelta = deltaB
+            winnerDelta = math.deltaA
+            loserDelta = math.deltaB
         }
 
-        val effectiveK = (kA + kB) / 2.0
         val log = EntityComparisonLogEntity(
             entityType = entityA.entityType,
             winnerEntityKey = winnerKey,
@@ -175,16 +121,16 @@ object FavoriteEntityMatchmaker {
             isTie = outcome == ComparisonOutcome.TIE,
             winnerEloDelta = winnerDelta,
             loserEloDelta = loserDelta,
-            kFactor = effectiveK,
+            kFactor = math.effectiveK,
             createdAt = nowMs,
         )
 
         return EntityComparisonResult(
             updatedA = updatedA,
             updatedB = updatedB,
-            deltaA = deltaA,
-            deltaB = deltaB,
-            effectiveK = effectiveK,
+            deltaA = math.deltaA,
+            deltaB = math.deltaB,
+            effectiveK = math.effectiveK,
             log = log,
         )
     }

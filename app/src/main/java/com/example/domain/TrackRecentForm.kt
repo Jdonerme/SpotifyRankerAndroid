@@ -207,41 +207,13 @@ object TrackFormCalculator {
             events.add(FormEvent(createdAt = createdAt, sortId = maxId, outcome = netOutcome))
         }
 
-        val recentEvents = events
-            .sortedWith(compareByDescending<FormEvent> { it.createdAt }.thenByDescending { it.sortId })
-            .take(window)
-
-        var wins = 0
-        var losses = 0
-        var ties = 0
-        var lastComparedAt: Long? = null
-
-        for (event in recentEvents) {
-            if (lastComparedAt == null || event.createdAt > lastComparedAt) {
-                lastComparedAt = event.createdAt
-            }
-            when (event.outcome) {
-                EventOutcome.WIN -> wins++
-                EventOutcome.LOSS -> losses++
-                EventOutcome.TIE -> ties++
-            }
-        }
-
-        val effectiveRd = computeEffectiveRd(
+        return buildFormFromEvents(
+            id = track.trackId,
             storedRd = track.ratingDeviation,
             matchCount = track.matchCount,
-            lastComparedAtMs = lastComparedAt,
+            events = events,
             nowMs = nowMs,
-        )
-
-        return TrackRecentForm(
-            trackId = track.trackId,
-            wins = wins,
-            losses = losses,
-            ties = ties,
-            lastComparedAtMs = lastComparedAt,
-            storedRd = track.ratingDeviation,
-            effectiveRd = effectiveRd,
+            window = window,
         )
     }
 
@@ -280,6 +252,24 @@ object TrackFormCalculator {
             events.add(FormEvent(createdAt = log.createdAt, sortId = log.id, outcome = outcome))
         }
 
+        return buildFormFromEvents(
+            id = entity.entityKey,
+            storedRd = entity.ratingDeviation,
+            matchCount = entity.matchCount,
+            events = events,
+            nowMs = nowMs,
+            window = window,
+        )
+    }
+
+    private fun buildFormFromEvents(
+        id: String,
+        storedRd: Double,
+        matchCount: Int,
+        events: List<FormEvent>,
+        nowMs: Long,
+        window: Int,
+    ): TrackRecentForm {
         val recentEvents = events
             .sortedWith(compareByDescending<FormEvent> { it.createdAt }.thenByDescending { it.sortId })
             .take(window)
@@ -301,19 +291,19 @@ object TrackFormCalculator {
         }
 
         val effectiveRd = computeEffectiveRd(
-            storedRd = entity.ratingDeviation,
-            matchCount = entity.matchCount,
+            storedRd = storedRd,
+            matchCount = matchCount,
             lastComparedAtMs = lastComparedAt,
             nowMs = nowMs,
         )
 
         return TrackRecentForm(
-            trackId = entity.entityKey,
+            trackId = id,
             wins = wins,
             losses = losses,
             ties = ties,
             lastComparedAtMs = lastComparedAt,
-            storedRd = entity.ratingDeviation,
+            storedRd = storedRd,
             effectiveRd = effectiveRd,
         )
     }
