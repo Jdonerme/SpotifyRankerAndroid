@@ -90,7 +90,10 @@ import com.example.ui.components.formatSignedDelta
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sign
 
 /**
  * Shared drag-to-reorder controller used by Session Reorder, Songs, Albums, and Artists lists.
@@ -137,6 +140,8 @@ class LeaderboardDragController<T>(
     private var pointerViewportY: Float = Float.NaN
     private var grabOffsetY: Float = 0f
     private var draggedItemSizePx: Float = 0f
+    private var autoScrollDistancePx: Float = 0f
+    private var autoScrollDirection: Int = 0
 
     val isDragging: Boolean
         get() = draggingKey != null
@@ -171,6 +176,8 @@ class LeaderboardDragController<T>(
             cardHeightPx = draggedItemSizePx,
         )
         autoScrollSpeedPx = 0f
+        autoScrollDistancePx = 0f
+        autoScrollDirection = 0
         draggingKey = itemKey
     }
 
@@ -183,20 +190,60 @@ class LeaderboardDragController<T>(
             viewportHeightPx = currentViewportHeightPx(),
             cardHeightPx = draggedItemSizePx,
         )
-        updateAutoScrollVelocity(edgeZonePx)
+        // Stop immediately when finger pulls back into the neutral middle zone (zero coast overshoot)
+        val rawTarget = computeCurrentRawTargetSpeedPx(edgeZonePx)
+        if (rawTarget == 0f) {
+            autoScrollSpeedPx = 0f
+            autoScrollDistancePx = 0f
+            autoScrollDirection = 0
+        }
         checkSwaps()
     }
 
     suspend fun performAutoScrollStep(edgeZonePx: Float, dtFactor: Float = 1f): Boolean {
         if (draggingKey == null) return false
-        updateAutoScrollVelocity(edgeZonePx)
-        val speed = autoScrollSpeedPx * dtFactor.coerceIn(0.25f, 3f)
-        if (speed == 0f) {
+        val clampedDt = dtFactor.coerceIn(0.25f, 3f)
+        val rawTarget = computeCurrentRawTargetSpeedPx(edgeZonePx)
+        val targetDir = when {
+            rawTarget < 0f -> -1
+            rawTarget > 0f -> 1
+            else -> 0
+        }
+        if (targetDir == 0) {
+            autoScrollSpeedPx = 0f
+            autoScrollDistancePx = 0f
+            autoScrollDirection = 0
+            checkSwaps()
+            return false
+        }
+        if (targetDir != autoScrollDirection) {
+            autoScrollDirection = targetDir
+            autoScrollDistancePx = 0f
+            autoScrollSpeedPx = 0f
+        }
+
+        val rampMultiplier = computeProgressiveRampMultiplier(
+            scrolledDistancePx = autoScrollDistancePx,
+            cardHeightPx = draggedItemSizePx,
+        )
+        val rampedMagnitude = (abs(rawTarget) * rampMultiplier).coerceAtLeast(MIN_RAMPED_SCROLL_SPEED_PX)
+        val rampedTarget = rampedMagnitude * targetDir
+        autoScrollSpeedPx = smoothAutoScrollVelocity(
+            currentVelocity = autoScrollSpeedPx,
+            targetVelocity = rampedTarget,
+            dtFactor = clampedDt,
+        )
+
+        val stepPx = autoScrollSpeedPx * clampedDt
+        if (stepPx == 0f) {
             checkSwaps()
             return false
         }
 
-        val consumed = lazyListState.scrollBy(speed)
+        val consumed = lazyListState.scrollBy(stepPx)
+        if (consumed != 0f) {
+            autoScrollDistancePx += abs(consumed)
+        }
         // Always check swaps — even at the top/bottom limit or when dragging fast past rows
         checkSwaps()
         return consumed != 0f
@@ -227,6 +274,8 @@ class LeaderboardDragController<T>(
         currentIndex = -1
         overlayTopY = 0f
         autoScrollSpeedPx = 0f
+        autoScrollDistancePx = 0f
+        autoScrollDirection = 0
         pointerViewportY = Float.NaN
         grabOffsetY = 0f
         draggedItemSizePx = 0f
@@ -242,17 +291,11 @@ class LeaderboardDragController<T>(
         }
     }
 
-    private fun updateAutoScrollVelocity(edgeZonePx: Float) {
-        if (pointerViewportY.isNaN()) {
-            autoScrollSpeedPx = 0f
-            return
-        }
+    private fun computeCurrentRawTargetSpeedPx(edgeZonePx: Float): Float {
+        if (pointerViewportY.isNaN()) return 0f
         val viewportHeight = currentViewportHeightPx()
-        if (viewportHeight <= 0f) {
-            autoScrollSpeedPx = 0f
-            return
-        }
-        autoScrollSpeedPx = computeAutoScrollSpeedPx(
+        if (viewportHeight <= 0f) return 0f
+        return computeAutoScrollSpeedPx(
             pointerViewportY = pointerViewportY,
             viewportHeightPx = viewportHeight,
             edgeZonePx = edgeZonePx,
@@ -329,8 +372,13 @@ class LeaderboardDragController<T>(
     )
 
     companion object {
-        internal const val MIN_SCROLL_SPEED_PX = 8f
-        internal const val MAX_SCROLL_BOOST_PX = 46f
+        internal const val MIN_SCROLL_SPEED_PX = 2.0f
+        internal const val MIN_RAMPED_SCROLL_SPEED_PX = 1.5f
+        internal const val MAX_SCROLL_BOOST_PX = 32.0f
+        internal const val RAMP_UP_CARDS = 2.0f
+        internal const val RAMP_START_MULTIPLIER = 0.25f
+        internal const val ACCEL_SMOOTHING_PER_FRAME = 0.20f
+        internal const val DECEL_SMOOTHING_PER_FRAME = 0.55f
 
         internal fun computeOverlayTopY(
             pointerViewportY: Float,
@@ -344,6 +392,11 @@ class LeaderboardDragController<T>(
             return rawTop.coerceIn(0f, maxTop)
         }
 
+        /**
+         * Spatial auto-scroll curve using a gentle cubic ease-in across the edge zone so small
+         * nudges near the edge creep slowly for precision placement, while pulling right to or
+         * past the viewport edge reaches full high-speed cruise across long lists.
+         */
         internal fun computeAutoScrollSpeedPx(
             pointerViewportY: Float,
             viewportHeightPx: Float,
@@ -355,7 +408,7 @@ class LeaderboardDragController<T>(
             val halfExtent = (cardHeightPx * 0.25f).coerceAtLeast(0f)
             // Use whichever is closer to the edge: raw finger position or dragged card edge.
             // Allowing raw pointerViewportY to go beyond [0, viewportHeight] accelerates smoothly
-            // when pulling past the top/bottom bar!
+            // when pulling past the top/bottom bar.
             val topSignal = minOf(pointerViewportY, cardCenterY - halfExtent)
             val bottomSignal = maxOf(pointerViewportY, cardCenterY + halfExtent)
 
@@ -363,15 +416,56 @@ class LeaderboardDragController<T>(
                 topSignal < safeEdge -> {
                     val penetration = (safeEdge - topSignal) / safeEdge
                     val norm = penetration.coerceIn(0f, 1.5f)
-                    -(MIN_SCROLL_SPEED_PX + (norm * norm) * MAX_SCROLL_BOOST_PX)
+                    val cubic = norm * norm * norm
+                    -(MIN_SCROLL_SPEED_PX + cubic * MAX_SCROLL_BOOST_PX)
                 }
                 bottomSignal > viewportHeightPx - safeEdge -> {
                     val penetration = (bottomSignal - (viewportHeightPx - safeEdge)) / safeEdge
                     val norm = penetration.coerceIn(0f, 1.5f)
-                    MIN_SCROLL_SPEED_PX + (norm * norm) * MAX_SCROLL_BOOST_PX
+                    val cubic = norm * norm * norm
+                    MIN_SCROLL_SPEED_PX + cubic * MAX_SCROLL_BOOST_PX
                 }
                 else -> 0f
             }
+        }
+
+        /**
+         * Distance-driven smoothstep gear that starts auto-scrolling gently (~25% speed) and
+         * smoothly accelerates to 100% over the first [RAMP_UP_CARDS] (2) cards passed,
+         * preventing overshoot on short 1–2 card adjustments without sacrificing full-list speed.
+         */
+        internal fun computeProgressiveRampMultiplier(
+            scrolledDistancePx: Float,
+            cardHeightPx: Float,
+        ): Float {
+            val rampDistancePx = (cardHeightPx.coerceAtLeast(1f) * RAMP_UP_CARDS)
+            val t = (scrolledDistancePx / rampDistancePx).coerceIn(0f, 1f)
+            val smoothstep = t * t * (3f - 2f * t)
+            return RAMP_START_MULTIPLIER + (1f - RAMP_START_MULTIPLIER) * smoothstep
+        }
+
+        /**
+         * Frame-rate-independent exponential velocity smoothing:
+         * - Soft ease-in when accelerating so speed transitions feel fluid and predictable.
+         * - Fast braking when feathering the finger back from the edge.
+         * - Instant stop when [targetVelocity] is 0 so releasing edge pressure never coasts past a slot.
+         */
+        internal fun smoothAutoScrollVelocity(
+            currentVelocity: Float,
+            targetVelocity: Float,
+            dtFactor: Float,
+        ): Float {
+            if (targetVelocity == 0f) return 0f
+            val clampedDt = dtFactor.coerceIn(0.25f, 3f)
+            val startingVelocity = if (currentVelocity != 0f && sign(currentVelocity) != sign(targetVelocity)) {
+                0f
+            } else {
+                currentVelocity
+            }
+            val isAccelerating = abs(targetVelocity) > abs(startingVelocity)
+            val baseRate = if (isAccelerating) ACCEL_SMOOTHING_PER_FRAME else DECEL_SMOOTHING_PER_FRAME
+            val alpha = (1.0 - (1.0 - baseRate.toDouble()).pow(clampedDt.toDouble())).toFloat()
+            return startingVelocity + (targetVelocity - startingVelocity) * alpha
         }
 
         /**

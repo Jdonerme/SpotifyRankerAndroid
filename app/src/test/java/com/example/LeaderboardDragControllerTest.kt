@@ -74,7 +74,8 @@ class LeaderboardDragControllerTest {
             cardCenterY = 40f,
             cardHeightPx = 80f,
         )
-        assertTrue("Expected negative upward speed, got $mildUp", mildUp < 0f)
+        assertTrue("Expected gentle negative upward speed at outer edge, got $mildUp", mildUp < 0f && mildUp > -8f)
+        assertTrue("Expected strong full-list cruise speed past edge, got $strongUp", strongUp < -60f)
         assertTrue("Expected stronger upward speed past edge", strongUp < mildUp)
 
         val down = LeaderboardDragController.computeAutoScrollSpeedPx(
@@ -85,6 +86,42 @@ class LeaderboardDragControllerTest {
             cardHeightPx = 80f,
         )
         assertTrue("Expected positive downward speed, got $down", down > 0f)
+    }
+
+    @Test
+    fun computeProgressiveRampMultiplier_startsSlowOverFirstTwoCardsThenReachesFullSpeed() {
+        val cardHeight = 180f
+        val atStart = LeaderboardDragController.computeProgressiveRampMultiplier(0f, cardHeight)
+        val halfCard = LeaderboardDragController.computeProgressiveRampMultiplier(cardHeight * 0.5f, cardHeight)
+        val oneCard = LeaderboardDragController.computeProgressiveRampMultiplier(cardHeight * 1.0f, cardHeight)
+        val twoCards = LeaderboardDragController.computeProgressiveRampMultiplier(cardHeight * 2.0f, cardHeight)
+        val fiveCards = LeaderboardDragController.computeProgressiveRampMultiplier(cardHeight * 5.0f, cardHeight)
+
+        assertEquals(LeaderboardDragController.RAMP_START_MULTIPLIER, atStart, 0.001f)
+        assertTrue("Expected smooth progressive increase over first 2 cards", atStart < halfCard && halfCard < oneCard && oneCard < twoCards)
+        assertEquals(1.0f, twoCards, 0.001f)
+        assertEquals(1.0f, fiveCards, 0.001f)
+    }
+
+    @Test
+    fun smoothAutoScrollVelocity_easesInSmoothlyBrakesFastAndStopsInstantlyAtZero() {
+        // Accelerates smoothly rather than snapping immediately to target
+        val step1 = LeaderboardDragController.smoothAutoScrollVelocity(0f, 40f, dtFactor = 1f)
+        val step2 = LeaderboardDragController.smoothAutoScrollVelocity(step1, 40f, dtFactor = 1f)
+        assertTrue("Expected smooth ease-in from 0, got $step1", step1 in 5f..15f)
+        assertTrue("Expected continued acceleration on frame 2", step2 > step1 && step2 < 40f)
+
+        // Frame-rate consistency: two 120Hz half-frames match one 60Hz full frame
+        val half1 = LeaderboardDragController.smoothAutoScrollVelocity(0f, 40f, dtFactor = 0.5f)
+        val half2 = LeaderboardDragController.smoothAutoScrollVelocity(half1, 40f, dtFactor = 0.5f)
+        assertEquals(step1, half2, 0.01f)
+
+        // Braking down to a slower target responds much faster than accelerating
+        val braked = LeaderboardDragController.smoothAutoScrollVelocity(40f, 4f, dtFactor = 1f)
+        assertTrue("Expected rapid deceleration when feathering back from edge, got $braked", braked < 22f)
+
+        // Returning to neutral zone (target = 0) stops on a dime with zero coasting overshoot
+        assertEquals(0f, LeaderboardDragController.smoothAutoScrollVelocity(40f, 0f, dtFactor = 1f), 0.001f)
     }
 
     @Test
