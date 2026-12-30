@@ -1670,6 +1670,7 @@ class RankingsViewModel(
                 }
                 if (wipeHistory) {
                     container.settingsStore.resetPrunedSongComparisonsCount()
+                    container.sessionProgressStore.clearAll()
                 }
                 if (alsoSeedFavorites) {
                     runCatching {

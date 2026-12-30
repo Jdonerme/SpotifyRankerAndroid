@@ -34,7 +34,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -48,10 +47,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,19 +100,10 @@ fun SessionReorderView(
     val studio = LocalStudioColors.current
     val density = LocalDensity.current
     val listState = rememberLazyListState()
-    var showDiscardDialog by remember { mutableStateOf(false) }
-
     val stats = arena.reorderDraftStats
     val isPostCard = arena.isPostCardFinalize
-    val hasUnsavedDraftChanges = isPostCard && arena.completionSummary == null && stats.hasChanges
 
-    val handleBack: () -> Unit = {
-        if (hasUnsavedDraftChanges) {
-            showDiscardDialog = true
-        } else {
-            onExit()
-        }
-    }
+    val handleBack: () -> Unit = { onExit() }
 
     BackHandler(onBack = handleBack)
 
@@ -141,43 +129,6 @@ fun SessionReorderView(
     }
 
     val displayTracks = dragController.activeRows(arena.reorderTracks)
-
-    if (showDiscardDialog) {
-        AlertDialog(
-            onDismissRequest = { showDiscardDialog = false },
-            containerColor = studio.surfaceElevated,
-            title = {
-                Text(
-                    text = "Discard draft order?",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            },
-            text = {
-                Text(
-                    text = "You have ${stats.crossedPairsCount} unsaved ${if (stats.crossedPairsCount == 1) "swap" else "swaps"}. Leaving now keeps the ratings from your card votes unchanged.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showDiscardDialog = false
-                        onExit()
-                    },
-                    modifier = Modifier.testTag("reorder_discard_confirm_button"),
-                ) {
-                    Text("Discard", color = studio.amber)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDiscardDialog = false }) {
-                    Text("Keep Editing")
-                }
-            },
-        )
-    }
 
     Box(
         modifier = modifier

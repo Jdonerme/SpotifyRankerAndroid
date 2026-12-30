@@ -14,12 +14,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.compose.material.icons.outlined.History
@@ -37,8 +39,10 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -673,6 +677,9 @@ private fun PendingSessionCard(
 ) {
     val studio = LocalStudioColors.current
     val session = item.session
+    val burstDone = item.savedBurstDoneCount
+    val burstTotal = item.savedBurstTotalCount
+    val burstRemaining = item.savedBurstRemainingCount?.takeIf { it > 0 }
 
     StudioCard(contentPadding = 14.dp) {
         Row(
@@ -696,8 +703,52 @@ private fun PendingSessionCard(
             )
         }
 
+        if (item.isInProgress) {
+            Spacer(modifier = Modifier.height(6.dp))
+            val badgeLabel = when {
+                burstDone != null && burstTotal != null && burstRemaining != null -> {
+                    val base = "In Progress · $burstDone/$burstTotal"
+                    if (item.hasSavedReorderDraft) "$base · Order Draft" else base
+                }
+                item.hasSavedReorderDraft -> "Order Draft Saved"
+                else -> "In Progress · ${session.comparisonsDone} ranked"
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = studio.amberContainer,
+                    border = BorderStroke(1.dp, studio.amber.copy(alpha = 0.4f)),
+                    modifier = Modifier.testTag("session_in_progress_badge_${session.sessionId}"),
+                ) {
+                    Text(
+                        text = badgeLabel,
+                        style = MonoTabularStyle.copy(
+                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = studio.amber,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+                if (burstDone != null && burstTotal != null && burstTotal > 0 && burstRemaining != null) {
+                    LinearProgressIndicator(
+                        progress = { (burstDone.toFloat() / burstTotal.toFloat()).coerceIn(0f, 1f) },
+                        color = studio.amber,
+                        trackColor = studio.surfaceElevated,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(4.dp),
+                    )
+                }
+            }
+        }
+
         if (item.previewTracks.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = item.previewTracks.joinToString(" · ") { it.title },
                 style = MaterialTheme.typography.bodySmall,
@@ -731,18 +782,28 @@ private fun PendingSessionCard(
                     modifier = Modifier.size(16.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                val recommendedPairs = PairwiseMatchmaker.recommendedSessionBurstCount(
-                    sessionTrackCount = item.previewTracks.size,
-                    maxBurstComparisons = maxBatchTracks,
-                )
-                Text("Rank ($recommendedPairs)", style = MaterialTheme.typography.labelMedium)
+                val buttonText = if (burstRemaining != null) {
+                    "Resume ($burstRemaining left)"
+                } else {
+                    val recommendedPairs = PairwiseMatchmaker.recommendedSessionBurstCount(
+                        sessionTrackCount = item.previewTracks.size,
+                        maxBurstComparisons = maxBatchTracks,
+                    )
+                    "Rank ($recommendedPairs)"
+                }
+                Text(buttonText, style = MaterialTheme.typography.labelMedium)
             }
 
             if (item.canDragReorder) {
                 OutlinedButton(
                     onClick = onRankOrder,
-                    border = BorderStroke(1.dp, studio.sky.copy(alpha = 0.55f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.sky),
+                    border = BorderStroke(
+                        1.dp,
+                        if (item.hasSavedReorderDraft) studio.amber.copy(alpha = 0.6f) else studio.sky.copy(alpha = 0.55f),
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = if (item.hasSavedReorderDraft) studio.amber else studio.sky,
+                    ),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier.testTag("session_rank_order_${session.sessionId}"),
                 ) {
@@ -752,7 +813,10 @@ private fun PendingSessionCard(
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Order List", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        text = if (item.hasSavedReorderDraft) "Resume Order" else "Order List",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
                 }
             }
 

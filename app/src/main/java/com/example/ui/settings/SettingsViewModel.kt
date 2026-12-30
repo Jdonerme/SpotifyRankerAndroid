@@ -745,6 +745,7 @@ class SettingsViewModel(
             isBusy.value = true
             try {
                 container.backupManager.applyImport(preview)
+                container.sessionProgressStore.clearAll()
                 pendingImportPreview.value = null
                 emitStatus(
                     "Restored ${preview.trackCount} tracks, ${preview.playEventCount} play events, " +

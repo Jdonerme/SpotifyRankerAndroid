@@ -115,6 +115,12 @@ class AppContainer(context: Context) {
         moshi = moshi,
     )
 
+    val sessionProgressStore: com.example.data.store.SessionProgressStore =
+        com.example.data.store.SessionProgressStore(
+            storeFile = File(appContext.filesDir, "session_progress_v1.json"),
+            moshi = moshi,
+        )
+
     val apiClient: SpotifyApiClient = SpotifyApiClient(
         okHttpClient = okHttpClient,
         moshi = moshi,
@@ -224,6 +230,7 @@ class AppContainer(context: Context) {
         mockDataProvider = mockDataProvider,
         rankerDao = rankerDao,
         settingsStore = settingsStore,
+        sessionProgressStore = sessionProgressStore,
     )
 
     val tierSyncEngine: TierSyncEngine = TierSyncEngine(

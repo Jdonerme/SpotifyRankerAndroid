@@ -7,6 +7,7 @@ import com.example.data.db.RankerDao
 import com.example.data.db.RankingSessionEntity
 import com.example.data.mock.OfflineMockDataProvider
 import com.example.data.store.AppSettingsStore
+import com.example.data.store.SessionProgressStore
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -40,6 +41,7 @@ class ListeningHistorySyncer(
     private val mockDataProvider: OfflineMockDataProvider,
     private val rankerDao: RankerDao,
     private val settingsStore: AppSettingsStore,
+    private val sessionProgressStore: SessionProgressStore? = null,
 ) {
     private val syncMutex = Mutex()
 
@@ -55,6 +57,7 @@ class ListeningHistorySyncer(
         return buildSet {
             inMemoryActiveSessionId?.takeIf { it.isNotBlank() }?.let(::add)
             resolvedPersisted?.takeIf { it.isNotBlank() }?.let(::add)
+            sessionProgressStore?.inProgressSessionIds()?.forEach(::add)
         }
     }
 
@@ -126,6 +129,10 @@ class ListeningHistorySyncer(
                 }
                 deletedSessions = idsToDelete.size
             }
+        }
+        runCatching {
+            val survivingIds = rankerDao.getAllSessionsOnce().mapTo(HashSet()) { it.sessionId }
+            sessionProgressStore?.retainOnly(survivingIds)
         }
         runCatching {
             ComparisonHistoryPruner.pruneDatabase(
