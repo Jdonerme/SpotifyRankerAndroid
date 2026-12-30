@@ -10,8 +10,10 @@ import com.example.AppContainer
 import com.example.data.api.NormalizedTrack
 import com.example.data.api.SpotifyApiException
 import com.example.data.auth.SpotifyAuthState
+import com.example.data.mock.OfflineMockDataProvider
 import com.example.data.store.AppSettings
 import com.example.data.store.CacheSummary
+import com.example.data.store.PlaylistCacheCoordinator
 import com.example.data.store.SingleToAlbumCandidate
 import com.example.data.store.StagedAuditAction
 import com.example.data.store.StagedEditOp
@@ -20,9 +22,11 @@ import com.example.data.store.TrackIdMigrationSpec
 import com.example.domain.AlbumUpgradeGroup
 import com.example.domain.AlbumUpgradeScanProgress
 import com.example.domain.AlbumUpgradeScanSummary
+import com.example.domain.AuditDuplicateRemovalPlanner
 import com.example.domain.AuditProgress
 import com.example.domain.AuditResult
 import com.example.domain.AuditWorker
+import com.example.domain.PlannedPlaylistRemoval
 import com.example.domain.CumulativeAutoPopulateReport
 import com.example.domain.CumulativeSyncProgress
 import com.example.domain.DuplicateTrackDiscrepancy
@@ -377,6 +381,18 @@ class AuditViewModel(
         }
     }
 
+    fun setCacheModeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsStore.setCacheModeEnabled(enabled)
+        }
+    }
+
+    fun setStageEditsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsStore.setStageEditsEnabled(enabled)
+        }
+    }
+
     fun dismissCumulativeReport() {
         _cumulativeSyncState.value = _cumulativeSyncState.value.copy(report = null)
     }
@@ -510,7 +526,7 @@ class AuditViewModel(
                         )
                     }
                 }
-                settings.cacheModeEnabled -> {
+                settings.stageEditsEnabled -> {
                     if (item.targetPlaylistId == null) {
                         container.cacheStore.appendTrack(container.cacheStore.likedKey(), item.track)
                     } else {
@@ -559,7 +575,7 @@ class AuditViewModel(
             }
             when {
                 settings.mockDevModeEnabled -> "Added \"${item.track.name}\" to ${item.targetLabel} (mock)"
-                settings.cacheModeEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
+                settings.stageEditsEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
                 else -> "Added \"${item.track.name}\" to ${item.targetLabel}"
             }
         }
@@ -574,8 +590,21 @@ class AuditViewModel(
         if (fromTiers.isEmpty()) return
 
         executeFix(actionKey = "${item.id}:move:${targetTier.key}") { token, settings ->
+            val tracksByPlaylistId = loadLocalTracksForCleanup(settings)
+            val extraCumulativeRemovals = AuditDuplicateRemovalPlanner.planCumulativeCleanupForTierMove(
+                track = item.track,
+                removedTiers = fromTiers,
+                targetTier = targetTier,
+                settings = settings,
+                tracksByPlaylistId = tracksByPlaylistId,
+            )
             val fromLabel = fromTiers.joinToString(", ") { it.label }
-            val summary = "Move \"${item.track.name}\" from $fromLabel to ${targetTier.label}"
+            val extraLabel = if (extraCumulativeRemovals.isNotEmpty()) {
+                " & clean ${extraCumulativeRemovals.joinToString(", ") { it.playlistLabel }}"
+            } else {
+                ""
+            }
+            val summary = "Move \"${item.track.name}\" from $fromLabel to ${targetTier.label}$extraLabel"
 
             when {
                 settings.mockDevModeEnabled -> {
@@ -591,8 +620,17 @@ class AuditViewModel(
                             settings.playlistConfig,
                         )
                     }
+                    for (rem in extraCumulativeRemovals) {
+                        for (trackToRemove in rem.tracksToRemove) {
+                            container.mockDataProvider.removeTrackFromPlaylist(
+                                rem.playlistId,
+                                trackToRemove,
+                                settings.playlistConfig,
+                            )
+                        }
+                    }
                 }
-                settings.cacheModeEnabled -> {
+                settings.stageEditsEnabled -> {
                     container.cacheStore.appendTrack(
                         container.cacheStore.playlistKey(targetTier.playlistId),
                         item.track,
@@ -620,6 +658,22 @@ class AuditViewModel(
                                 ),
                             )
                         }
+                        for (rem in extraCumulativeRemovals) {
+                            for (trackToRemove in rem.tracksToRemove) {
+                                container.cacheStore.removeTrack(
+                                    container.cacheStore.playlistKey(rem.playlistId),
+                                    trackToRemove,
+                                )
+                                add(
+                                    StagedTrackOp(
+                                        op = StagedEditOp.REMOVE_FROM_PLAYLIST,
+                                        targetPlaylistId = rem.playlistId,
+                                        targetLabel = rem.playlistLabel,
+                                        track = trackToRemove,
+                                    ),
+                                )
+                            }
+                        }
                     }
                     container.stagedAuditCommitStore.enqueue(
                         StagedAuditAction(
@@ -646,10 +700,21 @@ class AuditViewModel(
                             newSnapshotId = remSnap,
                         )
                     }
+                    for (rem in extraCumulativeRemovals) {
+                        for (trackToRemove in rem.tracksToRemove) {
+                            val remSnap = container.apiClient.removeTrackFromPlaylist(token, rem.playlistId, trackToRemove)
+                            container.playlistCacheCoordinator.onRemoteTracksRemoved(
+                                playlistId = rem.playlistId,
+                                removedTracks = listOf(trackToRemove),
+                                newSnapshotId = remSnap,
+                            )
+                        }
+                    }
                 }
             }
 
             val removedTierKeys = fromTiers.map { it.key }.toSet()
+            val cleanedCumulativeIds = extraCumulativeRemovals.map { it.playlistId }.toSet()
             container.auditResultStore.updateResult { current ->
                 val remainingMissing = current.missingFromCumulative.mapNotNull { m ->
                     val resolved = m.id == item.id || (
@@ -671,6 +736,9 @@ class AuditViewModel(
                         m
                     }
                 }
+                val remainingExtras = current.extraInCumulative.filterNot { extra ->
+                    extra.track.id == item.track.id && extra.cumulativePlaylistId in cleanedCumulativeIds
+                }
                 val remainingDups = current.duplicateAcrossTiers.mapNotNull { dup ->
                     if (dup.track.id != item.track.id) {
                         dup
@@ -681,14 +749,15 @@ class AuditViewModel(
                 }
                 current.copy(
                     missingFromCumulative = remainingMissing,
+                    extraInCumulative = remainingExtras,
                     duplicateAcrossTiers = remainingDups,
                 )
             }
 
             when {
-                settings.mockDevModeEnabled -> "Moved \"${item.track.name}\" from $fromLabel to ${targetTier.label} (mock)"
-                settings.cacheModeEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
-                else -> "Moved \"${item.track.name}\" from $fromLabel to ${targetTier.label}"
+                settings.mockDevModeEnabled -> "Moved \"${item.track.name}\" from $fromLabel to ${targetTier.label}$extraLabel (mock)"
+                settings.stageEditsEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
+                else -> "Moved \"${item.track.name}\" from $fromLabel to ${targetTier.label}$extraLabel"
             }
         }
     }
@@ -701,58 +770,31 @@ class AuditViewModel(
         if (fromTiers.isEmpty()) return
 
         executeFix(actionKey = "${item.id}:remove_source") { token, settings ->
-            val fromLabel = fromTiers.joinToString(", ") { it.label }
-            val summary = "Remove \"${item.track.name}\" from $fromLabel"
+            val tracksByPlaylistId = loadLocalTracksForCleanup(settings)
+            val plannedRemovals = AuditDuplicateRemovalPlanner.planSourceTiersRemoval(
+                track = item.track,
+                removedTiers = fromTiers,
+                settings = settings,
+                tracksByPlaylistId = tracksByPlaylistId,
+            )
+            val targetLabels = plannedRemovals.joinToString(", ") { it.playlistLabel }
+            val summary = "Remove \"${item.track.name}\" from $targetLabels"
 
-            when {
-                settings.mockDevModeEnabled -> {
-                    for (sourceTier in fromTiers) {
-                        container.mockDataProvider.removeTrackFromPlaylist(
-                            sourceTier.playlistId,
-                            item.track,
-                            settings.playlistConfig,
-                        )
-                    }
-                }
-                settings.cacheModeEnabled -> {
-                    val ops = fromTiers.map { sourceTier ->
-                        container.cacheStore.removeTrack(
-                            container.cacheStore.playlistKey(sourceTier.playlistId),
-                            item.track,
-                        )
-                        StagedTrackOp(
-                            op = StagedEditOp.REMOVE_FROM_PLAYLIST,
-                            targetPlaylistId = sourceTier.playlistId,
-                            targetLabel = sourceTier.label,
-                            track = item.track,
-                        )
-                    }
-                    container.stagedAuditCommitStore.enqueue(
-                        StagedAuditAction(
-                            id = UUID.randomUUID().toString(),
-                            summary = summary,
-                            operations = ops,
-                        ),
-                    )
-                }
-                else -> {
-                    for (sourceTier in fromTiers) {
-                        val remSnap = container.apiClient.removeTrackFromPlaylist(token!!, sourceTier.playlistId, item.track)
-                        container.playlistCacheCoordinator.onRemoteTracksRemoved(
-                            playlistId = sourceTier.playlistId,
-                            removedTracks = listOf(item.track),
-                            newSnapshotId = remSnap,
-                        )
-                    }
-                }
-            }
+            applyPlannedPlaylistRemovals(
+                removals = plannedRemovals,
+                summary = summary,
+                token = token,
+                settings = settings,
+            )
 
             val removedTierKeys = fromTiers.map { it.key }.toSet()
+            val removedPlaylistIds = plannedRemovals.map { it.playlistId }.toSet()
+            val removedKeys = PlaylistCacheCoordinator.buildTrackIdentityKeys(listOf(item.track))
             container.auditResultStore.updateResult { current ->
                 val remainingMissing = current.missingFromCumulative.mapNotNull { m ->
                     if (m.id == item.id) {
                         null
-                    } else if (m.track.id == item.track.id) {
+                    } else if (PlaylistCacheCoordinator.matchesAnyIdentityKey(m.track, removedKeys)) {
                         val keptOpts = m.sourceTierOptions.filterNot { it.key in removedTierKeys }
                         if (m.sourceTierOptions.isNotEmpty() && keptOpts.isEmpty()) {
                             null
@@ -768,8 +810,12 @@ class AuditViewModel(
                         m
                     }
                 }
+                val remainingExtras = current.extraInCumulative.filterNot { extra ->
+                    PlaylistCacheCoordinator.matchesAnyIdentityKey(extra.track, removedKeys) &&
+                        extra.cumulativePlaylistId in removedPlaylistIds
+                }
                 val remainingDups = current.duplicateAcrossTiers.mapNotNull { dup ->
-                    if (dup.track.id != item.track.id) {
+                    if (!PlaylistCacheCoordinator.matchesAnyIdentityKey(dup.track, removedKeys)) {
                         dup
                     } else {
                         val kept = dup.tiers.filterNot { it.key in removedTierKeys }
@@ -778,14 +824,15 @@ class AuditViewModel(
                 }
                 current.copy(
                     missingFromCumulative = remainingMissing,
+                    extraInCumulative = remainingExtras,
                     duplicateAcrossTiers = remainingDups,
                 )
             }
 
             when {
-                settings.mockDevModeEnabled -> "Removed \"${item.track.name}\" from $fromLabel (mock)"
-                settings.cacheModeEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
-                else -> "Removed \"${item.track.name}\" from $fromLabel"
+                settings.mockDevModeEnabled -> "Removed \"${item.track.name}\" from $targetLabels (mock)"
+                settings.stageEditsEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
+                else -> "Removed \"${item.track.name}\" from $targetLabels"
             }
         }
     }
@@ -797,7 +844,7 @@ class AuditViewModel(
                 settings.mockDevModeEnabled -> {
                     container.mockDataProvider.addTrackToPlaylist(tier.playlistId, item.track, settings.playlistConfig)
                 }
-                settings.cacheModeEnabled -> {
+                settings.stageEditsEnabled -> {
                     container.cacheStore.appendTrack(
                         container.cacheStore.playlistKey(tier.playlistId),
                         item.track,
@@ -836,7 +883,7 @@ class AuditViewModel(
             }
             when {
                 settings.mockDevModeEnabled -> "Added \"${item.track.name}\" to ${tier.label} (mock)"
-                settings.cacheModeEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
+                settings.stageEditsEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
                 else -> "Added \"${item.track.name}\" to ${tier.label}"
             }
         }
@@ -859,7 +906,7 @@ class AuditViewModel(
                         )
                     }
                 }
-                settings.cacheModeEnabled -> {
+                settings.stageEditsEnabled -> {
                     container.cacheStore.appendTrack(
                         container.cacheStore.playlistKey(targetTier.playlistId),
                         item.track,
@@ -936,7 +983,7 @@ class AuditViewModel(
             }
             when {
                 settings.mockDevModeEnabled -> "Moved \"${item.track.name}\" from $fromLabel to ${targetTier.label} (mock)"
-                settings.cacheModeEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
+                settings.stageEditsEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
                 else -> "Moved \"${item.track.name}\" from $fromLabel to ${targetTier.label}"
             }
         }
@@ -953,7 +1000,7 @@ class AuditViewModel(
                         settings.playlistConfig,
                     )
                 }
-                settings.cacheModeEnabled -> {
+                settings.stageEditsEnabled -> {
                     container.cacheStore.removeTrack(
                         container.cacheStore.playlistKey(item.cumulativePlaylistId),
                         item.track,
@@ -989,7 +1036,7 @@ class AuditViewModel(
             }
             when {
                 settings.mockDevModeEnabled -> "Removed \"${item.track.name}\" from ${item.cumulativeLabel} (mock)"
-                settings.cacheModeEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
+                settings.stageEditsEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
                 else -> "Removed \"${item.track.name}\" from ${item.cumulativeLabel}"
             }
         }
@@ -997,55 +1044,72 @@ class AuditViewModel(
 
     fun fixRemoveDuplicateFromTier(item: DuplicateTrackDiscrepancy, tier: TierOption) {
         executeFix(actionKey = "${item.id}:remove:${tier.key}") { token, settings ->
-            val summary = "Remove \"${item.track.name}\" from ${tier.label}"
-            when {
-                settings.mockDevModeEnabled -> {
-                    container.mockDataProvider.removeTrackFromPlaylist(tier.playlistId, item.track, settings.playlistConfig)
-                }
-                settings.cacheModeEnabled -> {
-                    container.cacheStore.removeTrack(
-                        container.cacheStore.playlistKey(tier.playlistId),
-                        item.track,
-                    )
-                    container.stagedAuditCommitStore.enqueue(
-                        StagedAuditAction(
-                            id = UUID.randomUUID().toString(),
-                            summary = summary,
-                            operations = listOf(
-                                StagedTrackOp(
-                                    op = StagedEditOp.REMOVE_FROM_PLAYLIST,
-                                    targetPlaylistId = tier.playlistId,
-                                    targetLabel = tier.label,
-                                    track = item.track,
-                                ),
-                            ),
-                        ),
-                    )
-                }
-                else -> {
-                    val remSnap = container.apiClient.removeTrackFromPlaylist(token!!, tier.playlistId, item.track)
-                    container.playlistCacheCoordinator.onRemoteTracksRemoved(
-                        playlistId = tier.playlistId,
-                        removedTracks = listOf(item.track),
-                        newSnapshotId = remSnap,
-                    )
-                }
-            }
+            val tracksByPlaylistId = loadLocalTracksForCleanup(settings)
+            val remainingTiers = item.tiers.filterNot { it.key == tier.key }
+            val plannedRemovals = AuditDuplicateRemovalPlanner.planExactDuplicateRemoval(
+                track = item.track,
+                removedTier = tier,
+                remainingTiers = remainingTiers,
+                settings = settings,
+                tracksByPlaylistId = tracksByPlaylistId,
+            )
+            val targetLabels = plannedRemovals.joinToString(", ") { it.playlistLabel }
+            val summary = "Remove \"${item.track.name}\" from $targetLabels"
+
+            applyPlannedPlaylistRemovals(
+                removals = plannedRemovals,
+                summary = summary,
+                token = token,
+                settings = settings,
+            )
+
+            val removedPlaylistIds = plannedRemovals.map { it.playlistId }.toSet()
+            val removedKeys = PlaylistCacheCoordinator.buildTrackIdentityKeys(listOf(item.track))
+            val remainingTierKeys = remainingTiers.map { it.key }.toSet()
             container.auditResultStore.updateResult { current ->
-                val updated = current.duplicateAcrossTiers.mapNotNull { dup ->
+                val updatedDups = current.duplicateAcrossTiers.mapNotNull { dup ->
                     if (dup.id != item.id) {
                         dup
                     } else {
-                        val remainingTiers = dup.tiers.filterNot { it.key == tier.key }
-                        if (remainingTiers.size <= 1) null else dup.copy(tiers = remainingTiers)
+                        val kept = dup.tiers.filterNot { it.key == tier.key }
+                        if (kept.size <= 1) null else dup.copy(tiers = kept)
                     }
                 }
-                current.copy(duplicateAcrossTiers = updated)
+                val updatedExtras = current.extraInCumulative.filterNot { extra ->
+                    PlaylistCacheCoordinator.matchesAnyIdentityKey(extra.track, removedKeys) &&
+                        extra.cumulativePlaylistId in removedPlaylistIds
+                }
+                val updatedMissing = current.missingFromCumulative.mapNotNull { m ->
+                    if (!PlaylistCacheCoordinator.matchesAnyIdentityKey(m.track, removedKeys)) {
+                        m
+                    } else {
+                        val keptOpts = m.sourceTierOptions.filterNot { it.key == tier.key }
+                        val resolvedByCumulativeRule = (m.targetRoleKey == "cumulative12" &&
+                            remainingTierKeys.none { it == "tier1" || it == "tier2" }) ||
+                            (m.targetRoleKey == "cumulative13" &&
+                                remainingTierKeys.none { it == "tier1" || it == "tier2" || it == "tier3" })
+                        if (resolvedByCumulativeRule || (m.sourceTierOptions.isNotEmpty() && keptOpts.isEmpty())) {
+                            null
+                        } else if (keptOpts.size != m.sourceTierOptions.size) {
+                            m.copy(
+                                sourceTierOptions = keptOpts,
+                                sourceTiers = keptOpts.map { it.label },
+                            )
+                        } else {
+                            m
+                        }
+                    }
+                }
+                current.copy(
+                    duplicateAcrossTiers = updatedDups,
+                    extraInCumulative = updatedExtras,
+                    missingFromCumulative = updatedMissing,
+                )
             }
             when {
-                settings.mockDevModeEnabled -> "Removed \"${item.track.name}\" from ${tier.label} (mock)"
-                settings.cacheModeEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
-                else -> "Removed \"${item.track.name}\" from ${tier.label}"
+                settings.mockDevModeEnabled -> "Removed \"${item.track.name}\" from $targetLabels (mock)"
+                settings.stageEditsEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
+                else -> "Removed \"${item.track.name}\" from $targetLabels"
             }
         }
     }
@@ -1055,44 +1119,33 @@ class AuditViewModel(
         occurrence: VersionDuplicateOccurrence,
     ) {
         executeFix(actionKey = "${group.id}:remove:${occurrence.occurrenceId}") { token, settings ->
-            val summary = "Remove \"${occurrence.track.name}\" from ${occurrence.tier.label}"
-            when {
-                settings.mockDevModeEnabled -> {
-                    container.mockDataProvider.removeTrackFromPlaylist(
-                        occurrence.tier.playlistId,
-                        occurrence.track,
-                        settings.playlistConfig,
-                    )
+            val tracksByPlaylistId = loadLocalTracksForCleanup(settings)
+            val plannedRemovals = AuditDuplicateRemovalPlanner.planVersionDuplicateRemoval(
+                group = group,
+                removedOccurrence = occurrence,
+                settings = settings,
+                tracksByPlaylistId = tracksByPlaylistId,
+            )
+            val targetLabels = plannedRemovals.joinToString(", ") { it.playlistLabel }
+            val summary = "Remove \"${occurrence.track.name}\" from $targetLabels"
+
+            applyPlannedPlaylistRemovals(
+                removals = plannedRemovals,
+                summary = summary,
+                token = token,
+                settings = settings,
+            )
+
+            val removedPlaylistIds = plannedRemovals.map { it.playlistId }.toSet()
+            val removedKeys = PlaylistCacheCoordinator.buildTrackIdentityKeys(listOf(occurrence.track))
+            val remainingSameTrackTierKeys = group.occurrences
+                .filter { occ ->
+                    occ.occurrenceId != occurrence.occurrenceId &&
+                        PlaylistCacheCoordinator.matchesAnyIdentityKey(occ.track, removedKeys)
                 }
-                settings.cacheModeEnabled -> {
-                    container.cacheStore.removeTrack(
-                        container.cacheStore.playlistKey(occurrence.tier.playlistId),
-                        occurrence.track,
-                    )
-                    container.stagedAuditCommitStore.enqueue(
-                        StagedAuditAction(
-                            id = UUID.randomUUID().toString(),
-                            summary = summary,
-                            operations = listOf(
-                                StagedTrackOp(
-                                    op = StagedEditOp.REMOVE_FROM_PLAYLIST,
-                                    targetPlaylistId = occurrence.tier.playlistId,
-                                    targetLabel = occurrence.tier.label,
-                                    track = occurrence.track,
-                                ),
-                            ),
-                        ),
-                    )
-                }
-                else -> {
-                    val remSnap = container.apiClient.removeTrackFromPlaylist(token!!, occurrence.tier.playlistId, occurrence.track)
-                    container.playlistCacheCoordinator.onRemoteTracksRemoved(
-                        playlistId = occurrence.tier.playlistId,
-                        removedTracks = listOf(occurrence.track),
-                        newSnapshotId = remSnap,
-                    )
-                }
-            }
+                .map { it.tier.key }
+                .toSet()
+
             container.auditResultStore.updateResult { current ->
                 val updatedGroups = current.versionDuplicates.mapNotNull { g ->
                     if (g.id != group.id) {
@@ -1103,12 +1156,182 @@ class AuditViewModel(
                         if (distinctRemainingIds.size < 2) null else g.copy(occurrences = remaining)
                     }
                 }
-                current.copy(versionDuplicates = updatedGroups)
+                val updatedDups = current.duplicateAcrossTiers.mapNotNull { dup ->
+                    if (!PlaylistCacheCoordinator.matchesAnyIdentityKey(dup.track, removedKeys)) {
+                        dup
+                    } else {
+                        val kept = dup.tiers.filterNot { it.playlistId in removedPlaylistIds }
+                        if (kept.size <= 1) null else dup.copy(tiers = kept)
+                    }
+                }
+                val updatedExtras = current.extraInCumulative.filterNot { extra ->
+                    PlaylistCacheCoordinator.matchesAnyIdentityKey(extra.track, removedKeys) &&
+                        extra.cumulativePlaylistId in removedPlaylistIds
+                }
+                val updatedMissing = current.missingFromCumulative.mapNotNull { m ->
+                    if (!PlaylistCacheCoordinator.matchesAnyIdentityKey(m.track, removedKeys)) {
+                        m
+                    } else if (remainingSameTrackTierKeys.isEmpty()) {
+                        null
+                    } else {
+                        val keptOpts = m.sourceTierOptions.filterNot { it.playlistId in removedPlaylistIds }
+                        val resolvedByCumulativeRule = (m.targetRoleKey == "cumulative12" &&
+                            remainingSameTrackTierKeys.none { it == "tier1" || it == "tier2" }) ||
+                            (m.targetRoleKey == "cumulative13" &&
+                                remainingSameTrackTierKeys.none { it == "tier1" || it == "tier2" || it == "tier3" })
+                        if (resolvedByCumulativeRule || (m.sourceTierOptions.isNotEmpty() && keptOpts.isEmpty())) {
+                            null
+                        } else if (keptOpts.size != m.sourceTierOptions.size) {
+                            m.copy(
+                                sourceTierOptions = keptOpts,
+                                sourceTiers = keptOpts.map { it.label },
+                            )
+                        } else {
+                            m
+                        }
+                    }
+                }
+                current.copy(
+                    versionDuplicates = updatedGroups,
+                    duplicateAcrossTiers = updatedDups,
+                    extraInCumulative = updatedExtras,
+                    missingFromCumulative = updatedMissing,
+                )
             }
             when {
-                settings.mockDevModeEnabled -> "Removed \"${occurrence.track.name}\" from ${occurrence.tier.label} (mock)"
-                settings.cacheModeEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
-                else -> "Removed \"${occurrence.track.name}\" from ${occurrence.tier.label}"
+                settings.mockDevModeEnabled -> "Removed \"${occurrence.track.name}\" from $targetLabels (mock)"
+                settings.stageEditsEnabled -> "Staged: $summary (${container.stagedAuditCommitStore.actions.value.size} pending)"
+                else -> "Removed \"${occurrence.track.name}\" from $targetLabels"
+            }
+        }
+    }
+
+    private suspend fun loadLocalTracksForCleanup(settings: AppSettings): Map<String, List<NormalizedTrack>> {
+        val playlists = AuditDuplicateRemovalPlanner.collectConfiguredAppPlaylistsForCleanup(settings)
+        val result = LinkedHashMap<String, List<NormalizedTrack>>(playlists.size)
+        if (settings.mockDevModeEnabled) {
+            val clean = settings.playlistConfig.sanitized()
+            val effective = OfflineMockDataProvider.resolveMockPlaylistConfig(clean)
+            for ((pid, _) in playlists) {
+                val tracks = resolveMockTracksForPlaylist(pid, settings, clean, effective)
+                if (tracks != null) {
+                    result[pid] = tracks
+                }
+            }
+            return result
+        }
+        for ((pid, _) in playlists) {
+            val localTracks = container.playlistCacheCoordinator.getFreshestLocalTracks(
+                playlistId = pid,
+                preferCacheStoreForStagedEdits = true,
+            )
+            if (localTracks != null) {
+                result[pid] = localTracks
+            }
+        }
+        return result
+    }
+
+    private suspend fun resolveMockTracksForPlaylist(
+        pid: String,
+        settings: AppSettings,
+        clean: com.example.data.store.PlaylistConfig,
+        effective: com.example.data.store.PlaylistConfig,
+    ): List<NormalizedTrack>? {
+        if (settings.isSinglePlaylistMode && pid == settings.effectiveSinglePlaylistId.trim()) {
+            return container.mockDataProvider.getMockSinglePlaylist().tracks
+        }
+        val role = when (pid) {
+            clean.tier1Id, effective.tier1Id -> PlaylistRole.TIER_1
+            clean.tier2Id, effective.tier2Id -> PlaylistRole.TIER_2
+            clean.tier3Id, effective.tier3Id -> PlaylistRole.TIER_3
+            clean.tier4Id, effective.tier4Id -> PlaylistRole.TIER_4
+            clean.cumulative12Id, effective.cumulative12Id -> PlaylistRole.CUMULATIVE_12
+            clean.cumulative13Id, effective.cumulative13Id -> PlaylistRole.CUMULATIVE_13
+            else -> null
+        }
+        if (role != null) return container.mockDataProvider.getAuditPlaylist(role).tracks
+        if (pid == settings.listenMoreConfig.sanitized().targetPlaylistId) {
+            return container.mockDataProvider.getListenMoreTracks()
+        }
+        if (pid == settings.effectiveRotationConfig.sanitized().targetPlaylistId) {
+            return container.mockDataProvider.getEffectiveRotationTracks()
+        }
+        if (pid == settings.favoriteEntitiesConfig.sanitized().favoriteAlbumsPlaylistId) {
+            return container.mockDataProvider.getFavoritePlaylistTracks(isAlbum = true)
+        }
+        if (pid == settings.favoriteEntitiesConfig.sanitized().favoriteArtistsPlaylistId) {
+            return container.mockDataProvider.getFavoritePlaylistTracks(isAlbum = false)
+        }
+        return container.mockDataProvider.getPlaylistByConfiguredId(
+            playlistId = pid,
+            playlistConfig = clean,
+            modifierConfig = settings.modifierConfig.sanitized(),
+        )?.tracks
+    }
+
+    private suspend fun applyPlannedPlaylistRemovals(
+        removals: List<PlannedPlaylistRemoval>,
+        summary: String,
+        token: String?,
+        settings: AppSettings,
+    ) {
+        when {
+            settings.mockDevModeEnabled -> {
+                for (rem in removals) {
+                    for (trackToRemove in rem.tracksToRemove) {
+                        container.mockDataProvider.removeTrackFromPlaylist(
+                            rem.playlistId,
+                            trackToRemove,
+                            settings.playlistConfig,
+                        )
+                    }
+                }
+            }
+            settings.stageEditsEnabled -> {
+                val ops = buildList {
+                    for (rem in removals) {
+                        for (trackToRemove in rem.tracksToRemove) {
+                            container.cacheStore.removeTrack(
+                                container.cacheStore.playlistKey(rem.playlistId),
+                                trackToRemove,
+                            )
+                            add(
+                                StagedTrackOp(
+                                    op = StagedEditOp.REMOVE_FROM_PLAYLIST,
+                                    targetPlaylistId = rem.playlistId,
+                                    targetLabel = rem.playlistLabel,
+                                    track = trackToRemove,
+                                ),
+                            )
+                        }
+                    }
+                }
+                if (ops.isNotEmpty()) {
+                    container.stagedAuditCommitStore.enqueue(
+                        StagedAuditAction(
+                            id = UUID.randomUUID().toString(),
+                            summary = summary,
+                            operations = ops,
+                        ),
+                    )
+                }
+            }
+            else -> {
+                for (rem in removals) {
+                    for (trackToRemove in rem.tracksToRemove) {
+                        val remSnap = container.apiClient.removeTrackFromPlaylist(
+                            token!!,
+                            rem.playlistId,
+                            trackToRemove,
+                        )
+                        container.playlistCacheCoordinator.onRemoteTracksRemoved(
+                            playlistId = rem.playlistId,
+                            removedTracks = listOf(trackToRemove),
+                            newSnapshotId = remSnap,
+                        )
+                    }
+                }
             }
         }
     }
@@ -1459,13 +1682,13 @@ class AuditViewModel(
             busyActionKey.value = actionKey
             try {
                 val settings = container.settingsStore.current()
-                val token = if (settings.mockDevModeEnabled || settings.cacheModeEnabled) {
+                val token = if (settings.mockDevModeEnabled || settings.stageEditsEnabled) {
                     null
                 } else {
                     container.authManager.getValidAccessToken(settings.clientId)
                 }
                 val successMessage = block(token, settings)
-                if (!settings.cacheModeEnabled) {
+                if (!settings.stageEditsEnabled) {
                     writeForbiddenFlag.value = false
                 }
                 feedbackState.value = successMessage to false

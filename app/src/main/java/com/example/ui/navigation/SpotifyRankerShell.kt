@@ -66,6 +66,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.example.AppContainer
 import com.example.domain.guide.GuideTopicId
@@ -73,6 +74,7 @@ import com.example.ui.audit.AuditScreen
 import com.example.ui.audit.AuditViewModel
 import com.example.ui.components.GlobalSpotifyStatusBanner
 import com.example.ui.favorites.FavoriteEntitiesViewModel
+import com.example.ui.favorites.RankingCategoryTab
 import com.example.ui.guide.ContextualHelpSheet
 import com.example.ui.guide.InAppGuideScreen
 import com.example.ui.onboarding.OnboardingScreen
@@ -146,6 +148,7 @@ fun SpotifyRankerShell(
     val authState by container.authManager.authState.collectAsStateWithLifecycle()
 
     // In-App User Guide, Contextual (?) Help Sheet, and First-Launch Onboarding overlay states
+    var selectedLeaderboardCategory by rememberSaveable { mutableStateOf(RankingCategoryTab.SONGS) }
     var activeHelpTopic by remember { mutableStateOf<GuideTopicId?>(null) }
     var isGuideOpen by remember { mutableStateOf(false) }
     var guideInitialTopic by remember { mutableStateOf<GuideTopicId?>(null) }
@@ -258,6 +261,13 @@ fun SpotifyRankerShell(
             launchSingleTop = true
             restoreState = true
         }
+    }
+
+    fun navigateToLeaderboard(category: RankingCategoryTab) {
+        selectedLeaderboardCategory = category
+        rankingsViewModel.closeSubView()
+        favoriteEntitiesViewModel.closeLeaderboardSubView()
+        navigateToTab(AppTab.RANKINGS)
     }
 
     val reconnectAction: () -> Unit = {
@@ -437,7 +447,7 @@ fun SpotifyRankerShell(
                                 SessionsScreen(
                                     viewModel = sessionsViewModel,
                                     favoriteEntitiesViewModel = favoriteEntitiesViewModel,
-                                    onNavigateToRankings = { navigateToTab(AppTab.RANKINGS) },
+                                    onNavigateToRankings = { category -> navigateToLeaderboard(category) },
                                     onNavigateToSettings = { navigateToTab(AppTab.SETTINGS) },
                                     onReconnectSpotify = reconnectAction,
                                     onOpenHelp = openHelpTopic,
@@ -447,6 +457,8 @@ fun SpotifyRankerShell(
                                 RankingsScreen(
                                     viewModel = rankingsViewModel,
                                     favoriteEntitiesViewModel = favoriteEntitiesViewModel,
+                                    selectedCategory = selectedLeaderboardCategory,
+                                    onSelectCategory = { selectedLeaderboardCategory = it },
                                     resetToTopEpoch = leaderboardResetEpoch,
                                     onNavigateToAudit = { navigateToTab(AppTab.AUDIT) },
                                     onOpenTierMoveSuggestions = {
@@ -460,7 +472,7 @@ fun SpotifyRankerShell(
                             composable(AppTab.SUGGESTIONS.route) {
                                 SuggestionsScreen(
                                     viewModel = rankingsViewModel,
-                                    onNavigateToRankings = { navigateToTab(AppTab.RANKINGS) },
+                                    onNavigateToRankings = { navigateToLeaderboard(RankingCategoryTab.SONGS) },
                                     onNavigateToSettings = { navigateToTab(AppTab.SETTINGS) },
                                     onReconnectSpotify = reconnectAction,
                                     onOpenHelp = openHelpTopic,
@@ -471,7 +483,7 @@ fun SpotifyRankerShell(
                                     viewModel = settingsViewModel,
                                     onSeedDatabaseRequested = { wipeHistory, alsoSeedFavorites ->
                                         container.leaderboardRefreshTracker.requestResetToTop()
-                                        navigateToTab(AppTab.RANKINGS)
+                                        navigateToLeaderboard(RankingCategoryTab.SONGS)
                                         rankingsViewModel.seedEloDatabase(
                                             wipeHistory = wipeHistory,
                                             alsoSeedFavorites = alsoSeedFavorites,
@@ -480,7 +492,12 @@ fun SpotifyRankerShell(
                                     onSeedFavoritesOnlyRequested = {
                                         container.leaderboardRefreshTracker.requestResetToTop()
                                         favoriteEntitiesViewModel.seedFavoritesOnly(wipeEntityLogs = false)
-                                        navigateToTab(AppTab.RANKINGS)
+                                        val targetCategory = if (selectedLeaderboardCategory == RankingCategoryTab.SONGS) {
+                                            RankingCategoryTab.ALBUMS
+                                        } else {
+                                            selectedLeaderboardCategory
+                                        }
+                                        navigateToLeaderboard(targetCategory)
                                     },
                                     onOpenGuide = {
                                         guideInitialTopic = null

@@ -37,6 +37,7 @@ data class AppSettings(
     val favoriteEntitiesConfig: FavoriteEntitiesConfig = FavoriteEntitiesConfig(),
     val driveBackupConfig: DriveBackupConfig = DriveBackupConfig(),
     val cacheModeEnabled: Boolean = false,
+    val stageEditsEnabled: Boolean = false,
     val skipLikedSongsAudit: Boolean = false,
     val auditTiersOnly: Boolean = false,
     val mockDevModeEnabled: Boolean = false,
@@ -180,6 +181,7 @@ class AppSettingsStore(
         val MODIFIER_RULES_JSON = stringPreferencesKey("elo_modifier_rules_json")
 
         val CACHE_MODE_ENABLED = booleanPreferencesKey("developer_cache_mode")
+        val STAGE_EDITS_ENABLED = booleanPreferencesKey("stage_edits_enabled")
         val SKIP_LIKED_SONGS_AUDIT = booleanPreferencesKey("skip_liked_songs_audit")
         val AUDIT_TIERS_ONLY = booleanPreferencesKey("audit_tiers_only")
         val MOCK_DEV_MODE_ENABLED = booleanPreferencesKey("offline_mock_dev_mode")
@@ -352,6 +354,7 @@ class AppSettingsStore(
                 lastAutoBackupNote = prefs[Keys.DRIVE_LAST_NOTE],
             ),
             cacheModeEnabled = prefs[Keys.CACHE_MODE_ENABLED] ?: false,
+            stageEditsEnabled = prefs[Keys.STAGE_EDITS_ENABLED] ?: (prefs[Keys.CACHE_MODE_ENABLED] ?: false),
             skipLikedSongsAudit = prefs[Keys.SKIP_LIKED_SONGS_AUDIT] ?: false,
             auditTiersOnly = prefs[Keys.AUDIT_TIERS_ONLY] ?: false,
             mockDevModeEnabled = prefs[Keys.MOCK_DEV_MODE_ENABLED] ?: false,
@@ -511,6 +514,10 @@ class AppSettingsStore(
 
     suspend fun setCacheModeEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.CACHE_MODE_ENABLED] = enabled }
+    }
+
+    suspend fun setStageEditsEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.STAGE_EDITS_ENABLED] = enabled }
     }
 
     suspend fun setSkipLikedSongsAudit(skip: Boolean) {

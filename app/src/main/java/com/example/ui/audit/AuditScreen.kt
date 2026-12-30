@@ -313,6 +313,8 @@ fun AuditScreen(
                         cumulativeSyncState = cumulativeSyncState,
                         onRunAudit = triggerAudit,
                         onSetAuditTiersOnly = { viewModel.setAuditTiersOnly(it) },
+                        onSetCacheModeEnabled = { viewModel.setCacheModeEnabled(it) },
+                        onSetStageEditsEnabled = { viewModel.setStageEditsEnabled(it) },
                         onRequestAutoPopulateCumulative = { showConfirmAutoPopulateDialog = true },
                         onNavigateToSettings = onNavigateToSettings,
                         onDismissError = { viewModel.dismissAuditError() },
@@ -828,6 +830,8 @@ private fun AuditControlCard(
     cumulativeSyncState: CumulativeAutoPopulateUiState,
     onRunAudit: () -> Unit,
     onSetAuditTiersOnly: (Boolean) -> Unit,
+    onSetCacheModeEnabled: (Boolean) -> Unit,
+    onSetStageEditsEnabled: (Boolean) -> Unit,
     onRequestAutoPopulateCumulative: () -> Unit,
     onNavigateToSettings: () -> Unit,
     onDismissError: () -> Unit,
@@ -835,7 +839,9 @@ private fun AuditControlCard(
     val studio = LocalStudioColors.current
     val isMockMode = state.settings.mockDevModeEnabled
     val isTiersOnly = state.settings.auditTiersOnly
-    val canRunFromCache = state.settings.cacheModeEnabled && state.cacheSummary.playlistCount > 0
+    val isCacheCumulatives = state.settings.cacheModeEnabled
+    val isStageEdits = state.settings.stageEditsEnabled
+    val canRunFromCache = isCacheCumulatives && state.cacheSummary.playlistCount > 0
     val canRun = isMockMode || state.authState.isConnected || canRunFromCache
     val canAutoPopulate = isMockMode || state.authState.isConnected
     val cleanPlaylistConfig = state.settings.playlistConfig.sanitized()
@@ -869,23 +875,36 @@ private fun AuditControlCard(
                 Text(
                     text = when {
                         isMockMode -> "Deterministic mock playlists · 0 Spotify API calls"
-                        state.settings.cacheModeEnabled ->
-                            "Cache Mode ON · ${state.cacheSummary.playlistCount} cached · Tiers check snapshots live"
-                        else -> "Live 2026 Spotify API · snapshot_id cached · 150ms paced"
+                        isCacheCumulatives && isStageEdits ->
+                            "Cumulatives cached (${state.cacheSummary.playlistCount}) · Bulk staging ON"
+                        isCacheCumulatives ->
+                            "Cumulatives cached (${state.cacheSummary.playlistCount}) · Instant edits"
+                        isStageEdits ->
+                            "Live refresh · Bulk staging ON (edits queue to commit)"
+                        else -> "Live Spotify API · Instant edits · snapshot_id cached"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = when {
                         isMockMode -> studio.amber.copy(alpha = 0.9f)
-                        state.settings.cacheModeEnabled -> studio.sky
+                        isStageEdits -> studio.sky
+                        isCacheCumulatives -> studio.emerald
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },
                 )
             }
-            if (isMockMode || state.settings.cacheModeEnabled) {
+            if (isMockMode || isCacheCumulatives || isStageEdits) {
                 Icon(
                     imageVector = Icons.Outlined.Storage,
-                    contentDescription = if (isMockMode) "Offline mock mode active" else "Cache mode active",
-                    tint = if (isMockMode) studio.amber else studio.sky,
+                    contentDescription = when {
+                        isMockMode -> "Offline mock mode active"
+                        isStageEdits -> "Bulk edit staging active"
+                        else -> "Cumulative caching active"
+                    },
+                    tint = when {
+                        isMockMode -> studio.amber
+                        isStageEdits -> studio.sky
+                        else -> studio.emerald
+                    },
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -946,6 +965,58 @@ private fun AuditControlCard(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        if (!isMockMode) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(
+                    selected = isCacheCumulatives,
+                    onClick = { onSetCacheModeEnabled(!isCacheCumulatives) },
+                    enabled = !state.isRunning,
+                    label = {
+                        Text(
+                            text = if (isCacheCumulatives) "Cache Cumulatives: ON" else "Cache Cumulatives",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = studio.emeraldContainer,
+                        selectedLabelColor = studio.emerald,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("audit_toggle_cache_cumulatives_chip"),
+                )
+                FilterChip(
+                    selected = isStageEdits,
+                    onClick = { onSetStageEditsEnabled(!isStageEdits) },
+                    enabled = !state.isRunning,
+                    label = {
+                        Text(
+                            text = if (isStageEdits) "Bulk Stage: ON" else "Bulk Stage",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = studio.skyContainer,
+                        selectedLabelColor = studio.sky,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("audit_toggle_stage_edits_chip"),
+                )
+            }
+        }
 
         Spacer(modifier = Modifier.height(12.dp))
 

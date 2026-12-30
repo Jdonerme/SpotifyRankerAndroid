@@ -270,7 +270,7 @@ fun SuggestionsScreen(
                         tuning = state.settings.phase3Config,
                         tierCount = state.settings.tierCount,
                         isMockMode = isMockMode,
-                        isCacheMode = state.settings.cacheModeEnabled,
+                        isStageEditsMode = state.settings.stageEditsEnabled,
                         isDbFrozen = isDbFrozen,
                         onSelectFilter = { viewModel.setTierMoveFilter(it) },
                         onToggleSelect = { viewModel.toggleTierSyncSelection(it) },

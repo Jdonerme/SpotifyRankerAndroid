@@ -1211,7 +1211,7 @@ class RankingsViewModel(
             )
             try {
                 val settings = container.settingsStore.current()
-                val result = if (settings.cacheModeEnabled && !settings.mockDevModeEnabled) {
+                val result = if (settings.stageEditsEnabled && !settings.mockDevModeEnabled) {
                     container.tierSyncEngine.stageSelectedMoves(
                         suggestions = selected,
                         playlistConfig = settings.playlistConfig,

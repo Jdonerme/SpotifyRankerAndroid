@@ -101,6 +101,8 @@ import kotlinx.coroutines.delay
 fun RankingsScreen(
     viewModel: RankingsViewModel,
     favoriteEntitiesViewModel: FavoriteEntitiesViewModel,
+    selectedCategory: RankingCategoryTab,
+    onSelectCategory: (RankingCategoryTab) -> Unit,
     resetToTopEpoch: Long = 0L,
     onNavigateToAudit: () -> Unit,
     onOpenTierMoveSuggestions: () -> Unit,
@@ -114,7 +116,6 @@ fun RankingsScreen(
     val searchQuery by viewModel.searchQueryState.collectAsStateWithLifecycle()
     val favoriteSearchQuery by favoriteEntitiesViewModel.leaderboardSearchState.collectAsStateWithLifecycle()
     val studio = LocalStudioColors.current
-    var selectedCategory by rememberSaveable { mutableStateOf(RankingCategoryTab.SONGS) }
     var lastHandledSubViewResetEpoch by rememberSaveable { mutableLongStateOf(resetToTopEpoch) }
     var showReseedDialog by remember { mutableStateOf(false) }
     var preserveHistoryChecked by remember { mutableStateOf(true) }
@@ -391,7 +392,7 @@ fun RankingsScreen(
         val targetName = state.dragState.completedCategoryTarget ?: return@LaunchedEffect
         val targetTab = RankingCategoryTab.entries.firstOrNull { it.name == targetName }
         if (targetTab != null) {
-            selectedCategory = targetTab
+            onSelectCategory(targetTab)
             favoriteEntitiesViewModel.closeLeaderboardSubView()
         }
         viewModel.consumeCompletedCategoryTarget()
@@ -541,7 +542,7 @@ fun RankingsScreen(
                 RankingCategorySubTabBar(
                     selected = selectedCategory,
                     onSelect = {
-                        selectedCategory = it
+                        onSelectCategory(it)
                         favoriteEntitiesViewModel.closeLeaderboardSubView()
                     },
                     testTagPrefix = "leaderboard_subtab",
@@ -726,7 +727,7 @@ fun RankingsScreen(
                         if (target != RankingCategoryTab.SONGS && isEditMode && state.dragState.hasPendingEdits) {
                             viewModel.requestOpenSaveConfirm(pendingCategoryName = target.name)
                         } else {
-                            selectedCategory = target
+                            onSelectCategory(target)
                             favoriteEntitiesViewModel.closeLeaderboardSubView()
                         }
                     },

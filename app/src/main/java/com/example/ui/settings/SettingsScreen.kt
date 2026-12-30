@@ -2261,13 +2261,14 @@ fun SettingsScreen(
                 )
             }
 
-            // 9. Developer Cache Mode Card (non-configurable internal snapshot_id cache hidden)
+            // 9. Cache & Bulk Staging Card (non-configurable internal snapshot_id cache hidden)
             item(key = "dev_cache_card") {
-                val cacheStateLabel = if (state.settings.cacheModeEnabled) "On" else "Off"
+                val cacheStateLabel = if (state.settings.cacheModeEnabled) "Cache On" else "Cache Off"
+                val stageStateLabel = if (state.settings.stageEditsEnabled) "Bulk Stage On" else "Instant Edits"
                 val likedSkippedNote = if (state.settings.skipLikedSongsAudit) " · Liked skipped" else ""
                 CollapsibleSettingsCard(
-                    title = "Developer Cache Mode",
-                    summary = "$cacheStateLabel$likedSkippedNote · ${state.cacheSummary.playlistCount} playlists cached",
+                    title = "Cache & Bulk Staging",
+                    summary = "$cacheStateLabel · $stageStateLabel$likedSkippedNote · ${state.cacheSummary.playlistCount} cached",
                     expanded = isExpanded("dev_cache"),
                     onToggleExpanded = { toggleSection("dev_cache") },
                     testTag = "settings_section_header_dev_cache",
@@ -2279,13 +2280,13 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Enable Cache Mode",
+                                text = "Cache Cumulative & Liked Songs",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Cache Cumulative & Liked Songs locally and stage edits for bulk commit. Unprotected Tier playlists still check snapshot_id live when connected.",
+                                text = "Reuse locally cached Cumulative playlists and Liked Songs during Audits, Syncs, and Seeding to cut API calls. Unprotected Tier playlists still check snapshot_id live when connected.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -2299,6 +2300,40 @@ fun SettingsScreen(
                                 checkedTrackColor = studio.emerald,
                             ),
                             modifier = Modifier.testTag("developer_cache_switch"),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = studio.border)
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Stage Edits for Bulk Commit",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Queue Audit fixes, Tier Moves, and Favorite playlist edits locally so you can review, undo, and commit them to Spotify in batched API calls (up to 100 tracks per call) instead of sending each edit immediately.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = state.settings.stageEditsEnabled,
+                            onCheckedChange = { viewModel.setStageEditsEnabled(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                checkedTrackColor = studio.sky,
+                            ),
+                            modifier = Modifier.testTag("stage_edits_switch"),
                         )
                     }
 

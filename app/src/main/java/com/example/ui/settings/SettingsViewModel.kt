@@ -644,9 +644,20 @@ class SettingsViewModel(
         viewModelScope.launch {
             container.settingsStore.setCacheModeEnabled(enabled)
             if (enabled) {
-                emitStatus("Developer Cache Mode enabled.")
+                emitStatus("Cumulative & Liked Songs caching enabled.")
             } else {
-                emitStatus("Developer Cache Mode disabled.")
+                emitStatus("Cumulative & Liked Songs caching disabled.")
+            }
+        }
+    }
+
+    fun setStageEditsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsStore.setStageEditsEnabled(enabled)
+            if (enabled) {
+                emitStatus("Bulk edit staging enabled — fixes & moves queue for batched commit.")
+            } else {
+                emitStatus("Bulk edit staging disabled — fixes & moves apply immediately.")
             }
         }
     }

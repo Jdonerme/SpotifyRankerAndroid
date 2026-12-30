@@ -76,7 +76,7 @@ import java.util.Locale
 fun SessionsScreen(
     viewModel: SessionsViewModel,
     favoriteEntitiesViewModel: FavoriteEntitiesViewModel,
-    onNavigateToRankings: () -> Unit,
+    onNavigateToRankings: (RankingCategoryTab) -> Unit,
     onNavigateToSettings: () -> Unit,
     onReconnectSpotify: () -> Unit,
     onOpenHelp: (GuideTopicId) -> Unit = {},
@@ -116,7 +116,7 @@ fun SessionsScreen(
                 onExit = { viewModel.exitArena() },
                 onViewRankings = {
                     viewModel.exitArena()
-                    onNavigateToRankings()
+                    onNavigateToRankings(RankingCategoryTab.SONGS)
                 },
                 onOrderSessionList = { viewModel.startPostSessionReorder() },
                 modifier = modifier,
@@ -135,7 +135,7 @@ fun SessionsScreen(
                 onExit = { viewModel.exitArena() },
                 onViewRankings = {
                     viewModel.exitArena()
-                    onNavigateToRankings()
+                    onNavigateToRankings(RankingCategoryTab.SONGS)
                 },
                 modifier = modifier,
             )
@@ -311,7 +311,7 @@ fun SessionsScreen(
                         )
                         Spacer(modifier = Modifier.height(14.dp))
                         Button(
-                            onClick = onNavigateToRankings,
+                            onClick = { onNavigateToRankings(RankingCategoryTab.SONGS) },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = studio.emerald,
                                 contentColor = MaterialTheme.colorScheme.onPrimary,

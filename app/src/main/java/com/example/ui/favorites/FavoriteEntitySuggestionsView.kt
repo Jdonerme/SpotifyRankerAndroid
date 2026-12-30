@@ -76,7 +76,7 @@ fun FavoriteEntitySuggestionsView(
     val dismissedCount = (allRaw.size - visible.size).coerceAtLeast(0)
     val additions = visible.filter { it.action == FavoriteSuggestionAction.ADD_TO_PLAYLIST }
     val removals = visible.filter { it.action == FavoriteSuggestionAction.REMOVE_FROM_PLAYLIST }
-    val cacheMode = state.settings.cacheModeEnabled && !state.settings.mockDevModeEnabled
+    val stageEditsMode = state.settings.stageEditsEnabled && !state.settings.mockDevModeEnabled
     val config = state.settings.favoriteEntitiesConfig.sanitized()
 
     Box(
@@ -148,7 +148,7 @@ fun FavoriteEntitySuggestionsView(
                 }
             }
 
-            if (cacheMode) {
+            if (stageEditsMode) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
                     color = studio.skyContainer,
@@ -156,7 +156,7 @@ fun FavoriteEntitySuggestionsView(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = "Developer Cache Mode is active: applying suggestions stages changes locally so you can bulk-commit them from the Audit tab.",
+                        text = "Bulk Staging is active: applying suggestions stages changes locally so you can review and commit them in batches from the Audit tab.",
                         style = MaterialTheme.typography.labelSmall,
                         color = studio.sky,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -214,7 +214,7 @@ fun FavoriteEntitySuggestionsView(
                         SuggestionCard(
                             suggestion = suggestion,
                             playlistLabel = playlistLabel,
-                            cacheMode = cacheMode,
+                            cacheMode = stageEditsMode,
                             isMutating = state.isMutatingSuggestion,
                             onApply = { onApplySuggestion(suggestion) },
                             onDismiss = { onDismissSuggestion(suggestion.entity.entityKey) },
@@ -238,7 +238,7 @@ fun FavoriteEntitySuggestionsView(
                         SuggestionCard(
                             suggestion = suggestion,
                             playlistLabel = playlistLabel,
-                            cacheMode = cacheMode,
+                            cacheMode = stageEditsMode,
                             isMutating = state.isMutatingSuggestion,
                             onApply = { onApplySuggestion(suggestion) },
                             onDismiss = { onDismissSuggestion(suggestion.entity.entityKey) },

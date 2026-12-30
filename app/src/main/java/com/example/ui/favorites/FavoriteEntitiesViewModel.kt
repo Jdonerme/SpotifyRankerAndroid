@@ -1180,7 +1180,7 @@ class FavoriteEntitiesViewModel(
             isMutatingSuggestion.value = true
             try {
                 val settings = container.settingsStore.current()
-                val token = if (!settings.mockDevModeEnabled && !settings.cacheModeEnabled &&
+                val token = if (!settings.mockDevModeEnabled && !settings.stageEditsEnabled &&
                     container.authManager.authState.value.isConnected
                 ) {
                     container.authManager.getValidAccessToken(settings.clientId)
@@ -1196,7 +1196,7 @@ class FavoriteEntitiesViewModel(
                             pick = pick,
                             accessToken = token,
                             config = settings.favoriteEntitiesConfig,
-                            cacheModeEnabled = settings.cacheModeEnabled,
+                            stageEditsEnabled = settings.stageEditsEnabled,
                             mockDevModeEnabled = settings.mockDevModeEnabled,
                         )
                     }
@@ -1205,7 +1205,7 @@ class FavoriteEntitiesViewModel(
                             entity = suggestion.entity,
                             accessToken = token,
                             config = settings.favoriteEntitiesConfig,
-                            cacheModeEnabled = settings.cacheModeEnabled,
+                            stageEditsEnabled = settings.stageEditsEnabled,
                             mockDevModeEnabled = settings.mockDevModeEnabled,
                         )
                     }
@@ -1252,7 +1252,7 @@ class FavoriteEntitiesViewModel(
                     "No eligible non-duplicate track found in your library for ${entity.displayName}.",
                 )
                 val settings = container.settingsStore.current()
-                val token = if (!settings.mockDevModeEnabled && !settings.cacheModeEnabled &&
+                val token = if (!settings.mockDevModeEnabled && !settings.stageEditsEnabled &&
                     container.authManager.authState.value.isConnected
                 ) {
                     container.authManager.getValidAccessToken(settings.clientId)
@@ -1264,7 +1264,7 @@ class FavoriteEntitiesViewModel(
                     pick = pick,
                     accessToken = token,
                     config = settings.favoriteEntitiesConfig,
-                    cacheModeEnabled = settings.cacheModeEnabled,
+                    stageEditsEnabled = settings.stageEditsEnabled,
                     mockDevModeEnabled = settings.mockDevModeEnabled,
                 )
                 emitNotice(msg)

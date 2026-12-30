@@ -64,7 +64,7 @@ fun LazyListScope.tierMovesItems(
     tuning: Phase3TuningConfig,
     tierCount: Int,
     isMockMode: Boolean,
-    isCacheMode: Boolean = false,
+    isStageEditsMode: Boolean = false,
     isDbFrozen: Boolean,
     onSelectFilter: (TierMoveFilter) -> Unit,
     onToggleSelect: (String) -> Unit,
@@ -425,7 +425,7 @@ fun LazyListScope.tierMovesItems(
                         text = when {
                             isDbFrozen -> "Unlock DB in Settings to Sync"
                             isMockMode -> "Apply $selectedCount Move(s) in Mock Playlists"
-                            isCacheMode -> "Stage $selectedCount Move(s) for Commit"
+                            isStageEditsMode -> "Stage $selectedCount Move(s) for Bulk Commit"
                             else -> "Apply $selectedCount Selected Move(s)"
                         },
                         style = MaterialTheme.typography.labelLarge,
@@ -433,8 +433,8 @@ fun LazyListScope.tierMovesItems(
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = if (isCacheMode && !isMockMode) {
-                        "Developer Cache Mode is on — queues playlist & Cumulative moves in Audit → Staged Commits (0 API calls now) and updates your local DB on commit."
+                    text = if (isStageEditsMode && !isMockMode) {
+                        "Bulk Staging is on — queues playlist & Cumulative moves in Audit → Staged Commits (0 API calls now) and updates your local DB on commit."
                     } else {
                         "Moves songs between Tier playlists, updates affected Cumulative playlists, and syncs your local DB."
                     },

@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -19,7 +18,6 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.compose.material.icons.outlined.Leaderboard
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -54,7 +52,7 @@ fun FavoriteEntityRankHub(
     onSeedFavoritesOnly: () -> Unit,
     onSelectScope: (EntityCompareScope) -> Unit,
     onStartCompare: (EntityCompareScope) -> Unit,
-    onOpenLeaderboard: () -> Unit,
+    onOpenLeaderboard: (RankingCategoryTab) -> Unit,
     onNavigateToSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -97,7 +95,7 @@ fun FavoriteEntityRankHub(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Button(
-                        onClick = onOpenLeaderboard,
+                        onClick = { onOpenLeaderboard(RankingCategoryTab.SONGS) },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = studio.emerald,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -384,53 +382,26 @@ fun FavoriteEntityRankHub(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = onOpenLeaderboard,
-                        border = BorderStroke(1.dp, studio.borderStrong),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("favorite_hub_open_leaderboard_${entityType.name.lowercase()}"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Leaderboard,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Leaderboard")
-                    }
-
-                    OutlinedButton(
-                        onClick = onSeedFavoritesOnly,
-                        enabled = !state.isSeeding && !state.settings.freezeLocalDb,
-                        border = BorderStroke(1.dp, studio.borderStrong),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("favorite_hub_reseed_${entityType.name.lowercase()}"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (state.isSeeding) "Syncing…" else "Refresh Seed")
-                    }
+                val targetLeaderboardTab = if (isAlbum) {
+                    RankingCategoryTab.ALBUMS
+                } else {
+                    RankingCategoryTab.ARTISTS
                 }
-
-                if (state.isSeeding && !state.seedingStepText.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = state.seedingStepText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = studio.emerald,
+                OutlinedButton(
+                    onClick = { onOpenLeaderboard(targetLeaderboardTab) },
+                    border = BorderStroke(1.dp, studio.borderStrong),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("favorite_hub_open_leaderboard_${entityType.name.lowercase()}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Leaderboard,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
                     )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Open ${entityType.pluralLabel} Leaderboard")
                 }
             }
         }

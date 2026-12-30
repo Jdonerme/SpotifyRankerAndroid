@@ -89,7 +89,7 @@ class FavoriteEntitySyncEngine(
         pick: RepresentativeTrackPick,
         accessToken: String?,
         config: FavoriteEntitiesConfig,
-        cacheModeEnabled: Boolean,
+        stageEditsEnabled: Boolean,
         mockDevModeEnabled: Boolean,
     ): String {
         val clean = config.sanitized()
@@ -110,7 +110,7 @@ class FavoriteEntitySyncEngine(
         if (mockDevModeEnabled) {
             mockDataProvider.addTrackToFavoritePlaylist(isAlbum, normalizedTrack)
             modeSuffix = " (mock)"
-        } else if (cacheModeEnabled) {
+        } else if (stageEditsEnabled) {
             val cacheKey = cacheStore.playlistKey(playlistId)
             cacheStore.appendTrack(cacheKey, normalizedTrack)
             stagedStore.enqueue(
@@ -127,7 +127,7 @@ class FavoriteEntitySyncEngine(
                     ),
                 ),
             )
-            modeSuffix = " (staged in Cache Mode — commit in Audit)"
+            modeSuffix = " (staged for bulk commit in Audit)"
         } else {
             val token = accessToken?.takeIf { it.isNotBlank() }
                 ?: throw SpotifyApiException("Connect Spotify in Settings before editing $playlistLabel.")
@@ -162,7 +162,7 @@ class FavoriteEntitySyncEngine(
         entity: FavoriteEntityElo,
         accessToken: String?,
         config: FavoriteEntitiesConfig,
-        cacheModeEnabled: Boolean,
+        stageEditsEnabled: Boolean,
         mockDevModeEnabled: Boolean,
     ): String {
         val clean = config.sanitized()
@@ -195,7 +195,7 @@ class FavoriteEntitySyncEngine(
                 mockDataProvider.removeTrackFromFavoritePlaylist(isAlbum, repUri)
             }
             modeSuffix = " (mock)"
-        } else if (cacheModeEnabled) {
+        } else if (stageEditsEnabled) {
             if (!repUri.isNullOrBlank()) {
                 val cacheKey = cacheStore.playlistKey(playlistId)
                 cacheStore.removeTrack(cacheKey, repTrack)
@@ -214,7 +214,7 @@ class FavoriteEntitySyncEngine(
                     ),
                 )
             }
-            modeSuffix = " (staged in Cache Mode — commit in Audit)"
+            modeSuffix = " (staged for bulk commit in Audit)"
         } else {
             val token = accessToken?.takeIf { it.isNotBlank() }
                 ?: throw SpotifyApiException("Connect Spotify in Settings before editing $playlistLabel.")
