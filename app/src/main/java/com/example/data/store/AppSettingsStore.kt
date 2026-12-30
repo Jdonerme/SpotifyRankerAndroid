@@ -52,6 +52,9 @@ data class AppSettings(
     val orderSessionAnchorCount: Int = DEFAULT_ORDER_SESSION_ANCHOR_COUNT,
     val sessionMaxBatchTracks: Int = DEFAULT_SESSION_MAX_BATCH_TRACKS,
     val hasCompletedOnboarding: Boolean = false,
+    val prunedSongComparisonsCount: Int = 0,
+    val prunedAlbumComparisonsCount: Int = 0,
+    val prunedArtistComparisonsCount: Int = 0,
 ) {
     /** Selecting 1 playlist tier automatically operates in Single-Playlist Mode. */
     val isSinglePlaylistMode: Boolean
@@ -242,6 +245,9 @@ class AppSettingsStore(
         val ORDER_SESSION_ANCHOR_COUNT = intPreferencesKey("order_session_anchor_count")
         val SESSION_MAX_BATCH_TRACKS = intPreferencesKey("session_max_batch_tracks")
         val HAS_COMPLETED_ONBOARDING = booleanPreferencesKey("has_completed_onboarding")
+        val PRUNED_SONG_COMPARISONS_COUNT = intPreferencesKey("pruned_song_comparisons_count")
+        val PRUNED_ALBUM_COMPARISONS_COUNT = intPreferencesKey("pruned_album_comparisons_count")
+        val PRUNED_ARTIST_COMPARISONS_COUNT = intPreferencesKey("pruned_artist_comparisons_count")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -373,6 +379,9 @@ class AppSettingsStore(
                 prefs[Keys.SESSION_MAX_BATCH_TRACKS] ?: AppSettings.DEFAULT_SESSION_MAX_BATCH_TRACKS,
             ),
             hasCompletedOnboarding = prefs[Keys.HAS_COMPLETED_ONBOARDING] ?: false,
+            prunedSongComparisonsCount = (prefs[Keys.PRUNED_SONG_COMPARISONS_COUNT] ?: 0).coerceAtLeast(0),
+            prunedAlbumComparisonsCount = (prefs[Keys.PRUNED_ALBUM_COMPARISONS_COUNT] ?: 0).coerceAtLeast(0),
+            prunedArtistComparisonsCount = (prefs[Keys.PRUNED_ARTIST_COMPARISONS_COUNT] ?: 0).coerceAtLeast(0),
         )
     }
 
@@ -657,6 +666,53 @@ class AppSettingsStore(
     suspend fun setOnboardingCompleted(completed: Boolean) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.HAS_COMPLETED_ONBOARDING] = completed
+        }
+    }
+
+    suspend fun addPrunedComparisonCounts(
+        songsDelta: Int = 0,
+        albumsDelta: Int = 0,
+        artistsDelta: Int = 0,
+    ) {
+        if (songsDelta <= 0 && albumsDelta <= 0 && artistsDelta <= 0) return
+        context.settingsDataStore.edit { prefs ->
+            if (songsDelta > 0) {
+                val cur = (prefs[Keys.PRUNED_SONG_COMPARISONS_COUNT] ?: 0).coerceAtLeast(0)
+                prefs[Keys.PRUNED_SONG_COMPARISONS_COUNT] = cur + songsDelta
+            }
+            if (albumsDelta > 0) {
+                val cur = (prefs[Keys.PRUNED_ALBUM_COMPARISONS_COUNT] ?: 0).coerceAtLeast(0)
+                prefs[Keys.PRUNED_ALBUM_COMPARISONS_COUNT] = cur + albumsDelta
+            }
+            if (artistsDelta > 0) {
+                val cur = (prefs[Keys.PRUNED_ARTIST_COMPARISONS_COUNT] ?: 0).coerceAtLeast(0)
+                prefs[Keys.PRUNED_ARTIST_COMPARISONS_COUNT] = cur + artistsDelta
+            }
+        }
+    }
+
+    suspend fun setPrunedComparisonCounts(
+        songs: Int,
+        albums: Int,
+        artists: Int,
+    ) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.PRUNED_SONG_COMPARISONS_COUNT] = songs.coerceAtLeast(0)
+            prefs[Keys.PRUNED_ALBUM_COMPARISONS_COUNT] = albums.coerceAtLeast(0)
+            prefs[Keys.PRUNED_ARTIST_COMPARISONS_COUNT] = artists.coerceAtLeast(0)
+        }
+    }
+
+    suspend fun resetPrunedSongComparisonsCount() {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.PRUNED_SONG_COMPARISONS_COUNT] = 0
+        }
+    }
+
+    suspend fun resetPrunedEntityComparisonsCounts() {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.PRUNED_ALBUM_COMPARISONS_COUNT] = 0
+            prefs[Keys.PRUNED_ARTIST_COMPARISONS_COUNT] = 0
         }
     }
 }

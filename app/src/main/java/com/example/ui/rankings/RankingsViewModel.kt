@@ -1668,6 +1668,9 @@ class RankingsViewModel(
                         onProgress = { progress -> seedProgress.value = progress },
                     )
                 }
+                if (wipeHistory) {
+                    container.settingsStore.resetPrunedSongComparisonsCount()
+                }
                 if (alsoSeedFavorites) {
                     runCatching {
                         container.favoriteEntitySeedingEngine.seedFavoritesOnly(
@@ -1678,6 +1681,9 @@ class RankingsViewModel(
                             freezeLocalDb = settings.freezeLocalDb,
                             wipeEntityLogs = wipeHistory,
                         )
+                        if (wipeHistory) {
+                            container.settingsStore.resetPrunedEntityComparisonsCounts()
+                        }
                     }
                 }
                 lastSeedSummary.value = summary

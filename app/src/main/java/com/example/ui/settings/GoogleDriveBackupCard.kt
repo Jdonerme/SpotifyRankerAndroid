@@ -135,7 +135,7 @@ fun GoogleDriveBackupCard(
         },
     ) {
         Text(
-            text = "Stores JSON backups in your visible Google Drive/${DriveBackupConfig.BACKUP_FOLDER_NAME} folder. Keeps all backups for 30 days, then only the 1st backup of each older month.",
+            text = "Stores compressed backups (.json.gz) in your visible Google Drive/${DriveBackupConfig.BACKUP_FOLDER_NAME} folder. Keeps all backups for 30 days, then only the 1st backup of each older month.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -318,13 +318,13 @@ fun GoogleDriveBackupCard(
 
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "Large Backup Prompt Threshold (MB)",
+                text = "Large Cellular Backup Threshold (MB)",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "Ask before uploading if the serialized JSON backup reaches or exceeds this size (1–50 MB).",
+                text = "Ask before uploading on cellular or metered data if the compressed backup reaches or exceeds this size (1–50 MB). Ignored on unmetered Wi-Fi.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -400,18 +400,15 @@ fun DriveBackupGuardrailDialog(
     val studio = LocalStudioColors.current
     val sizeText = DriveBackupEngine.formatFileSize(staged.sizeBytes)
     val title = when {
-        staged.triggersNonWifiPrompt && staged.triggersLargeFilePrompt -> "Large Backup on Cellular?"
-        staged.triggersNonWifiPrompt -> "Not Connected to Wi-Fi"
-        else -> "Large Cloud Backup Ready"
+        staged.triggersLargeFilePrompt -> "Large Backup on Cellular?"
+        else -> "Not Connected to Wi-Fi"
     }
     val body = buildString {
-        if (staged.triggersNonWifiPrompt) {
-            append("You're currently on cellular or metered data. ")
-        }
+        append("You're currently on cellular or metered data. ")
         if (staged.triggersLargeFilePrompt) {
-            append("This backup ($sizeText) is at or above your ${staged.largeFilePromptMb} MB prompt threshold. ")
+            append("This compressed backup ($sizeText) is at or above your ${staged.largeFilePromptMb} MB cellular threshold. ")
         } else {
-            append("Estimated backup size is $sizeText ")
+            append("Compressed backup size is $sizeText ")
         }
         append("(${staged.trackCount} tracks, ${staged.playEventCount} play events). ")
         append("Would you like to upload it to Google Drive now?")
@@ -462,7 +459,7 @@ fun DriveBackupGuardrailDialog(
                     .height(48.dp)
                     .testTag("dismiss_drive_guardrail_button"),
             ) {
-                Text(if (staged.triggersNonWifiPrompt) "Wait for Wi-Fi" else "Skip Today")
+                Text("Wait for Wi-Fi")
             }
         },
     )
@@ -531,7 +528,7 @@ fun DriveRestorePickerDialog(
                     }
                     files.isEmpty() -> {
                         Text(
-                            text = "No JSON backups found in ${DriveBackupConfig.BACKUP_FOLDER_NAME} yet.",
+                            text = "No backups found in ${DriveBackupConfig.BACKUP_FOLDER_NAME} yet.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(vertical = 12.dp),

@@ -488,8 +488,8 @@ class FavoriteEntitiesViewModel(
             seededSongCount = db.tracks.size,
             albums = db.albums,
             artists = db.artists,
-            albumComparisonsCount = counts.albumComps,
-            artistComparisonsCount = counts.artistComps,
+            albumComparisonsCount = counts.albumComps + db.settings.prunedAlbumComparisonsCount,
+            artistComparisonsCount = counts.artistComps + db.settings.prunedArtistComparisonsCount,
             albumTopSongsByKey = albumTopMap,
             artistTopSongsByKey = artistTopMap,
             albumMetricsByKey = albumMetricsMap,
@@ -566,6 +566,9 @@ class FavoriteEntitiesViewModel(
                     wipeEntityLogs = wipeEntityLogs,
                     onProgress = { text -> seedingStepText.value = text },
                 )
+                if (wipeEntityLogs) {
+                    container.settingsStore.resetPrunedEntityComparisonsCounts()
+                }
                 lastSeedSummary.value = summary
                 dismissedSuggestions.value = emptySet()
                 emitNotice(

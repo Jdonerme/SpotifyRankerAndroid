@@ -112,18 +112,29 @@ class ListeningHistorySyncer(
         maxAgeDays: Int = PAST_SESSION_MAX_AGE_DAYS,
     ): Int {
         val pastSessions = rankerDao.getPastSessionsOnce()
-        if (pastSessions.isEmpty()) return 0
-        val idsToDelete = selectPastSessionIdsToPrune(
-            allSessions = pastSessions,
-            nowMs = nowMs,
-            maxKeep = maxKeep,
-            maxAgeDays = maxAgeDays,
-        )
-        if (idsToDelete.isEmpty()) return 0
-        idsToDelete.chunked(500).forEach { chunk ->
-            rankerDao.deleteSessionsByIds(chunk)
+        var deletedSessions = 0
+        if (pastSessions.isNotEmpty()) {
+            val idsToDelete = selectPastSessionIdsToPrune(
+                allSessions = pastSessions,
+                nowMs = nowMs,
+                maxKeep = maxKeep,
+                maxAgeDays = maxAgeDays,
+            )
+            if (idsToDelete.isNotEmpty()) {
+                idsToDelete.chunked(500).forEach { chunk ->
+                    rankerDao.deleteSessionsByIds(chunk)
+                }
+                deletedSessions = idsToDelete.size
+            }
         }
-        return idsToDelete.size
+        runCatching {
+            ComparisonHistoryPruner.pruneDatabase(
+                rankerDao = rankerDao,
+                settingsStore = settingsStore,
+                nowMs = nowMs,
+            )
+        }
+        return deletedSessions
     }
 
     suspend fun syncRecentlyPlayed(

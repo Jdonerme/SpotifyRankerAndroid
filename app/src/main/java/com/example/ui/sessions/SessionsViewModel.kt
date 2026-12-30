@@ -301,7 +301,7 @@ class SessionsViewModel(
             authState = summary.auth,
             settings = summary.settings,
             seededTrackCount = summary.trackCount,
-            totalComparisonsCount = summary.comparisonCount,
+            totalComparisonsCount = summary.comparisonCount + summary.settings.prunedSongComparisonsCount,
             tierCounts = tierCounts,
             tierDisplayLabels = tierLabels,
             pendingSessions = sessionData.pending,

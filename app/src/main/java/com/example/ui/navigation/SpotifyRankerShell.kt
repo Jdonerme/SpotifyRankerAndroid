@@ -229,6 +229,9 @@ fun SpotifyRankerShell(
                         lastOfflinePlayLoggedMs = null,
                         lastOfflinePlayTitle = null,
                         driveBackupConfig = com.example.data.store.DriveBackupConfig(),
+                        prunedSongComparisonsCount = 0,
+                        prunedAlbumComparisonsCount = 0,
+                        prunedArtistComparisonsCount = 0,
                     )
                 }
                 .distinctUntilChanged()

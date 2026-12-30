@@ -162,17 +162,20 @@ class GoogleDriveApiClient(
         jsonFile: File,
     ): DriveBackupFile = withContext(Dispatchers.IO) {
         validateDriveId(folderId)
+        val isGzip = fileName.endsWith(".gz", ignoreCase = true)
+        val contentMime = if (isGzip) "application/gzip" else "application/json"
+        val contentMediaType = if (isGzip) GZIP_MEDIA_TYPE else JSON_MEDIA_TYPE
         val metaJson = uploadMetaAdapter.toJson(
             DriveUploadMetadataDto(
                 name = fileName,
-                mimeType = "application/json",
+                mimeType = contentMime,
                 parents = listOf(folderId),
             ),
         )
         val multipartBody = MultipartBody.Builder()
             .setType("multipart/related".toMediaType())
             .addPart(metaJson.toRequestBody(JSON_MEDIA_TYPE))
-            .addPart(jsonFile.asRequestBody(JSON_MEDIA_TYPE))
+            .addPart(jsonFile.asRequestBody(contentMediaType))
             .build()
 
         val uploadUrl = "$DRIVE_UPLOAD_BASE/files?uploadType=multipart&fields=id,name,createdTime,size"
@@ -198,7 +201,8 @@ class GoogleDriveApiClient(
         var pages = 0
 
         do {
-            val query = "'$folderId' in parents and trashed = false and mimeType = 'application/json'"
+            val query = "'$folderId' in parents and trashed = false and " +
+                "(mimeType = 'application/gzip' or mimeType = 'application/x-gzip' or mimeType = 'application/json')"
             val urlBuilder = StringBuilder("$DRIVE_API_BASE/files")
                 .append("?q=").append(urlEncode(query))
                 .append("&spaces=drive")
@@ -327,6 +331,7 @@ class GoogleDriveApiClient(
         private const val DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3"
         private const val FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
         private val JSON_MEDIA_TYPE = "application/json; charset=UTF-8".toMediaType()
+        private val GZIP_MEDIA_TYPE = "application/gzip".toMediaType()
         private val VALID_DRIVE_ID_REGEX = Regex("""^[A-Za-z0-9_-]{6,128}$""")
         private const val MAX_LIST_PAGES = 10
 

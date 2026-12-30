@@ -296,7 +296,7 @@ fun SettingsScreen(
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json"),
+        contract = ActivityResultContracts.CreateDocument("application/gzip"),
     ) { uri ->
         if (uri != null) {
             viewModel.exportDatabaseToUri(context.contentResolver, uri)
@@ -2212,7 +2212,7 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = {
                                 val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
-                                exportLauncher.launch("spotify-ranker-backup-$stamp.json")
+                                exportLauncher.launch("spotify-ranker-backup-$stamp.json.gz")
                             },
                             enabled = !state.isBusy,
                             border = BorderStroke(1.dp, studio.borderStrong),
@@ -2223,10 +2223,14 @@ fun SettingsScreen(
                         ) {
                             Icon(Icons.Outlined.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Export JSON", style = MaterialTheme.typography.labelMedium)
+                            Text("Export Backup", style = MaterialTheme.typography.labelMedium)
                         }
                         OutlinedButton(
-                            onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) },
+                            onClick = {
+                                importLauncher.launch(
+                                    arrayOf("application/gzip", "application/x-gzip", "application/json", "*/*"),
+                                )
+                            },
                             enabled = !state.isBusy,
                             border = BorderStroke(1.dp, studio.borderStrong),
                             modifier = Modifier
@@ -2236,7 +2240,7 @@ fun SettingsScreen(
                         ) {
                             Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Import JSON", style = MaterialTheme.typography.labelMedium)
+                            Text("Import Backup", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }

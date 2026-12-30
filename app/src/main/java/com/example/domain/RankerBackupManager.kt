@@ -23,6 +23,10 @@ import com.squareup.moshi.Moshi
 import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
+import java.io.OutputStream
+import java.io.PushbackInputStream
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okio.buffer
@@ -53,6 +57,9 @@ data class RankerBackupPayload(
     val playlistSnapshots: List<PlaylistSnapshotEntity> = emptyList(),
     val favoriteEntities: List<FavoriteEntityElo> = emptyList(),
     val entityComparisonLogs: List<EntityComparisonLogEntity> = emptyList(),
+    val prunedSongComparisonsCount: Int = 0,
+    val prunedAlbumComparisonsCount: Int = 0,
+    val prunedArtistComparisonsCount: Int = 0,
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 1
@@ -71,44 +78,99 @@ data class BackupPreview(
 )
 
 /**
- * Self-contained versioned JSON Export & Import manager using Android Storage Access Framework (SAF).
- * Streams directly via Okio BufferedSink/BufferedSource to avoid large in-memory String/ByteArray
- * allocations at 12,000+ tracks, and excludes replaceable playlist cache snapshots from exports.
+ * Self-contained versioned Gzip-compressed JSON Export & Import manager using Android Storage
+ * Access Framework (SAF) and Google Drive.
+ *
+ * - Streams directly through [GZIPOutputStream] + Okio `BufferedSink` (typically 80–90% smaller
+ *   than plain JSON) to stay memory-safe at 12,000+ tracks.
+ * - Auto-detects gzip magic bytes (`0x1F 0x8B`) on import so both `.json.gz` and legacy plain
+ *   `.json` backups restore seamlessly, with a 50 MB decompressed safety bound.
+ * - Prunes obsolete song/album/artist comparison logs beyond Recent Form (10 matches), 7-day pair
+ *   cooldowns, and active sessions while keeping full listening play history (`play_event`) intact.
  */
 class RankerBackupManager(
     private val rankerDao: RankerDao,
     private val settingsStore: AppSettingsStore,
-    moshi: Moshi,
+    private val moshi: Moshi,
 ) {
-    private val adapter = moshi.adapter(RankerBackupPayload::class.java)
 
-    suspend fun buildPayload(): RankerBackupPayload = withContext(Dispatchers.IO) {
-        val settings = settingsStore.current()
-        RankerBackupPayload(
-            schemaVersion = RankerBackupPayload.CURRENT_SCHEMA_VERSION,
-            exportedAtMs = System.currentTimeMillis(),
-            tierCount = settings.tierCount,
-            appMode = settings.appMode,
-            singlePlaylistId = settings.singlePlaylistId,
-            singlePlaylistSeedStyle = settings.singlePlaylistSeedStyle,
-            backgroundSyncMinutes = settings.backgroundSyncMinutes,
-            sessionMaxBatchTracks = settings.sessionMaxBatchTracks,
-            playlistConfig = settings.playlistConfig,
-            modifierConfig = settings.modifierConfig,
-            modifierRules = settings.modifierRules,
-            phase3Config = settings.phase3Config,
-            listenMoreConfig = settings.listenMoreConfig,
-            effectiveRotationConfig = settings.effectiveRotationConfig,
-            favoriteEntitiesConfig = settings.favoriteEntitiesConfig,
-            tracks = rankerDao.getAllTracksOnce(),
-            playEvents = rankerDao.getAllPlayEventsOnce(),
-            rankingSessions = rankerDao.getAllSessionsOnce(),
-            comparisonLogs = rankerDao.getAllComparisonLogsOnce(),
-            // Exclude replaceable playlist cache snapshots so exports stay lean at 12k+ tracks
-            playlistSnapshots = emptyList(),
-            favoriteEntities = rankerDao.getAllFavoriteEntitiesOnce(),
-            entityComparisonLogs = rankerDao.getAllEntityComparisonLogsOnce(),
-        )
+    suspend fun buildPayload(nowMs: Long = System.currentTimeMillis()): RankerBackupPayload =
+        withContext(Dispatchers.IO) {
+            ComparisonHistoryPruner.pruneDatabase(
+                rankerDao = rankerDao,
+                settingsStore = settingsStore,
+                nowMs = nowMs,
+            )
+
+            val settings = settingsStore.current()
+            val sessions = rankerDao.getAllSessionsOnce()
+            val rawSongLogs = rankerDao.getAllComparisonLogsOnce()
+            val rawEntityLogs = rankerDao.getAllEntityComparisonLogsOnce()
+
+            // When DB is frozen, pruneDatabase() skips mutations; still bound the exported snapshot
+            // in memory so frozen backups stay lean without modifying Room.
+            val effectiveSongLogs: List<ComparisonLogEntity>
+            val effectiveEntityLogs: List<EntityComparisonLogEntity>
+            val prunedSongsTotal: Int
+            val prunedAlbumsTotal: Int
+            val prunedArtistsTotal: Int
+
+            if (settings.freezeLocalDb) {
+                val activeSessionIds = sessions.map { it.sessionId }.toSet()
+                val songPlan = ComparisonHistoryPruner.planSongLogPruning(
+                    logs = rawSongLogs,
+                    activeSessionIds = activeSessionIds,
+                    nowMs = nowMs,
+                )
+                val entityPlan = ComparisonHistoryPruner.planEntityLogPruning(
+                    logs = rawEntityLogs,
+                    nowMs = nowMs,
+                )
+                effectiveSongLogs = songPlan.keptLogs
+                effectiveEntityLogs = entityPlan.keptLogs
+                prunedSongsTotal = settings.prunedSongComparisonsCount + songPlan.deletedIds.size
+                prunedAlbumsTotal = settings.prunedAlbumComparisonsCount + entityPlan.deletedAlbumCount
+                prunedArtistsTotal = settings.prunedArtistComparisonsCount + entityPlan.deletedArtistCount
+            } else {
+                effectiveSongLogs = rawSongLogs
+                effectiveEntityLogs = rawEntityLogs
+                prunedSongsTotal = settings.prunedSongComparisonsCount
+                prunedAlbumsTotal = settings.prunedAlbumComparisonsCount
+                prunedArtistsTotal = settings.prunedArtistComparisonsCount
+            }
+
+            RankerBackupPayload(
+                schemaVersion = RankerBackupPayload.CURRENT_SCHEMA_VERSION,
+                exportedAtMs = nowMs,
+                tierCount = settings.tierCount,
+                appMode = settings.appMode,
+                singlePlaylistId = settings.singlePlaylistId,
+                singlePlaylistSeedStyle = settings.singlePlaylistSeedStyle,
+                backgroundSyncMinutes = settings.backgroundSyncMinutes,
+                sessionMaxBatchTracks = settings.sessionMaxBatchTracks,
+                playlistConfig = settings.playlistConfig,
+                modifierConfig = settings.modifierConfig,
+                modifierRules = settings.modifierRules,
+                phase3Config = settings.phase3Config,
+                listenMoreConfig = settings.listenMoreConfig,
+                effectiveRotationConfig = settings.effectiveRotationConfig,
+                favoriteEntitiesConfig = settings.favoriteEntitiesConfig,
+                tracks = rankerDao.getAllTracksOnce(),
+                playEvents = rankerDao.getAllPlayEventsOnce(),
+                rankingSessions = sessions,
+                comparisonLogs = effectiveSongLogs,
+                // Exclude replaceable playlist cache snapshots so exports stay lean at 12k+ tracks
+                playlistSnapshots = emptyList(),
+                favoriteEntities = rankerDao.getAllFavoriteEntitiesOnce(),
+                entityComparisonLogs = effectiveEntityLogs,
+                prunedSongComparisonsCount = prunedSongsTotal,
+                prunedAlbumComparisonsCount = prunedAlbumsTotal,
+                prunedArtistComparisonsCount = prunedArtistsTotal,
+            )
+        }
+
+    fun writeGzipPayload(payload: RankerBackupPayload, outputStream: OutputStream) {
+        writeGzipPayload(moshi = moshi, payload = payload, outputStream = outputStream)
     }
 
     suspend fun exportToUri(contentResolver: ContentResolver, uri: Uri): RankerBackupPayload =
@@ -116,25 +178,19 @@ class RankerBackupManager(
             val payload = buildPayload()
             val stream = contentResolver.openOutputStream(uri, "wt")
                 ?: throw IllegalStateException("Could not open output file for writing.")
-            stream.sink().buffer().use { sink ->
-                adapter.toJson(sink, payload)
-                sink.flush()
-            }
+            writeGzipPayload(payload, stream)
             payload
         }
 
     /**
-     * Streams the backup JSON directly into a local staging file (for Google Drive upload) and
-     * returns the payload alongside its exact serialized byte length.
+     * Streams the gzip-compressed backup JSON directly into a local staging file (for Google Drive
+     * upload) and returns the payload alongside its exact compressed byte length.
      */
     suspend fun exportToTempFile(destFile: File): Pair<RankerBackupPayload, Long> =
         withContext(Dispatchers.IO) {
             destFile.parentFile?.mkdirs()
             val payload = buildPayload()
-            destFile.sink().buffer().use { sink ->
-                adapter.toJson(sink, payload)
-                sink.flush()
-            }
+            writeGzipPayload(payload, destFile.outputStream())
             payload to destFile.length()
         }
 
@@ -147,58 +203,7 @@ class RankerBackupManager(
 
     suspend fun parseAndValidateStream(inputStream: InputStream): BackupPreview =
         withContext(Dispatchers.IO) {
-            val payload = try {
-                BoundedInputStream(inputStream, MAX_BACKUP_BYTES).source().buffer().use { source ->
-                    adapter.fromJson(source)
-                }
-            } catch (e: BackupTooLargeException) {
-                throw IllegalArgumentException(e.message)
-            } catch (_: Exception) {
-                null
-            } ?: throw IllegalArgumentException("Invalid JSON format. Choose a Spotify Ranker backup file.")
-
-            if (payload.schemaVersion != RankerBackupPayload.CURRENT_SCHEMA_VERSION) {
-                throw IllegalArgumentException(
-                    "Unsupported backup schemaVersion=${payload.schemaVersion}. Expected ${RankerBackupPayload.CURRENT_SCHEMA_VERSION}.",
-                )
-            }
-
-            for (track in payload.tracks) {
-                require(track.trackId.isNotBlank() && track.uri.isNotBlank()) {
-                    "Backup contains a track with an empty ID or URI."
-                }
-                require(
-                    track.elo.isFinite() &&
-                        track.ratingDeviation.isFinite() &&
-                        track.baseElo.isFinite() &&
-                        track.modifierDelta.isFinite(),
-                ) {
-                    "Backup contains non-finite Elo or RD values."
-                }
-                require(track.currentTier in 1..4) {
-                    "Backup contains an invalid tier (${track.currentTier})."
-                }
-            }
-
-            for (entity in payload.favoriteEntities) {
-                require(entity.entityKey.isNotBlank() && entity.displayName.isNotBlank()) {
-                    "Backup contains an album/artist entry with an empty key or name."
-                }
-                require(entity.elo.isFinite() && entity.ratingDeviation.isFinite() && entity.baseElo.isFinite()) {
-                    "Backup contains non-finite Album/Artist Elo or RD values."
-                }
-            }
-
-            BackupPreview(
-                payload = payload,
-                trackCount = payload.tracks.size,
-                playEventCount = payload.playEvents.size,
-                sessionCount = payload.rankingSessions.size,
-                comparisonCount = payload.comparisonLogs.size,
-                snapshotCount = payload.playlistSnapshots.size,
-                favoriteEntityCount = payload.favoriteEntities.size,
-                exportedAtMs = payload.exportedAtMs,
-            )
+            parseAndValidateStream(moshi = moshi, inputStream = inputStream)
         }
 
     suspend fun applyImport(preview: BackupPreview) = withContext(Dispatchers.IO) {
@@ -227,6 +232,11 @@ class RankerBackupManager(
         settingsStore.updateListenMoreConfig(payload.listenMoreConfig)
         payload.effectiveRotationConfig?.let { settingsStore.updateEffectiveRotationConfig(it) }
         payload.favoriteEntitiesConfig?.let { settingsStore.updateFavoriteEntitiesConfig(it) }
+        settingsStore.setPrunedComparisonCounts(
+            songs = payload.prunedSongComparisonsCount,
+            albums = payload.prunedAlbumComparisonsCount,
+            artists = payload.prunedArtistComparisonsCount,
+        )
     }
 
     private class BackupTooLargeException(message: String) : RuntimeException(message)
@@ -264,5 +274,102 @@ class RankerBackupManager(
 
     companion object {
         private const val MAX_BACKUP_BYTES = 50L * 1024L * 1024L // 50 MB
+        private const val GZIP_MAGIC_BYTE_0: Byte = 0x1F
+        private const val GZIP_MAGIC_BYTE_1: Byte = 0x8B.toByte()
+
+        fun writeGzipPayload(
+            moshi: Moshi,
+            payload: RankerBackupPayload,
+            outputStream: OutputStream,
+        ) {
+            val adapter = moshi.adapter(RankerBackupPayload::class.java)
+            GZIPOutputStream(outputStream).sink().buffer().use { sink ->
+                adapter.toJson(sink, payload)
+                sink.flush()
+            }
+        }
+
+        fun parseAndValidateStream(
+            moshi: Moshi,
+            inputStream: InputStream,
+        ): BackupPreview {
+            val adapter = moshi.adapter(RankerBackupPayload::class.java)
+            val payload = try {
+                val pushback = PushbackInputStream(inputStream, 2)
+                val header = ByteArray(2)
+                var readCount = 0
+                while (readCount < 2) {
+                    val n = pushback.read(header, readCount, 2 - readCount)
+                    if (n == -1) break
+                    readCount += n
+                }
+                if (readCount > 0) {
+                    pushback.unread(header, 0, readCount)
+                }
+                val isGzip = readCount == 2 &&
+                    header[0] == GZIP_MAGIC_BYTE_0 &&
+                    header[1] == GZIP_MAGIC_BYTE_1
+
+                val rawBounded = BoundedInputStream(pushback, MAX_BACKUP_BYTES)
+                val decoded: InputStream = if (isGzip) {
+                    BoundedInputStream(GZIPInputStream(rawBounded), MAX_BACKUP_BYTES)
+                } else {
+                    rawBounded
+                }
+
+                decoded.source().buffer().use { source ->
+                    adapter.fromJson(source)
+                }
+            } catch (e: BackupTooLargeException) {
+                throw IllegalArgumentException(e.message)
+            } catch (_: Exception) {
+                null
+            } ?: throw IllegalArgumentException(
+                "Invalid backup format. Choose a Spotify Ranker .json.gz or .json backup file.",
+            )
+
+            if (payload.schemaVersion != RankerBackupPayload.CURRENT_SCHEMA_VERSION) {
+                throw IllegalArgumentException(
+                    "Unsupported backup schemaVersion=${payload.schemaVersion}. Expected ${RankerBackupPayload.CURRENT_SCHEMA_VERSION}.",
+                )
+            }
+
+            for (track in payload.tracks) {
+                require(track.trackId.isNotBlank() && track.uri.isNotBlank()) {
+                    "Backup contains a track with an empty ID or URI."
+                }
+                require(
+                    track.elo.isFinite() &&
+                        track.ratingDeviation.isFinite() &&
+                        track.baseElo.isFinite() &&
+                        track.modifierDelta.isFinite(),
+                ) {
+                    "Backup contains non-finite Elo or RD values."
+                }
+                require(track.currentTier in 1..4) {
+                    "Backup contains an invalid tier (${track.currentTier})."
+                }
+            }
+
+            for (entity in payload.favoriteEntities) {
+                require(entity.entityKey.isNotBlank() && entity.displayName.isNotBlank()) {
+                    "Backup contains an album/artist entry with an empty key or name."
+                }
+                require(entity.elo.isFinite() && entity.ratingDeviation.isFinite() && entity.baseElo.isFinite()) {
+                    "Backup contains non-finite Album/Artist Elo or RD values."
+                }
+            }
+
+            return BackupPreview(
+                payload = payload,
+                trackCount = payload.tracks.size,
+                playEventCount = payload.playEvents.size,
+                sessionCount = payload.rankingSessions.size,
+                comparisonCount = payload.comparisonLogs.size + payload.prunedSongComparisonsCount.coerceAtLeast(0),
+                snapshotCount = payload.playlistSnapshots.size,
+                favoriteEntityCount = payload.favoriteEntities.size,
+                exportedAtMs = payload.exportedAtMs,
+            )
+        }
     }
 }

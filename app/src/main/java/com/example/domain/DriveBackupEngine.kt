@@ -37,7 +37,8 @@ data class StagedDriveBackup(
         get() = warnOnCellular && !networkStatus.isUnmeteredWifi
 
     val triggersLargeFilePrompt: Boolean
-        get() = sizeBytes >= largeFilePromptMb.toLong() * DriveBackupEngine.BYTES_PER_MB
+        get() = !networkStatus.isUnmeteredWifi &&
+            sizeBytes >= largeFilePromptMb.toLong() * DriveBackupEngine.BYTES_PER_MB
 
     val needsUserConfirmation: Boolean
         get() = triggersNonWifiPrompt || triggersLargeFilePrompt
@@ -71,7 +72,7 @@ class DriveBackupEngine(
         get() = File(context.filesDir, "mock_drive_backups")
 
     private val stagingFile: File
-        get() = File(context.cacheDir, "spotify_ranker_drive_staging.json")
+        get() = File(context.cacheDir, "spotify_ranker_drive_staging.json.gz")
 
     fun checkNetworkStatus(): NetworkBackupStatus {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -119,7 +120,7 @@ class DriveBackupEngine(
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
         }.format(Date(nowMs))
-        val fileName = "spotify-ranker-$stamp.json"
+        val fileName = "spotify-ranker-$stamp.json.gz"
         val networkStatus = if (settings.mockDevModeEnabled) {
             // In Mock Dev Mode, still honor real device Wi-Fi state so users can test cellular prompts
             val real = checkNetworkStatus()
@@ -328,7 +329,7 @@ class DriveBackupEngine(
         if (!dir.exists()) return emptyList()
         return dir.listFiles()
             .orEmpty()
-            .filter { it.isFile && it.name.endsWith(".json") }
+            .filter { it.isFile && (it.name.endsWith(".json.gz") || it.name.endsWith(".json")) }
             .map { file ->
                 DriveBackupFile(
                     id = "mock_${file.name}",

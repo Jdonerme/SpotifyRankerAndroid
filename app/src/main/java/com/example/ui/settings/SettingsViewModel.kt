@@ -709,10 +709,10 @@ class SettingsViewModel(
                 val payload = container.backupManager.exportToUri(contentResolver, uri)
                 emitStatus(
                     "Exported ${payload.tracks.size} tracks, ${payload.playEvents.size} play events, " +
-                        "${payload.rankingSessions.size} sessions to JSON.",
+                        "${payload.rankingSessions.size} sessions (.json.gz).",
                 )
             } catch (err: Exception) {
-                emitStatus(err.message ?: "JSON export failed.", isError = true)
+                emitStatus(err.message ?: "Backup export failed.", isError = true)
             } finally {
                 isBusy.value = false
             }
@@ -1001,9 +1001,8 @@ class SettingsViewModel(
         if (staged.isAutoTrigger) {
             val todayKey = DriveBackupEngine.formatDayKey(System.currentTimeMillis())
             val reason = when {
-                staged.triggersNonWifiPrompt && staged.triggersLargeFilePrompt -> "waiting for Wi-Fi / large file"
-                staged.triggersNonWifiPrompt -> "waiting for Wi-Fi"
-                else -> "skipped large backup today"
+                staged.triggersLargeFilePrompt -> "waiting for Wi-Fi / large cellular backup"
+                else -> "waiting for Wi-Fi"
             }
             viewModelScope.launch {
                 container.settingsStore.recordDrivePromptedDay(
