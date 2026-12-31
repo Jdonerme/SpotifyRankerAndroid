@@ -23,6 +23,7 @@ import com.example.domain.PairwiseMatchmaker
 import com.example.domain.PairwiseMatchup
 import com.example.domain.PlaylistAuditor
 import com.example.domain.PlaylistRole
+import com.example.ui.components.SnippetPlaybackState
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlinx.coroutines.CompletableDeferred
@@ -199,6 +200,7 @@ class SessionsViewModel(
     private val statusFeedback = MutableStateFlow<Pair<String?, Boolean>>(null to false)
     private val arenaState = MutableStateFlow(ArenaState())
     val activeArenaState: StateFlow<ArenaState> = arenaState.asStateFlow()
+    val snippetPlaybackState: StateFlow<SnippetPlaybackState> = container.snippetAudioPlayer.state
     private val selectedPastSessionDetail = MutableStateFlow<PastSessionDetail?>(null)
 
     private val undoStack = ArrayDeque<UndoRecord>()
@@ -519,8 +521,17 @@ class SessionsViewModel(
     fun switchQuickCompareScopeInArena(scope: QuickCompareScope) {
         selectedQuickScope.value = scope
         if (arenaState.value.mode == ActiveRankingMode.QUICK_COMPARE) {
+            container.snippetAudioPlayer.stop()
             startQuickCompare(scope, preserveRunCount = true)
         }
+    }
+
+    fun toggleTrackSnippet(track: TrackEloEntity) {
+        container.snippetAudioPlayer.toggleTrack(track)
+    }
+
+    fun stopTrackSnippet() {
+        container.snippetAudioPlayer.stop()
     }
 
     fun dismissStatus() {
@@ -1347,6 +1358,7 @@ class SessionsViewModel(
         val current = arenaState.value
         val matchup = current.currentMatchup ?: return
         if (current.completionSummary != null) return
+        container.snippetAudioPlayer.stop()
         container.leaderboardRefreshTracker.recordExternalAction()
 
         val isSessionBurst = current.mode == ActiveRankingMode.SESSION_BURST
@@ -1546,6 +1558,7 @@ class SessionsViewModel(
         val current = arenaState.value
         val skippedMatchup = current.currentMatchup ?: return
         if (current.completionSummary != null) return
+        container.snippetAudioPlayer.stop()
 
         if (current.mode == ActiveRankingMode.SESSION_BURST) {
             val nextIdx = current.queueIndex + 1
@@ -1633,6 +1646,7 @@ class SessionsViewModel(
     fun undoLastComparison() {
         val last = undoStack.removeLastOrNull() ?: return
         val current = arenaState.value
+        container.snippetAudioPlayer.stop()
         container.leaderboardRefreshTracker.recordExternalAction()
 
         // Restore cached form logs & in-memory Elo immediately
@@ -1718,6 +1732,7 @@ class SessionsViewModel(
     }
 
     fun exitArena() {
+        container.snippetAudioPlayer.stop()
         quickArenaGeneration += 1L
         quickRefillJob?.cancel()
         quickRefillJob = null
@@ -1846,8 +1861,10 @@ class SessionsViewModel(
         generation: Long,
     ) {
         if (matchups.isEmpty()) return
-        val urls = matchups.flatMap { listOf(it.trackA.albumArtUrl, it.trackB.albumArtUrl) }
+        val tracks = matchups.flatMap { listOf(it.trackA, it.trackB) }
+        val urls = tracks.map { it.albumArtUrl }
         container.artworkPreloader.preloadUrls(urls)
+        container.snippetAudioPlayer.preloadTracks(tracks)
 
         val missingIds = matchups
             .flatMap { listOf(it.trackA.trackId, it.trackB.trackId) }

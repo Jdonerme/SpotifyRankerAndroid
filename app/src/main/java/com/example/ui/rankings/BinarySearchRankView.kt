@@ -49,6 +49,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,6 +68,9 @@ import com.example.data.db.TrackEloEntity
 import com.example.domain.BinarySearchVote
 import com.example.domain.EntityScoreMetrics
 import com.example.ui.components.AlbumArtworkThumbnail
+import com.example.ui.components.SnippetErrorBanner
+import com.example.ui.components.SnippetPlayIconButton
+import com.example.ui.components.SnippetPlaybackState
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatElo
 import com.example.ui.components.formatSignedDelta
@@ -90,6 +94,8 @@ private data class BinarySearchCardModel(
     val openSpotifyUrl: String?,
     val scoreBadgeText: String? = null,
     val scoreDetailText: String? = null,
+    val previewTrackId: String? = null,
+    val isLocalTrack: Boolean = false,
 )
 
 private data class BinarySearchCompletionModel(
@@ -112,6 +118,7 @@ private data class BinarySearchCompletionModel(
 @Composable
 fun BinarySearchRankView(
     state: BinarySearchRankUiState,
+    snippetState: SnippetPlaybackState = SnippetPlaybackState(),
     showTierBadge: Boolean,
     onVote: (BinarySearchVote) -> Unit,
     onSkip: () -> Unit = {},
@@ -119,8 +126,14 @@ fun BinarySearchRankView(
     onUndoCompleted: () -> Unit,
     onDoneLocate: () -> Unit,
     onCancel: () -> Unit,
+    onToggleSnippet: (TrackEloEntity) -> Unit = {},
+    onStopSnippet: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    DisposableEffect(Unit) {
+        onDispose { onStopSnippet() }
+    }
+
     val session = state.session
     val result = state.completionResult
 
@@ -133,6 +146,8 @@ fun BinarySearchRankView(
             rankLabel = "Currently #${it.initialGlobalRank}" +
                 if (showTierBadge) " · Tier ${it.target.currentTier}" else "",
             openSpotifyUrl = spotifyTrackUrl(it.target),
+            previewTrackId = it.target.trackId,
+            isLocalTrack = it.target.uri.startsWith("spotify:local:") || it.target.trackId.startsWith("local:"),
         )
     }
     val challengerCard = session?.currentChallenger?.let { challenger ->
@@ -145,6 +160,8 @@ fun BinarySearchRankView(
             rankLabel = "#$challengerRank · Elo ${formatElo(challenger.elo)}" +
                 if (showTierBadge) " · Tier ${challenger.currentTier}" else "",
             openSpotifyUrl = spotifyTrackUrl(challenger),
+            previewTrackId = challenger.trackId,
+            isLocalTrack = challenger.uri.startsWith("spotify:local:") || challenger.trackId.startsWith("local:"),
         )
     }
     val completionModel = result?.let {
@@ -180,6 +197,9 @@ fun BinarySearchRankView(
         canSkip = session?.canSkipChallenger == true,
         canUndoStep = state.canUndoStep,
         canUndoCompleted = state.lastCompletedUndoSnapshot != null,
+        snippetState = snippetState,
+        onToggleTargetSnippet = session?.target?.let { target -> { onToggleSnippet(target) } },
+        onToggleChallengerSnippet = session?.currentChallenger?.let { ch -> { onToggleSnippet(ch) } },
         onVote = onVote,
         onSkip = onSkip,
         onUndoStep = onUndoStep,
@@ -339,6 +359,9 @@ private fun SharedBinarySearchRankView(
     canSkip: Boolean,
     canUndoStep: Boolean,
     canUndoCompleted: Boolean,
+    snippetState: SnippetPlaybackState? = null,
+    onToggleTargetSnippet: (() -> Unit)? = null,
+    onToggleChallengerSnippet: (() -> Unit)? = null,
     onVote: (BinarySearchVote) -> Unit,
     onSkip: () -> Unit,
     onUndoStep: () -> Unit,
@@ -537,6 +560,8 @@ private fun SharedBinarySearchRankView(
                     badgeColor = studio.emerald,
                     borderColor = studio.emerald.copy(alpha = 0.55f),
                     model = targetCard,
+                    snippetState = snippetState,
+                    onToggleSnippet = onToggleTargetSnippet,
                     onSelect = { onVote(BinarySearchVote.PREFER_TARGET) },
                     onOpenSpotify = targetCard.openSpotifyUrl?.let { url ->
                         { openSpotifyUrlExternal(context, url) }
@@ -568,12 +593,19 @@ private fun SharedBinarySearchRankView(
                     badgeColor = studio.sky,
                     borderColor = studio.borderStrong,
                     model = challengerCard,
+                    snippetState = snippetState,
+                    onToggleSnippet = onToggleChallengerSnippet,
                     onSelect = { onVote(BinarySearchVote.PREFER_CHALLENGER) },
                     onOpenSpotify = challengerCard.openSpotifyUrl?.let { url ->
                         { openSpotifyUrlExternal(context, url) }
                     },
                     testTag = "binary_rank_pick_challenger",
                 )
+
+                val snippetError = snippetState?.errorMessage
+                if (!snippetError.isNullOrBlank()) {
+                    SnippetErrorBanner(message = snippetError)
+                }
 
                 Spacer(modifier = Modifier.height(4.dp))
 
@@ -702,15 +734,29 @@ private fun BinarySearchCandidateCard(
     badgeColor: Color,
     borderColor: Color,
     model: BinarySearchCardModel,
+    snippetState: SnippetPlaybackState?,
+    onToggleSnippet: (() -> Unit)?,
     onSelect: () -> Unit,
     onOpenSpotify: (() -> Unit)?,
     testTag: String,
 ) {
     val studio = LocalStudioColors.current
+    val previewId = model.previewTrackId
+    val canShowSnippet = previewId != null && !model.isLocalTrack && snippetState != null && onToggleSnippet != null
+    val isSnippetPlaying = previewId != null && snippetState?.isTrackPlaying(previewId) == true
+    val isSnippetLoading = previewId != null && snippetState?.isTrackLoading(previewId) == true
+    val isSnippetUnavailable = previewId != null && snippetState?.isTrackUnavailable(previewId) == true
+    val snippetProgress = if (previewId != null) snippetState?.progressFor(previewId) ?: 0f else 0f
+    val isAudioActive = canShowSnippet && (isSnippetPlaying || isSnippetLoading)
+    val accentContainer = if (badgeColor == studio.sky) studio.skyContainer else studio.emeraldContainer
+
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, borderColor),
+        border = BorderStroke(
+            width = if (isAudioActive) 1.5.dp else 1.dp,
+            color = if (isAudioActive) badgeColor.copy(alpha = 0.8f) else borderColor,
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onSelect)
@@ -733,17 +779,32 @@ private fun BinarySearchCandidateCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (onOpenSpotify != null) {
-                    IconButton(
-                        onClick = onOpenSpotify,
-                        modifier = Modifier.testTag("${testTag}_open_spotify"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                            contentDescription = "Open ${model.title} in Spotify",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (canShowSnippet) {
+                        SnippetPlayIconButton(
+                            trackTitle = model.title,
+                            isPlaying = isSnippetPlaying,
+                            isLoading = isSnippetLoading,
+                            isUnavailable = isSnippetUnavailable,
+                            progress = snippetProgress,
+                            accentColor = badgeColor,
+                            accentContainerColor = accentContainer,
+                            onClick = onToggleSnippet,
+                            testTag = "${testTag}_play_snippet",
                         )
+                    }
+                    if (onOpenSpotify != null) {
+                        IconButton(
+                            onClick = onOpenSpotify,
+                            modifier = Modifier.testTag("${testTag}_open_spotify"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                contentDescription = "Open ${model.title} in Spotify",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }

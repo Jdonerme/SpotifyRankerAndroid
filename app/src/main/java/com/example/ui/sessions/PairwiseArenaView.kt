@@ -40,6 +40,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -54,6 +55,9 @@ import com.example.domain.MatchupBucket
 import com.example.domain.PairwiseMatchup
 import com.example.domain.formatCappedPlayCount
 import com.example.ui.components.AlbumArtworkThumbnail
+import com.example.ui.components.SnippetErrorBanner
+import com.example.ui.components.SnippetPlayIconButton
+import com.example.ui.components.SnippetPlaybackState
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatElo
 import com.example.ui.components.formatSignedDelta
@@ -70,6 +74,7 @@ import kotlin.math.roundToInt
 @Composable
 fun PairwiseArenaView(
     arena: ArenaState,
+    snippetState: SnippetPlaybackState = SnippetPlaybackState(),
     tierDisplayLabels: Map<Int, String> = emptyMap(),
     tierCounts: Map<Int, Int> = emptyMap(),
     tierCount: Int = 4,
@@ -78,6 +83,8 @@ fun PairwiseArenaView(
     onVote: (ComparisonOutcome) -> Unit,
     onSkip: () -> Unit,
     onUndo: () -> Unit,
+    onToggleSnippet: (TrackEloEntity) -> Unit = {},
+    onStopSnippet: () -> Unit = {},
     onExit: () -> Unit,
     onViewRankings: () -> Unit,
     onOrderSessionList: () -> Unit = {},
@@ -85,6 +92,10 @@ fun PairwiseArenaView(
 ) {
     val studio = LocalStudioColors.current
     val context = LocalContext.current
+
+    DisposableEffect(Unit) {
+        onDispose { onStopSnippet() }
+    }
 
     BackHandler(onBack = onExit)
 
@@ -291,6 +302,11 @@ fun PairwiseArenaView(
                     earFatigueWindowDays = arena.earFatigueWindowDays,
                     overplayThreshold = arena.overplayThreshold,
                     overplayLossShieldPct = arena.overplayLossShieldPct,
+                    isSnippetPlaying = snippetState.isTrackPlaying(matchup.trackA.trackId),
+                    isSnippetLoading = snippetState.isTrackLoading(matchup.trackA.trackId),
+                    isSnippetUnavailable = snippetState.isTrackUnavailable(matchup.trackA.trackId),
+                    snippetProgress = snippetState.progressFor(matchup.trackA.trackId),
+                    onToggleSnippet = { onToggleSnippet(matchup.trackA) },
                     onSelect = { onVote(ComparisonOutcome.WINNER_A) },
                     onOpenSpotify = { openTrackInSpotify(context, matchup.trackA) },
                     testTag = "arena_pick_track_a",
@@ -323,10 +339,20 @@ fun PairwiseArenaView(
                     earFatigueWindowDays = arena.earFatigueWindowDays,
                     overplayThreshold = arena.overplayThreshold,
                     overplayLossShieldPct = arena.overplayLossShieldPct,
+                    isSnippetPlaying = snippetState.isTrackPlaying(matchup.trackB.trackId),
+                    isSnippetLoading = snippetState.isTrackLoading(matchup.trackB.trackId),
+                    isSnippetUnavailable = snippetState.isTrackUnavailable(matchup.trackB.trackId),
+                    snippetProgress = snippetState.progressFor(matchup.trackB.trackId),
+                    onToggleSnippet = { onToggleSnippet(matchup.trackB) },
                     onSelect = { onVote(ComparisonOutcome.WINNER_B) },
                     onOpenSpotify = { openTrackInSpotify(context, matchup.trackB) },
                     testTag = "arena_pick_track_b",
                 )
+
+                val snippetError = snippetState.errorMessage
+                if (!snippetError.isNullOrBlank()) {
+                    SnippetErrorBanner(message = snippetError)
+                }
 
                 Spacer(modifier = Modifier.height(4.dp))
 
@@ -409,17 +435,27 @@ private fun MatchupTrackCard(
     earFatigueWindowDays: Int,
     overplayThreshold: Int,
     overplayLossShieldPct: Double,
+    isSnippetPlaying: Boolean,
+    isSnippetLoading: Boolean,
+    isSnippetUnavailable: Boolean,
+    snippetProgress: Float,
+    onToggleSnippet: () -> Unit,
     onSelect: () -> Unit,
     onOpenSpotify: () -> Unit,
     testTag: String,
 ) {
     val studio = LocalStudioColors.current
     val isOverplayed = recentPlays > overplayThreshold && overplayLossShieldPct > 0.0
+    val isLocalTrack = track.uri.startsWith("spotify:local:") || track.trackId.startsWith("local:")
+    val isAudioActive = isSnippetPlaying || isSnippetLoading
 
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, studio.borderStrong),
+        border = BorderStroke(
+            width = if (isAudioActive) 1.5.dp else 1.dp,
+            color = if (isAudioActive) studio.emerald.copy(alpha = 0.75f) else studio.borderStrong,
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onSelect)
@@ -442,16 +478,29 @@ private fun MatchupTrackCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(
-                    onClick = onOpenSpotify,
-                    modifier = Modifier.testTag("${testTag}_open_spotify"),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                        contentDescription = "Open ${track.title} in Spotify",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!isLocalTrack) {
+                        SnippetPlayIconButton(
+                            trackTitle = track.title,
+                            isPlaying = isSnippetPlaying,
+                            isLoading = isSnippetLoading,
+                            isUnavailable = isSnippetUnavailable,
+                            progress = snippetProgress,
+                            onClick = onToggleSnippet,
+                            testTag = "${testTag}_play_snippet",
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenSpotify,
+                        modifier = Modifier.testTag("${testTag}_open_spotify"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                            contentDescription = "Open ${track.title} in Spotify",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
 

@@ -113,6 +113,7 @@ fun RankingsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val favoriteState by favoriteEntitiesViewModel.uiState.collectAsStateWithLifecycle()
     val librarySyncState by viewModel.librarySyncState.collectAsStateWithLifecycle()
+    val snippetState by viewModel.snippetPlaybackState.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQueryState.collectAsStateWithLifecycle()
     val favoriteSearchQuery by favoriteEntitiesViewModel.leaderboardSearchState.collectAsStateWithLifecycle()
     val studio = LocalStudioColors.current
@@ -237,6 +238,7 @@ fun RankingsScreen(
         RankingsSubView.BINARY_SEARCH_RANK -> {
             BinarySearchRankView(
                 state = state.binarySearchState,
+                snippetState = snippetState,
                 showTierBadge = !isSinglePlaylistMode,
                 onVote = { viewModel.voteBinarySearch(it) },
                 onSkip = { viewModel.skipBinarySearchChallenger() },
@@ -244,6 +246,8 @@ fun RankingsScreen(
                 onUndoCompleted = { viewModel.undoCompletedBinarySearch() },
                 onDoneLocate = { viewModel.finishBinarySearchAndLocate() },
                 onCancel = { viewModel.cancelBinarySearch() },
+                onToggleSnippet = { viewModel.toggleTrackSnippet(it) },
+                onStopSnippet = { viewModel.stopTrackSnippet() },
                 modifier = modifier,
             )
             return

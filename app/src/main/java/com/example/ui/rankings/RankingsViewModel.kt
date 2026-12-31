@@ -40,6 +40,7 @@ import com.example.domain.TierSyncDirection
 import com.example.domain.TierSyncEngine
 import com.example.domain.TierSyncSuggestion
 import com.example.ui.components.LibrarySyncUiState
+import com.example.ui.components.SnippetPlaybackState
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
@@ -278,6 +279,7 @@ class RankingsViewModel(
     private val binarySearchRankState = MutableStateFlow(BinarySearchRankUiState())
     private val _librarySyncState = MutableStateFlow(LibrarySyncUiState())
     val librarySyncState: StateFlow<LibrarySyncUiState> = _librarySyncState.asStateFlow()
+    val snippetPlaybackState: StateFlow<SnippetPlaybackState> = container.snippetAudioPlayer.state
 
     init {
         val workManager = runCatching { WorkManager.getInstance(container.applicationContext) }.getOrNull()
@@ -985,6 +987,14 @@ class RankingsViewModel(
 
     // ---- "Rank This Song" Windowed Binary Search Insertion ----
 
+    fun toggleTrackSnippet(track: TrackEloEntity) {
+        container.snippetAudioPlayer.toggleTrack(track)
+    }
+
+    fun stopTrackSnippet() {
+        container.snippetAudioPlayer.stop()
+    }
+
     fun startBinarySearchRank(trackId: String) {
         if (uiState.value.settings.freezeLocalDb) {
             emitTransientNotice("Local Room DB is frozen in Settings — unlock it to rank songs.")
@@ -1014,6 +1024,7 @@ class RankingsViewModel(
         val current = binarySearchRankState.value
         val activeSession = current.session ?: return
         if (current.isPersisting || current.completionResult != null) return
+        container.snippetAudioPlayer.stop()
 
         val nextSession = BinarySearchRankEngine.applyVote(activeSession, vote)
         val nextHistory = current.historyStack + activeSession
@@ -1073,6 +1084,7 @@ class RankingsViewModel(
         val activeSession = current.session ?: return
         if (current.isPersisting || current.completionResult != null) return
         if (!activeSession.canSkipChallenger) return
+        container.snippetAudioPlayer.stop()
 
         val nextSession = BinarySearchRankEngine.skipCurrentChallenger(activeSession)
         binarySearchRankState.value = current.copy(
@@ -1085,15 +1097,23 @@ class RankingsViewModel(
 
     private fun preloadBinarySearchTrackArtwork(session: BinarySearchSessionState) {
         val urls = mutableListOf<String?>()
+        val previewTracks = mutableListOf<TrackEloEntity>()
         urls.add(session.target.albumArtUrl)
-        session.currentChallenger?.let { urls.add(it.albumArtUrl) }
+        previewTracks.add(session.target)
+        session.currentChallenger?.let {
+            urls.add(it.albumArtUrl)
+            previewTracks.add(it)
+        }
         if (!session.isComplete) {
             val branches = listOf(
                 BinarySearchRankEngine.applyVote(session, BinarySearchVote.PREFER_TARGET),
                 BinarySearchRankEngine.applyVote(session, BinarySearchVote.PREFER_CHALLENGER),
             )
             for (b1 in branches) {
-                b1.currentChallenger?.let { urls.add(it.albumArtUrl) }
+                b1.currentChallenger?.let {
+                    urls.add(it.albumArtUrl)
+                    previewTracks.add(it)
+                }
                 if (!b1.isComplete) {
                     BinarySearchRankEngine.applyVote(b1, BinarySearchVote.PREFER_TARGET)
                         .currentChallenger?.let { urls.add(it.albumArtUrl) }
@@ -1103,15 +1123,20 @@ class RankingsViewModel(
             }
             if (session.canSkipChallenger) {
                 BinarySearchRankEngine.skipCurrentChallenger(session)
-                    .currentChallenger?.let { urls.add(it.albumArtUrl) }
+                    .currentChallenger?.let {
+                        urls.add(it.albumArtUrl)
+                        previewTracks.add(it)
+                    }
             }
         }
         container.artworkPreloader.preloadUrls(urls)
+        container.snippetAudioPlayer.preloadTracks(previewTracks)
     }
 
     fun undoBinarySearchStep() {
         val current = binarySearchRankState.value
         if (!current.canUndoStep) return
+        container.snippetAudioPlayer.stop()
         val prev = current.historyStack.last()
         binarySearchRankState.value = current.copy(
             session = prev,
@@ -1156,6 +1181,7 @@ class RankingsViewModel(
     }
 
     fun finishBinarySearchAndLocate() {
+        container.snippetAudioPlayer.stop()
         val result = binarySearchRankState.value.completionResult
         binarySearchRankState.value = BinarySearchRankUiState()
         subView.value = RankingsSubView.LEADERBOARD
@@ -1179,6 +1205,7 @@ class RankingsViewModel(
     }
 
     fun cancelBinarySearch() {
+        container.snippetAudioPlayer.stop()
         binarySearchRankState.value = BinarySearchRankUiState()
         subView.value = RankingsSubView.LEADERBOARD
     }

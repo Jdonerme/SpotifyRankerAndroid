@@ -88,6 +88,7 @@ fun SessionsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val songArena by viewModel.activeArenaState.collectAsStateWithLifecycle()
+    val snippetState by viewModel.snippetPlaybackState.collectAsStateWithLifecycle()
     val favoriteState by favoriteEntitiesViewModel.uiState.collectAsStateWithLifecycle()
     val favoriteArena by favoriteEntitiesViewModel.activeArenaState.collectAsStateWithLifecycle()
     val studio = LocalStudioColors.current
@@ -111,6 +112,7 @@ fun SessionsScreen(
         ActiveRankingMode.QUICK_COMPARE, ActiveRankingMode.SESSION_BURST -> {
             PairwiseArenaView(
                 arena = songArena,
+                snippetState = snippetState,
                 tierDisplayLabels = state.tierDisplayLabels,
                 tierCounts = state.tierCounts,
                 tierCount = state.settings.tierCount,
@@ -119,6 +121,8 @@ fun SessionsScreen(
                 onVote = { viewModel.recordComparison(it) },
                 onSkip = { viewModel.skipCurrentMatchup() },
                 onUndo = { viewModel.undoLastComparison() },
+                onToggleSnippet = { viewModel.toggleTrackSnippet(it) },
+                onStopSnippet = { viewModel.stopTrackSnippet() },
                 onExit = { viewModel.exitArena() },
                 onViewRankings = {
                     viewModel.exitArena()

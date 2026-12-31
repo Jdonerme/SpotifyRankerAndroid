@@ -124,6 +124,12 @@ class AppContainer(context: Context) {
     val artworkPreloader: com.example.ui.components.ArtworkPreloader =
         com.example.ui.components.ArtworkPreloader(appContext)
 
+    val trackPreviewResolver: com.example.data.api.TrackPreviewResolver =
+        com.example.data.api.TrackPreviewResolver(okHttpClient)
+
+    val snippetAudioPlayer: com.example.ui.components.SnippetAudioPlayer =
+        com.example.ui.components.SnippetAudioPlayer(appContext, trackPreviewResolver)
+
     val apiClient: SpotifyApiClient = SpotifyApiClient(
         okHttpClient = okHttpClient,
         moshi = moshi,
