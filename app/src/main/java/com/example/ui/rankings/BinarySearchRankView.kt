@@ -10,6 +10,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -87,6 +89,7 @@ private data class BinarySearchCardModel(
     val rankLabel: String,
     val openSpotifyUrl: String?,
     val scoreBadgeText: String? = null,
+    val scoreDetailText: String? = null,
 )
 
 private data class BinarySearchCompletionModel(
@@ -239,16 +242,17 @@ fun EntityBinarySearchRankView(
             " · Candidate"
         }
 
-    fun buildScoreBadge(entity: FavoriteEntityElo): String? {
+    fun buildScoreBadge(entity: FavoriteEntityElo): Pair<String, String>? {
         val metrics = scoreMetricsByKey[entity.entityKey] ?: return null
         return if (metrics.hasLibrarySongs) {
-            metrics.formatCompareSummary(entity.type)
+            metrics.formatCompareScoreBadge(entity.type) to metrics.formatCompareSongDetail(entity.type)
         } else {
             null
         }
     }
 
     val targetCard = session?.let {
+        val scoreInfo = buildScoreBadge(it.target)
         BinarySearchCardModel(
             title = it.target.displayName,
             subtitle = buildEntitySubtitle(it.target),
@@ -256,11 +260,13 @@ fun EntityBinarySearchRankView(
             artworkKind = artKind,
             rankLabel = "Currently #${it.initialGlobalRank}${buildEntityBadgeSuffix(it.target)}",
             openSpotifyUrl = spotifyRepresentativeTrackUrl(it.target),
-            scoreBadgeText = buildScoreBadge(it.target),
+            scoreBadgeText = scoreInfo?.first,
+            scoreDetailText = scoreInfo?.second,
         )
     }
     val challengerCard = session?.currentChallenger?.let { challenger ->
         val challengerRank = session.currentChallengerRank ?: 1
+        val scoreInfo = buildScoreBadge(challenger)
         BinarySearchCardModel(
             title = challenger.displayName,
             subtitle = buildEntitySubtitle(challenger),
@@ -268,7 +274,8 @@ fun EntityBinarySearchRankView(
             artworkKind = artKind,
             rankLabel = "#$challengerRank · Elo ${formatElo(challenger.elo)}${buildEntityBadgeSuffix(challenger)}",
             openSpotifyUrl = spotifyRepresentativeTrackUrl(challenger),
-            scoreBadgeText = buildScoreBadge(challenger),
+            scoreBadgeText = scoreInfo?.first,
+            scoreDetailText = scoreInfo?.second,
         )
     }
     val completionModel = result?.let {
@@ -773,22 +780,46 @@ private fun BinarySearchCandidateCard(
                     }
                     if (!model.scoreBadgeText.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(5.dp))
-                        Surface(
-                            shape = MaterialTheme.shapes.extraSmall,
-                            color = studio.skyContainer,
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.testTag("${testTag}_score_badge"),
                         ) {
-                            Text(
-                                text = model.scoreBadgeText,
-                                style = MonoTabularStyle.copy(
-                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
-                                color = studio.sky,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                            )
+                            Surface(
+                                shape = MaterialTheme.shapes.extraSmall,
+                                color = studio.skyContainer,
+                            ) {
+                                Text(
+                                    text = model.scoreBadgeText,
+                                    style = MonoTabularStyle.copy(
+                                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = studio.sky,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
+                            if (!model.scoreDetailText.isNullOrBlank()) {
+                                Surface(
+                                    shape = MaterialTheme.shapes.extraSmall,
+                                    color = studio.surfaceElevated,
+                                ) {
+                                    Text(
+                                        text = model.scoreDetailText,
+                                        style = MonoTabularStyle.copy(
+                                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }

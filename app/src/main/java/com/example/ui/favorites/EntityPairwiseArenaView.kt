@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -376,6 +378,7 @@ fun EntityPairwiseArenaView(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EntityDuelCard(
     entity: FavoriteEntityElo,
@@ -493,26 +496,48 @@ private fun EntityDuelCard(
                     }
 
                     if (metrics != null && metrics.hasLibrarySongs) {
-                        Surface(
-                            shape = MaterialTheme.shapes.extraSmall,
-                            color = studio.skyContainer,
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.testTag("entity_arena_score_${slotBadge.lowercase()}"),
                         ) {
-                            Text(
-                                text = metrics.formatCompareSummary(entity.type),
-                                style = MonoTabularStyle.copy(
-                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
-                                color = studio.sky,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                            )
+                            Surface(
+                                shape = MaterialTheme.shapes.extraSmall,
+                                color = studio.skyContainer,
+                            ) {
+                                Text(
+                                    text = metrics.formatCompareScoreBadge(entity.type),
+                                    style = MonoTabularStyle.copy(
+                                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = studio.sky,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                )
+                            }
+                            Surface(
+                                shape = MaterialTheme.shapes.extraSmall,
+                                color = studio.surfaceElevated,
+                            ) {
+                                Text(
+                                    text = metrics.formatCompareSongDetail(entity.type),
+                                    style = MonoTabularStyle.copy(
+                                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                )
+                            }
                         }
                     } else {
                         val fallbackLine = if (entity.rankedSongCount > 0) {
-                            "${entity.rankedSongCount} ranked songs · avg ${entity.avgSongElo.roundToInt()} Elo"
+                            val songWord = if (entity.rankedSongCount == 1) "song" else "songs"
+                            "${entity.rankedSongCount} $songWord · avg ${entity.avgSongElo.roundToInt()} Elo"
                         } else {
                             "From playlist · ${com.example.ui.rankings.formatMatchCountLabel(entity.matchCount)}"
                         }
@@ -520,7 +545,7 @@ private fun EntityDuelCard(
                             text = fallbackLine,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }

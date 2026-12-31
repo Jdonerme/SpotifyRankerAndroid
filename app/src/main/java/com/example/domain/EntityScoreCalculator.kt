@@ -74,19 +74,31 @@ data class EntityScoreMetrics(
     }
 
     /**
+     * Short primary score pill label for comparison cards, e.g. "Artist Score 1682".
+     */
+    fun formatCompareScoreBadge(type: FavoriteEntityType): String = when (type) {
+        FavoriteEntityType.ALBUM -> "Album Score $roundedScore"
+        FavoriteEntityType.ARTIST -> "Artist Score $roundedScore"
+    }
+
+    /**
+     * Compact song-count + average-song-Elo detail shown beside/below the score pill
+     * so neither song count nor average song Elo ever clips on narrow phone screens.
+     */
+    fun formatCompareSongDetail(type: FavoriteEntityType): String = when (type) {
+        FavoriteEntityType.ALBUM -> "${formatAlbumPresenceLabel()} · avg $roundedAvgSongElo"
+        FavoriteEntityType.ARTIST -> {
+            val songLabel = if (rankedSongCount == 1) "song" else "songs"
+            "$rankedSongCount $songLabel · avg $roundedAvgSongElo"
+        }
+    }
+
+    /**
      * Rich one-line summary for Quick Compare & Binary Search comparison cards.
      */
     fun formatCompareSummary(type: FavoriteEntityType): String {
         if (!hasLibrarySongs) return "No ranked library songs yet"
-        return when (type) {
-            FavoriteEntityType.ALBUM -> {
-                "Album Score $roundedScore · ${formatAlbumPresenceLabel()} · avg $roundedAvgSongElo"
-            }
-            FavoriteEntityType.ARTIST -> {
-                val songLabel = if (rankedSongCount == 1) "song" else "songs"
-                "Artist Score $roundedScore · $rankedSongCount $songLabel · avg $roundedAvgSongElo"
-            }
-        }
+        return "${formatCompareScoreBadge(type)} · ${formatCompareSongDetail(type)}"
     }
 }
 
