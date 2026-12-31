@@ -2207,13 +2207,16 @@ class SpotifyRankerDomainTest {
         assertEquals("tr_new_relink_id", diff.trackIdMigrations["tr_old_id"])
         assertTrue(diff.metadataUpdatedTracks.any { it.trackId == "tr_new_relink_id" && it.elo == 1490.0 && it.matchCount == 9 && it.playCount == 4 })
 
-        // 2. External tier move updates tier 3 -> 2 while strictly preserving Elo, RD, matchCount, playCount
+        // 2. External tier move 3 -> 2 clamps Elo up to Tier 2 floor (1400) & bumps RD to 150 while preserving matchCount & playCount
         assertEquals(1, diff.tierChangedTracks.size)
         val moved = diff.tierChangedTracks.single()
         assertEquals(3, moved.oldTier)
         assertEquals(2, moved.newTier)
-        assertEquals(1365.0, moved.updated.elo, 0.001)
-        assertEquals(110.0, moved.updated.ratingDeviation, 0.001)
+        assertTrue(moved.isPromotion)
+        assertTrue(moved.eloAdjusted)
+        assertTrue(moved.rdBumped)
+        assertEquals(1400.0, moved.updated.elo, 0.001)
+        assertEquals(com.example.domain.LibrarySyncEngine.TIER_MOVE_CLAMP_MIN_RD, moved.updated.ratingDeviation, 0.001)
         assertEquals(7, moved.updated.matchCount)
         assertEquals(5, moved.updated.playCount)
 
@@ -2236,6 +2239,125 @@ class SpotifyRankerDomainTest {
         )
         assertTrue("Removals must be empty when removalsBlockedReason is set", partialDiff.removedTracks.isEmpty())
         assertEquals("Tier 2 failed to fetch", partialDiff.removalsBlockedReason)
+    }
+
+    @Test
+    fun `librarySyncTierMoveClampsEloAndBumpsRdOnlyWhenOutOfRange`() {
+        val defaults = com.example.data.store.Phase3TuningConfig() // T1=1600, T2=1400, T3=1200
+
+        // Promotion up below floor -> raises to floor & bumps low RD to 150
+        val promoLow = com.example.domain.LibrarySyncEngine.computeTierMoveEloAdjustment(
+            currentElo = 1420.0,
+            currentRd = 80.0,
+            oldTier = 2,
+            newTier = 1,
+            phase3Config = defaults,
+        )
+        assertEquals(1600.0, promoLow.newElo, 0.001)
+        assertEquals(150.0, promoLow.newRatingDeviation, 0.001)
+        assertTrue(promoLow.eloAdjusted)
+        assertTrue(promoLow.rdBumped)
+
+        // Promotion up already above floor -> never lowers Elo, keeps RD unchanged
+        val promoHigh = com.example.domain.LibrarySyncEngine.computeTierMoveEloAdjustment(
+            currentElo = 1715.0,
+            currentRd = 80.0,
+            oldTier = 2,
+            newTier = 1,
+            phase3Config = defaults,
+        )
+        assertEquals(1715.0, promoHigh.newElo, 0.001)
+        assertEquals(80.0, promoHigh.newRatingDeviation, 0.001)
+        assertFalse(promoHigh.eloAdjusted)
+        assertFalse(promoHigh.rdBumped)
+
+        // Promotion up with high RD (> 150) -> clamps Elo, never lowers RD
+        val promoHighRd = com.example.domain.LibrarySyncEngine.computeTierMoveEloAdjustment(
+            currentElo = 1100.0,
+            currentRd = 200.0,
+            oldTier = 4,
+            newTier = 3,
+            phase3Config = defaults,
+        )
+        assertEquals(1200.0, promoHighRd.newElo, 0.001)
+        assertEquals(200.0, promoHighRd.newRatingDeviation, 0.001)
+        assertTrue(promoHighRd.eloAdjusted)
+        assertFalse(promoHighRd.rdBumped)
+
+        // Demotion down above ceiling -> lowers to ceiling & bumps low RD to 150
+        val demoHigh = com.example.domain.LibrarySyncEngine.computeTierMoveEloAdjustment(
+            currentElo = 1780.0,
+            currentRd = 70.0,
+            oldTier = 1,
+            newTier = 2,
+            phase3Config = defaults,
+        )
+        assertEquals(1600.0, demoHigh.newElo, 0.001)
+        assertEquals(150.0, demoHigh.newRatingDeviation, 0.001)
+        assertTrue(demoHigh.eloAdjusted)
+        assertTrue(demoHigh.rdBumped)
+
+        // Demotion down already below ceiling -> never raises Elo, keeps RD unchanged
+        val demoLow = com.example.domain.LibrarySyncEngine.computeTierMoveEloAdjustment(
+            currentElo = 1520.0,
+            currentRd = 70.0,
+            oldTier = 1,
+            newTier = 2,
+            phase3Config = defaults,
+        )
+        assertEquals(1520.0, demoLow.newElo, 0.001)
+        assertEquals(70.0, demoLow.newRatingDeviation, 0.001)
+        assertFalse(demoLow.eloAdjusted)
+        assertFalse(demoLow.rdBumped)
+
+        // Multi-tier demotion T1 -> T4 clamps to Tier 4 ceiling (tier3Boundary = 1200)
+        val demoMulti = com.example.domain.LibrarySyncEngine.computeTierMoveEloAdjustment(
+            currentElo = 1850.0,
+            currentRd = 65.0,
+            oldTier = 1,
+            newTier = 4,
+            phase3Config = defaults,
+        )
+        assertEquals(1200.0, demoMulti.newElo, 0.001)
+        assertEquals(150.0, demoMulti.newRatingDeviation, 0.001)
+
+        // Custom tier boundaries are respected inside computeDiff
+        val customConfig = defaults.copy(tier1Boundary = 1650.0, tier2Boundary = 1450.0, tier3Boundary = 1250.0)
+        val tPromo = sampleTrackElo("p1", "Promoted Song", tier = 2, elo = 1480.0, rd = 90.0, matches = 10)
+        val tDemo = sampleTrackElo("d1", "Demoted Song", tier = 1, elo = 1820.0, rd = 85.0, matches = 12)
+        val tAlready = sampleTrackElo("k1", "Already In Range", tier = 2, elo = 1700.0, rd = 95.0, matches = 8)
+        fun norm(id: String, name: String) = com.example.data.api.NormalizedTrack(
+            id = id,
+            uri = "spotify:track:$id",
+            name = name,
+            artists = "Artist",
+        )
+        val diff = com.example.domain.LibrarySyncEngine.computeDiff(
+            tierTracksByNumber = mapOf(
+                1 to listOf(norm("p1", "Promoted Song"), norm("k1", "Already In Range")),
+                2 to listOf(norm("d1", "Demoted Song")),
+            ),
+            existingTracks = listOf(tPromo, tDemo, tAlready),
+            phase3Config = customConfig,
+            nowMs = 1_700_000_000_000L,
+        )
+        val promoChange = diff.tierChangedTracks.first { it.existing.trackId == "p1" }
+        assertEquals(1650.0, promoChange.updated.elo, 0.001)
+        assertEquals(150.0, promoChange.updated.ratingDeviation, 0.001)
+        assertTrue(promoChange.eloAdjusted)
+        assertTrue(promoChange.rdBumped)
+
+        val demoChange = diff.tierChangedTracks.first { it.existing.trackId == "d1" }
+        assertEquals(1650.0, demoChange.updated.elo, 0.001)
+        assertEquals(150.0, demoChange.updated.ratingDeviation, 0.001)
+        assertTrue(demoChange.eloAdjusted)
+        assertTrue(demoChange.rdBumped)
+
+        val keptChange = diff.tierChangedTracks.first { it.existing.trackId == "k1" }
+        assertEquals(1700.0, keptChange.updated.elo, 0.001)
+        assertEquals(95.0, keptChange.updated.ratingDeviation, 0.001)
+        assertFalse(keptChange.eloAdjusted)
+        assertFalse(keptChange.rdBumped)
     }
 
     @Test

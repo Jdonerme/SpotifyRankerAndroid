@@ -518,6 +518,13 @@ fun LibrarySyncReviewSheet(
 
                 // 3. Tier-changed tracks
                 if (diff.tierChangedTracks.isNotEmpty()) {
+                    val clampedCount = diff.tierChangedTracks.count { it.eloAdjusted }
+                    val keptCount = diff.tierChangedTracks.size - clampedCount
+                    val movedSubtitle = when {
+                        clampedCount == 0 -> "Elo preserved"
+                        keptCount == 0 -> "Elo clamped to boundary"
+                        else -> "$clampedCount Elo clamped · $keptCount preserved"
+                    }
                     item(key = "header_moved") {
                         Row(
                             modifier = Modifier
@@ -532,9 +539,9 @@ fun LibrarySyncReviewSheet(
                                 color = studio.sky,
                             )
                             Text(
-                                text = "Elo preserved",
+                                text = movedSubtitle,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = studio.muted,
+                                color = if (clampedCount > 0) studio.sky else studio.muted,
                             )
                         }
                     }
@@ -888,10 +895,20 @@ private fun TierChangedDiffRow(
     change: LibrarySyncTierChange,
 ) {
     val studio = LocalStudioColors.current
+    val eloAccent = when {
+        !change.eloAdjusted -> MaterialTheme.colorScheme.onSurfaceVariant
+        change.isPromotion -> studio.emerald
+        else -> studio.amber
+    }
+    val tierAccent = when {
+        !change.eloAdjusted -> studio.sky
+        change.isPromotion -> studio.emerald
+        else -> studio.amber
+    }
     Surface(
         shape = MaterialTheme.shapes.small,
         color = studio.surfaceElevated,
-        border = BorderStroke(1.dp, studio.sky.copy(alpha = 0.35f)),
+        border = BorderStroke(1.dp, tierAccent.copy(alpha = 0.35f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -923,7 +940,11 @@ private fun TierChangedDiffRow(
                 )
                 if (change.migratedFromTrackId != null) {
                     Text(
-                        text = "Matched alternate Spotify version · Elo preserved",
+                        text = if (change.eloAdjusted) {
+                            "Matched alternate Spotify version"
+                        } else {
+                            "Matched alternate Spotify version · Elo preserved"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = studio.sky,
                         maxLines = 1,
@@ -938,13 +959,27 @@ private fun TierChangedDiffRow(
                         fontSize = MaterialTheme.typography.labelSmall.fontSize,
                         fontWeight = FontWeight.Bold,
                     ),
-                    color = studio.sky,
+                    color = tierAccent,
                 )
                 Text(
-                    text = "Elo ${formatElo(change.existing.elo)}",
-                    style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = if (change.eloAdjusted) {
+                        "Elo ${formatElo(change.existing.elo)} → ${formatElo(change.updated.elo)}"
+                    } else {
+                        "Elo ${formatElo(change.existing.elo)}"
+                    },
+                    style = MonoTabularStyle.copy(
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                        fontWeight = if (change.eloAdjusted) FontWeight.SemiBold else FontWeight.Normal,
+                    ),
+                    color = eloAccent,
                 )
+                if (change.rdBumped) {
+                    Text(
+                        text = "RD ${change.existing.ratingDeviation.toInt()} → ${change.updated.ratingDeviation.toInt()}",
+                        style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                        color = studio.muted,
+                    )
+                }
             }
         }
     }

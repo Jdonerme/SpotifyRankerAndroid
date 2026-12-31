@@ -14,11 +14,13 @@ import com.example.data.store.AppSettings
 import com.example.data.store.CachedPlaylistEntry
 import com.example.data.store.EloModifierRule
 import com.example.data.store.FavoriteEntitiesConfig
+import com.example.data.store.Phase3TuningConfig
 import com.example.data.store.PlaylistCacheCoordinator
 import com.example.data.store.PlaylistCacheStore
 import com.example.data.store.PlaylistConfig
 import com.example.data.store.PlaylistSnapshotCache
 import com.example.data.store.sanitizePlaylistId
+import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
@@ -32,13 +34,32 @@ data class LibrarySyncAddedTrack(
         if (applyModifiers) entityWithModifiers else baseEntity
 }
 
+data class TierMoveEloAdjustment(
+    val newElo: Double,
+    val newRatingDeviation: Double,
+    val eloAdjusted: Boolean,
+    val rdBumped: Boolean,
+)
+
 data class LibrarySyncTierChange(
     val existing: TrackEloEntity,
     val updated: TrackEloEntity,
     val oldTier: Int,
     val newTier: Int,
     val migratedFromTrackId: String? = null,
-)
+) {
+    val isPromotion: Boolean
+        get() = newTier < oldTier
+
+    val isDemotion: Boolean
+        get() = newTier > oldTier
+
+    val eloAdjusted: Boolean
+        get() = abs(updated.elo - existing.elo) > 1e-6
+
+    val rdBumped: Boolean
+        get() = abs(updated.ratingDeviation - existing.ratingDeviation) > 1e-6
+}
 
 data class LibrarySyncDiff(
     val addedTracks: List<LibrarySyncAddedTrack>,
@@ -197,6 +218,7 @@ class LibrarySyncEngine(
             usedCachedDataOnly = true,
             existingFavoriteEntities = existingFavorites,
             favoriteEntitiesConfig = settings.favoriteEntitiesConfig,
+            phase3Config = settings.phase3Config,
             nowMs = nowMs,
         )
     }
@@ -301,6 +323,7 @@ class LibrarySyncEngine(
             usedCachedDataOnly = !usedLiveAny,
             existingFavoriteEntities = existingFavorites,
             favoriteEntitiesConfig = settings.favoriteEntitiesConfig,
+            phase3Config = settings.phase3Config,
             nowMs = nowMs,
         ).copy(
             hadTransientNetworkFailure = hadTransientNetworkError,
@@ -370,6 +393,7 @@ class LibrarySyncEngine(
             usedCachedDataOnly = !usedLiveAny,
             existingFavoriteEntities = existingFavorites,
             favoriteEntitiesConfig = settings.favoriteEntitiesConfig,
+            phase3Config = settings.phase3Config,
             nowMs = nowMs,
         ).copy(
             hadTransientNetworkFailure = hadTransientNetworkError,
@@ -661,6 +685,64 @@ class LibrarySyncEngine(
          *   Album, Deluxe, Remaster, Relink, Local↔Spotify) register as Tier Moved (Elo preserved)
          *   with a clean trackId migration instead of false Added + Removed!
          */
+        const val TIER_MOVE_CLAMP_MIN_RD = 150.0
+
+        /**
+         * Clamps Elo and gently bumps RD when Library Sync detects an external tier move:
+         * - Promotion up (`newTier < oldTier`): raises Elo up to the new tier's floor
+         *   (`tier1Boundary` for T1, `tier2Boundary` for T2, `tier3Boundary` for T3), never lowering it.
+         * - Demotion down (`newTier > oldTier`): lowers Elo down to the new tier's ceiling
+         *   (`tier1Boundary` for T2, `tier2Boundary` for T3, `tier3Boundary` for T4), never raising it.
+         * - If Elo actually changed, raises RD to at least [TIER_MOVE_CLAMP_MIN_RD] (150) so the song
+         *   can dial into its new tier quickly over its next few comparisons.
+         */
+        fun computeTierMoveEloAdjustment(
+            currentElo: Double,
+            currentRd: Double,
+            oldTier: Int,
+            newTier: Int,
+            phase3Config: Phase3TuningConfig = Phase3TuningConfig(),
+        ): TierMoveEloAdjustment {
+            if (oldTier == newTier) {
+                return TierMoveEloAdjustment(
+                    newElo = currentElo,
+                    newRatingDeviation = currentRd,
+                    eloAdjusted = false,
+                    rdBumped = false,
+                )
+            }
+            val adjustedElo = if (newTier < oldTier) {
+                val floor = when (newTier) {
+                    1 -> phase3Config.tier1Boundary
+                    2 -> phase3Config.tier2Boundary
+                    3 -> phase3Config.tier3Boundary
+                    else -> currentElo
+                }
+                maxOf(currentElo, floor)
+            } else {
+                val ceiling = when (newTier) {
+                    2 -> phase3Config.tier1Boundary
+                    3 -> phase3Config.tier2Boundary
+                    4 -> phase3Config.tier3Boundary
+                    else -> currentElo
+                }
+                minOf(currentElo, ceiling)
+            }
+            val eloAdjusted = abs(adjustedElo - currentElo) > 1e-6
+            val adjustedRd = if (eloAdjusted) {
+                maxOf(currentRd, TIER_MOVE_CLAMP_MIN_RD)
+            } else {
+                currentRd
+            }
+            val rdBumped = abs(adjustedRd - currentRd) > 1e-6
+            return TierMoveEloAdjustment(
+                newElo = adjustedElo,
+                newRatingDeviation = adjustedRd,
+                eloAdjusted = eloAdjusted,
+                rdBumped = rdBumped,
+            )
+        }
+
         fun computeDiff(
             tierTracksByNumber: Map<Int, List<NormalizedTrack>>,
             existingTracks: List<TrackEloEntity>,
@@ -672,6 +754,7 @@ class LibrarySyncEngine(
             usedCachedDataOnly: Boolean = false,
             existingFavoriteEntities: List<FavoriteEntityElo> = emptyList(),
             favoriteEntitiesConfig: FavoriteEntitiesConfig = FavoriteEntitiesConfig(),
+            phase3Config: Phase3TuningConfig = Phase3TuningConfig(),
             nowMs: Long = System.currentTimeMillis(),
         ): LibrarySyncDiff {
             val desiredById = linkedMapOf<String, DesiredTrack>()
@@ -886,6 +969,17 @@ class LibrarySyncEngine(
                 val nextAlbumType = track.albumType.trim().takeIf { it.isNotEmpty() } ?: matchedExisting.albumType
                 val nextDurationMs = track.durationMs?.takeIf { it > 0L } ?: matchedExisting.durationMs
                 val tierChanged = matchedExisting.currentTier != desired.tierNumber
+                val tierEloAdjust = if (tierChanged && !isSinglePlaylistMode) {
+                    computeTierMoveEloAdjustment(
+                        currentElo = matchedExisting.elo,
+                        currentRd = matchedExisting.ratingDeviation,
+                        oldTier = matchedExisting.currentTier,
+                        newTier = desired.tierNumber,
+                        phase3Config = phase3Config,
+                    )
+                } else {
+                    null
+                }
                 val updated = matchedExisting.copy(
                     trackId = effectiveTrackId,
                     uri = track.uri.ifBlank { matchedExisting.uri },
@@ -908,6 +1002,8 @@ class LibrarySyncEngine(
                     artistNamesSerialized = resolvedArtistsSerialized ?: matchedExisting.artistNamesSerialized,
                     currentTier = desired.tierNumber,
                     tier1Position = desired.tier1Position,
+                    elo = tierEloAdjust?.newElo ?: matchedExisting.elo,
+                    ratingDeviation = tierEloAdjust?.newRatingDeviation ?: matchedExisting.ratingDeviation,
                     updatedAt = nowMs,
                 )
 
