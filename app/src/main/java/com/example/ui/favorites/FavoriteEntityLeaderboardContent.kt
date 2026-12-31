@@ -910,12 +910,14 @@ private fun DraggableFavoriteEntityRow(
 }
 
 @Composable
-private fun FavoriteEntityDetailBottomSheet(
+fun FavoriteEntityDetailBottomSheet(
     row: RankedEntityRow,
     recentForm: TrackRecentForm? = null,
     isMutating: Boolean,
     showLocateAction: Boolean,
     canRankEntity: Boolean,
+    showRankAction: Boolean = true,
+    showAddCandidateAction: Boolean = true,
     onRankEntityClick: () -> Unit,
     onLocateClick: () -> Unit,
     onAddCandidate: () -> Unit,
@@ -959,10 +961,11 @@ private fun FavoriteEntityDetailBottomSheet(
         rankButtonTestTag = "detail_rank_entity_button",
         onRankClick = onRankEntityClick,
         showLocateAction = showLocateAction,
+        showRankAction = showRankAction,
         locateButtonTestTag = "detail_locate_entity_button",
         onLocateClick = onLocateClick,
         onDismiss = onDismiss,
-        extraFooterActions = if (!entity.inPlaylist) {
+        extraFooterActions = if (showAddCandidateAction && !entity.inPlaylist) {
             {
                 OutlinedButton(
                     onClick = {

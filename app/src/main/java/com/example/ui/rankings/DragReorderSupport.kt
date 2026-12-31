@@ -1172,11 +1172,80 @@ fun DraggableRankingTrackRow(
     )
 }
 
+data class TrackDetailSnapshot(
+    val row: RankedTrackRow,
+    val recentForm: com.example.domain.TrackRecentForm,
+    val recentBoostWindowDays: Int,
+    val earFatigueWindowDays: Int,
+)
+
+suspend fun loadTrackDetailSnapshot(
+    container: com.example.AppContainer,
+    track: com.example.data.db.TrackEloEntity,
+): TrackDetailSnapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    val tuning = container.settingsStore.current().phase3Config
+    val allTracks = container.rankerDao.getAllTracksOnce()
+    val foundIdx = allTracks.indexOfFirst { it.trackId == track.trackId }
+    val freshTrack = if (foundIdx >= 0) allTracks[foundIdx] else track
+    val globalRank = if (foundIdx >= 0) foundIdx + 1 else 1
+
+    val nowMs = System.currentTimeMillis()
+    val boostSinceMs = com.example.domain.EffectiveScoreEngine.windowStartMs(tuning.recentBoostWindowDays, nowMs)
+    val boostRows = container.rankerDao.getRecentPlayTimestampsSinceOnce(boostSinceMs)
+    var boostPlays = 0
+    var weightedBoostPlays = 0.0
+    for (playRow in boostRows) {
+        if (playRow.trackId == freshTrack.trackId) {
+            boostPlays++
+            weightedBoostPlays += com.example.domain.EffectiveScoreEngine.computePlayTimeDecayWeight(
+                playedAtMs = playRow.playedAt,
+                windowDays = tuning.recentBoostWindowDays,
+                decayRatio = tuning.timeDecayRatio,
+                nowMs = nowMs,
+            )
+        }
+    }
+
+    val fatigueSinceMs = com.example.domain.EffectiveScoreEngine.windowStartMs(tuning.earFatigueWindowDays, nowMs)
+    val fatiguePlays = container.rankerDao.getRecentPlayCountsSinceOnce(fatigueSinceMs)
+        .firstOrNull { it.trackId == freshTrack.trackId }
+        ?.recentPlays ?: 0
+
+    val breakdown = com.example.domain.EffectiveScoreEngine.compute(
+        track = freshTrack,
+        recentPlays = boostPlays,
+        tuning = tuning,
+        fatiguePlays = fatiguePlays,
+        weightedRecentPlays = weightedBoostPlays,
+    )
+
+    val logs = container.rankerDao.getRecentComparisonLogsForTrack(
+        trackId = freshTrack.trackId,
+        limit = com.example.domain.TrackFormCalculator.RECENT_FORM_WINDOW,
+    )
+    val recentForm = com.example.domain.TrackFormCalculator.fromLogs(
+        track = freshTrack,
+        logsForTrack = logs,
+    )
+
+    TrackDetailSnapshot(
+        row = RankedTrackRow(
+            globalRank = globalRank,
+            entity = freshTrack,
+            scoreBreakdown = breakdown,
+        ),
+        recentForm = recentForm,
+        recentBoostWindowDays = tuning.recentBoostWindowDays,
+        earFatigueWindowDays = tuning.earFatigueWindowDays,
+    )
+}
+
 @Composable
 fun TrackDetailBottomSheet(
     row: RankedTrackRow,
     showTierBadge: Boolean,
     showLocateAction: Boolean,
+    showRankAction: Boolean = true,
     canRankSong: Boolean = true,
     recentBoostWindowDays: Int = 180,
     earFatigueWindowDays: Int = 60,
@@ -1215,6 +1284,7 @@ fun TrackDetailBottomSheet(
         showLocateAction = showLocateAction,
         onLocateClick = onLocateClick,
         onDismiss = onDismiss,
+        showRankAction = showRankAction,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),

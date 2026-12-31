@@ -1917,6 +1917,9 @@ class SessionsViewModel(
         }
     }
 
+    suspend fun loadTrackDetailSnapshot(track: TrackEloEntity): com.example.ui.rankings.TrackDetailSnapshot =
+        com.example.ui.rankings.loadTrackDetailSnapshot(container, track)
+
     private suspend fun refreshActiveFatigueContext() {
         val tuning = container.settingsStore.current().phase3Config
         val sinceMs = EffectiveScoreEngine.windowStartMs(tuning.earFatigueWindowDays)

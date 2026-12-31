@@ -2,7 +2,8 @@ package com.example.ui.sessions
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,9 +42,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -62,6 +71,8 @@ import com.example.ui.components.StudioCard
 import com.example.ui.components.formatElo
 import com.example.ui.components.formatSignedDelta
 import com.example.ui.components.openSpotifyExternalUrl
+import com.example.ui.rankings.TrackDetailBottomSheet
+import com.example.ui.rankings.TrackDetailSnapshot
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
 import kotlin.math.roundToInt
@@ -88,10 +99,40 @@ fun PairwiseArenaView(
     onExit: () -> Unit,
     onViewRankings: () -> Unit,
     onOrderSessionList: () -> Unit = {},
+    onLoadTrackDetail: (suspend (TrackEloEntity) -> TrackDetailSnapshot?)? = null,
     modifier: Modifier = Modifier,
 ) {
     val studio = LocalStudioColors.current
     val context = LocalContext.current
+    var inspectedTrack by remember { mutableStateOf<TrackEloEntity?>(null) }
+    var detailSnapshot by remember { mutableStateOf<TrackDetailSnapshot?>(null) }
+
+    LaunchedEffect(inspectedTrack?.trackId, arena.comparisonsInRun) {
+        val target = inspectedTrack
+        if (target != null && onLoadTrackDetail != null) {
+            detailSnapshot = onLoadTrackDetail(target)
+        } else {
+            detailSnapshot = null
+        }
+    }
+
+    detailSnapshot?.let { snap ->
+        TrackDetailBottomSheet(
+            row = snap.row,
+            showTierBadge = !isSinglePlaylistMode,
+            showLocateAction = false,
+            showRankAction = false,
+            canRankSong = false,
+            recentBoostWindowDays = snap.recentBoostWindowDays,
+            earFatigueWindowDays = snap.earFatigueWindowDays,
+            recentForm = snap.recentForm,
+            onLocateClick = {},
+            onDismiss = {
+                inspectedTrack = null
+                detailSnapshot = null
+            },
+        )
+    }
 
     DisposableEffect(Unit) {
         onDispose { onStopSnippet() }
@@ -145,7 +186,11 @@ fun PairwiseArenaView(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "${arena.comparisonsInRun} votes recorded · Tap your preferred track",
+                        text = if (onLoadTrackDetail != null) {
+                            "${arena.comparisonsInRun} votes · Tap to pick · Hold for details"
+                        } else {
+                            "${arena.comparisonsInRun} votes recorded · Tap your preferred track"
+                        },
                         style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -308,6 +353,7 @@ fun PairwiseArenaView(
                     snippetProgress = snippetState.progressFor(matchup.trackA.trackId),
                     onToggleSnippet = { onToggleSnippet(matchup.trackA) },
                     onSelect = { onVote(ComparisonOutcome.WINNER_A) },
+                    onInspect = onLoadTrackDetail?.let { { inspectedTrack = matchup.trackA } },
                     onOpenSpotify = { openTrackInSpotify(context, matchup.trackA) },
                     testTag = "arena_pick_track_a",
                 )
@@ -345,6 +391,7 @@ fun PairwiseArenaView(
                     snippetProgress = snippetState.progressFor(matchup.trackB.trackId),
                     onToggleSnippet = { onToggleSnippet(matchup.trackB) },
                     onSelect = { onVote(ComparisonOutcome.WINNER_B) },
+                    onInspect = onLoadTrackDetail?.let { { inspectedTrack = matchup.trackB } },
                     onOpenSpotify = { openTrackInSpotify(context, matchup.trackB) },
                     testTag = "arena_pick_track_b",
                 )
@@ -426,6 +473,7 @@ fun PairwiseArenaView(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MatchupTrackCard(
     label: String,
@@ -441,10 +489,12 @@ private fun MatchupTrackCard(
     snippetProgress: Float,
     onToggleSnippet: () -> Unit,
     onSelect: () -> Unit,
+    onInspect: (() -> Unit)? = null,
     onOpenSpotify: () -> Unit,
     testTag: String,
 ) {
     val studio = LocalStudioColors.current
+    val haptic = LocalHapticFeedback.current
     val isOverplayed = recentPlays > overplayThreshold && overplayLossShieldPct > 0.0
     val isLocalTrack = track.uri.startsWith("spotify:local:") || track.trackId.startsWith("local:")
     val isAudioActive = isSnippetPlaying || isSnippetLoading
@@ -458,7 +508,16 @@ private fun MatchupTrackCard(
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onSelect)
+            .clip(MaterialTheme.shapes.large)
+            .combinedClickable(
+                onClick = onSelect,
+                onLongClick = onInspect?.let { inspect ->
+                    {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        inspect()
+                    }
+                },
+            )
             .testTag(testTag),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {

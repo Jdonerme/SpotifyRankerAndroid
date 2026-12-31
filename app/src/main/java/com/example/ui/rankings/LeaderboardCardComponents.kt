@@ -318,6 +318,7 @@ fun LeaderboardDetailSheetShell(
     showLocateAction: Boolean,
     onLocateClick: () -> Unit,
     onDismiss: () -> Unit,
+    showRankAction: Boolean = true,
     locateButtonTestTag: String? = null,
     extraFooterActions: (@Composable ColumnScope.() -> Unit)? = null,
     metricsContent: @Composable ColumnScope.() -> Unit,
@@ -377,28 +378,30 @@ fun LeaderboardDetailSheetShell(
                 paragraphs = infoBoxParagraphs,
             )
 
-            Button(
-                onClick = {
-                    onDismiss()
-                    onRankClick()
-                },
-                enabled = rankButtonEnabled,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = studio.emerald,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag(rankButtonTestTag),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.CompareArrows,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(rankButtonLabel)
+            if (showRankAction) {
+                Button(
+                    onClick = {
+                        onDismiss()
+                        onRankClick()
+                    },
+                    enabled = rankButtonEnabled,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = studio.emerald,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag(rankButtonTestTag),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CompareArrows,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(rankButtonLabel)
+                }
             }
 
             if (showLocateAction) {

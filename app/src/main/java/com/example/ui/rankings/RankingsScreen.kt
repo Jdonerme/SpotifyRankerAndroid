@@ -195,6 +195,7 @@ fun RankingsScreen(
                     onUndoCompleted = { favoriteEntitiesViewModel.undoCompletedBinarySearch() },
                     onDoneLocate = { favoriteEntitiesViewModel.finishBinarySearchAndLocate() },
                     onCancel = { favoriteEntitiesViewModel.cancelBinarySearch() },
+                    onLoadEntityDetail = { favoriteEntitiesViewModel.loadEntityDetailSnapshot(it) },
                     modifier = modifier,
                 )
                 return
@@ -248,6 +249,7 @@ fun RankingsScreen(
                 onCancel = { viewModel.cancelBinarySearch() },
                 onToggleSnippet = { viewModel.toggleTrackSnippet(it) },
                 onStopSnippet = { viewModel.stopTrackSnippet() },
+                onLoadTrackDetail = { viewModel.loadTrackDetailSnapshot(it) },
                 modifier = modifier,
             )
             return

@@ -261,7 +261,43 @@ data class FavoriteEntitiesUiState(
             )
         }
     }
+
+    fun unfilteredEntityRow(entity: FavoriteEntityElo): RankedEntityRow {
+        val type = entity.type
+        val topMap = if (type == FavoriteEntityType.ALBUM) albumTopSongsByKey else artistTopSongsByKey
+        val metricsMap = metricsFor(type)
+        val sorted = entitiesFor(type).sortedWith(
+            compareByDescending<FavoriteEntityElo> { it.elo }
+                .thenBy { it.displayName.lowercase(Locale.US) },
+        )
+        val foundIdx = sorted.indexOfFirst { it.entityKey == entity.entityKey }
+        val freshEntity = if (foundIdx >= 0) sorted[foundIdx] else entity
+        val globalRank = if (foundIdx >= 0) foundIdx + 1 else 1
+        val fallbackMetrics = if (type == FavoriteEntityType.ALBUM) {
+            EntityScoreCalculator.computeAlbumMetrics(
+                rankedSongCount = freshEntity.rankedSongCount,
+                avgSongElo = freshEntity.avgSongElo,
+                totalAlbumTracks = freshEntity.totalAlbumTracks,
+            )
+        } else {
+            EntityScoreCalculator.computeArtistMetrics(
+                rankedSongCount = freshEntity.rankedSongCount,
+                avgSongElo = freshEntity.avgSongElo,
+            )
+        }
+        return RankedEntityRow(
+            globalRank = globalRank,
+            entity = freshEntity,
+            topSongTitles = topMap[freshEntity.entityKey].orEmpty(),
+            scoreMetrics = metricsMap[freshEntity.entityKey] ?: fallbackMetrics,
+        )
+    }
 }
+
+data class EntityDetailSnapshot(
+    val row: RankedEntityRow,
+    val recentForm: TrackRecentForm,
+)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class FavoriteEntitiesViewModel(
@@ -1548,6 +1584,12 @@ class FavoriteEntitiesViewModel(
             val logs = container.rankerDao.getEntityComparisonLogsForKey(entity.entityKey)
             TrackFormCalculator.fromEntityLogs(entity = entity, logsForEntity = logs)
         }
+
+    suspend fun loadEntityDetailSnapshot(entity: FavoriteEntityElo): EntityDetailSnapshot {
+        val row = uiState.value.unfilteredEntityRow(entity)
+        val form = loadEntityRecentForm(row.entity)
+        return EntityDetailSnapshot(row = row, recentForm = form)
+    }
 
     fun manualAddCandidateToPlaylist(entity: FavoriteEntityElo) {
         if (isMutatingSuggestion.value) return

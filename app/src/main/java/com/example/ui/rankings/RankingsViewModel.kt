@@ -1865,6 +1865,9 @@ class RankingsViewModel(
         }
     }
 
+    suspend fun loadTrackDetailSnapshot(track: TrackEloEntity): TrackDetailSnapshot =
+        com.example.ui.rankings.loadTrackDetailSnapshot(container, track)
+
     suspend fun loadTrackRecentForm(track: TrackEloEntity): com.example.domain.TrackRecentForm =
         withContext(Dispatchers.IO) {
             val logs = container.rankerDao.getRecentComparisonLogsForTrack(

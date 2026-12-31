@@ -2,8 +2,9 @@ package com.example.ui.favorites
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,10 +42,17 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,6 +79,7 @@ fun EntityPairwiseArenaView(
     onUndo: () -> Unit,
     onSwitchScope: (EntityCompareScope) -> Unit,
     onExit: () -> Unit,
+    onLoadEntityDetail: (suspend (FavoriteEntityElo) -> EntityDetailSnapshot?)? = null,
 ) {
     BackHandler(onBack = onExit)
 
@@ -78,6 +87,36 @@ fun EntityPairwiseArenaView(
     val activeType = arena.activeType ?: FavoriteEntityType.ALBUM
     val isAlbum = activeType == FavoriteEntityType.ALBUM
     val matchup = arena.currentMatchup
+    var inspectedEntity by remember { mutableStateOf<FavoriteEntityElo?>(null) }
+    var detailSnapshot by remember { mutableStateOf<EntityDetailSnapshot?>(null) }
+
+    LaunchedEffect(inspectedEntity?.entityKey, arena.comparisonsInRun) {
+        val target = inspectedEntity
+        if (target != null && onLoadEntityDetail != null) {
+            detailSnapshot = onLoadEntityDetail(target)
+        } else {
+            detailSnapshot = null
+        }
+    }
+
+    detailSnapshot?.let { snap ->
+        FavoriteEntityDetailBottomSheet(
+            row = snap.row,
+            recentForm = snap.recentForm,
+            isMutating = false,
+            showLocateAction = false,
+            canRankEntity = false,
+            showRankAction = false,
+            showAddCandidateAction = false,
+            onRankEntityClick = {},
+            onLocateClick = {},
+            onAddCandidate = {},
+            onDismiss = {
+                inspectedEntity = null
+                detailSnapshot = null
+            },
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -122,7 +161,11 @@ fun EntityPairwiseArenaView(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "${com.example.ui.rankings.formatMatchCountLabel(arena.comparisonsInRun)} this run · Tap the stronger ${activeType.singularLabel.lowercase()}",
+                            text = if (onLoadEntityDetail != null) {
+                                "${com.example.ui.rankings.formatMatchCountLabel(arena.comparisonsInRun)} this run · Tap to pick · Hold for details"
+                            } else {
+                                "${com.example.ui.rankings.formatMatchCountLabel(arena.comparisonsInRun)} this run · Tap the stronger ${activeType.singularLabel.lowercase()}"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -275,6 +318,7 @@ fun EntityPairwiseArenaView(
                         topSongs = arena.topSongsA,
                         slotBadge = "A",
                         onClick = { onVote(ComparisonOutcome.WINNER_A) },
+                        onInspect = onLoadEntityDetail?.let { { inspectedEntity = matchup.entityA } },
                         modifier = Modifier.testTag("entity_arena_card_a"),
                     )
 
@@ -301,6 +345,7 @@ fun EntityPairwiseArenaView(
                         topSongs = arena.topSongsB,
                         slotBadge = "B",
                         onClick = { onVote(ComparisonOutcome.WINNER_B) },
+                        onInspect = onLoadEntityDetail?.let { { inspectedEntity = matchup.entityB } },
                         modifier = Modifier.testTag("entity_arena_card_b"),
                     )
                 }
@@ -378,7 +423,7 @@ fun EntityPairwiseArenaView(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun EntityDuelCard(
     entity: FavoriteEntityElo,
@@ -386,9 +431,11 @@ private fun EntityDuelCard(
     topSongs: List<String>,
     slotBadge: String,
     onClick: () -> Unit,
+    onInspect: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val studio = LocalStudioColors.current
+    val haptic = LocalHapticFeedback.current
     val isAlbum = entity.type == FavoriteEntityType.ALBUM
     val artShape = if (isAlbum) RoundedCornerShape(10.dp) else RoundedCornerShape(22.dp)
     val badgeColor = if (entity.inPlaylist) studio.emerald else studio.sky
@@ -407,7 +454,16 @@ private fun EntityDuelCard(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 132.dp)
-            .clickable(onClick = onClick),
+            .clip(MaterialTheme.shapes.large)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onInspect?.let { inspect ->
+                    {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        inspect()
+                    }
+                },
+            ),
     ) {
         Column(
             modifier = Modifier

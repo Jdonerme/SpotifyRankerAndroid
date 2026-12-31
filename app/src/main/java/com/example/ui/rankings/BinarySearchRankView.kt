@@ -5,8 +5,9 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,12 +51,19 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -128,6 +136,7 @@ fun BinarySearchRankView(
     onCancel: () -> Unit,
     onToggleSnippet: (TrackEloEntity) -> Unit = {},
     onStopSnippet: () -> Unit = {},
+    onLoadTrackDetail: (suspend (TrackEloEntity) -> TrackDetailSnapshot?)? = null,
     modifier: Modifier = Modifier,
 ) {
     DisposableEffect(Unit) {
@@ -136,6 +145,35 @@ fun BinarySearchRankView(
 
     val session = state.session
     val result = state.completionResult
+    var inspectedTrack by remember { mutableStateOf<TrackEloEntity?>(null) }
+    var detailSnapshot by remember { mutableStateOf<TrackDetailSnapshot?>(null) }
+
+    LaunchedEffect(inspectedTrack?.trackId, session?.steps?.size) {
+        val target = inspectedTrack
+        if (target != null && onLoadTrackDetail != null) {
+            detailSnapshot = onLoadTrackDetail(target)
+        } else {
+            detailSnapshot = null
+        }
+    }
+
+    detailSnapshot?.let { snap ->
+        TrackDetailBottomSheet(
+            row = snap.row,
+            showTierBadge = showTierBadge,
+            showLocateAction = false,
+            showRankAction = false,
+            canRankSong = false,
+            recentBoostWindowDays = snap.recentBoostWindowDays,
+            earFatigueWindowDays = snap.earFatigueWindowDays,
+            recentForm = snap.recentForm,
+            onLocateClick = {},
+            onDismiss = {
+                inspectedTrack = null
+                detailSnapshot = null
+            },
+        )
+    }
 
     val targetCard = session?.let {
         BinarySearchCardModel(
@@ -200,6 +238,16 @@ fun BinarySearchRankView(
         snippetState = snippetState,
         onToggleTargetSnippet = session?.target?.let { target -> { onToggleSnippet(target) } },
         onToggleChallengerSnippet = session?.currentChallenger?.let { ch -> { onToggleSnippet(ch) } },
+        onInspectTarget = if (onLoadTrackDetail != null && session?.target != null) {
+            { inspectedTrack = session.target }
+        } else {
+            null
+        },
+        onInspectChallenger = if (onLoadTrackDetail != null && session?.currentChallenger != null) {
+            { inspectedTrack = session.currentChallenger }
+        } else {
+            null
+        },
         onVote = onVote,
         onSkip = onSkip,
         onUndoStep = onUndoStep,
@@ -225,10 +273,41 @@ fun EntityBinarySearchRankView(
     onUndoCompleted: () -> Unit,
     onDoneLocate: () -> Unit,
     onCancel: () -> Unit,
+    onLoadEntityDetail: (suspend (FavoriteEntityElo) -> com.example.ui.favorites.EntityDetailSnapshot?)? = null,
     modifier: Modifier = Modifier,
 ) {
     val session = state.session
     val result = state.completionResult
+    var inspectedEntity by remember { mutableStateOf<FavoriteEntityElo?>(null) }
+    var detailSnapshot by remember { mutableStateOf<com.example.ui.favorites.EntityDetailSnapshot?>(null) }
+
+    LaunchedEffect(inspectedEntity?.entityKey, session?.steps?.size) {
+        val target = inspectedEntity
+        if (target != null && onLoadEntityDetail != null) {
+            detailSnapshot = onLoadEntityDetail(target)
+        } else {
+            detailSnapshot = null
+        }
+    }
+
+    detailSnapshot?.let { snap ->
+        com.example.ui.favorites.FavoriteEntityDetailBottomSheet(
+            row = snap.row,
+            recentForm = snap.recentForm,
+            isMutating = false,
+            showLocateAction = false,
+            canRankEntity = false,
+            showRankAction = false,
+            showAddCandidateAction = false,
+            onRankEntityClick = {},
+            onLocateClick = {},
+            onAddCandidate = {},
+            onDismiss = {
+                inspectedEntity = null
+                detailSnapshot = null
+            },
+        )
+    }
     val entityType = session?.target?.type ?: result?.targetAfter?.type ?: FavoriteEntityType.ALBUM
     val kindSingular = entityType.singularLabel
     val artKind = if (entityType == FavoriteEntityType.ALBUM) {
@@ -331,6 +410,16 @@ fun EntityBinarySearchRankView(
         canSkip = session?.canSkipChallenger == true,
         canUndoStep = state.canUndoStep,
         canUndoCompleted = state.lastCompletedUndoSnapshot != null,
+        onInspectTarget = if (onLoadEntityDetail != null && session?.target != null) {
+            { inspectedEntity = session.target }
+        } else {
+            null
+        },
+        onInspectChallenger = if (onLoadEntityDetail != null && session?.currentChallenger != null) {
+            { inspectedEntity = session.currentChallenger }
+        } else {
+            null
+        },
         onVote = onVote,
         onSkip = onSkip,
         onUndoStep = onUndoStep,
@@ -362,6 +451,8 @@ private fun SharedBinarySearchRankView(
     snippetState: SnippetPlaybackState? = null,
     onToggleTargetSnippet: (() -> Unit)? = null,
     onToggleChallengerSnippet: (() -> Unit)? = null,
+    onInspectTarget: (() -> Unit)? = null,
+    onInspectChallenger: (() -> Unit)? = null,
     onVote: (BinarySearchVote) -> Unit,
     onSkip: () -> Unit,
     onUndoStep: () -> Unit,
@@ -549,7 +640,11 @@ private fun SharedBinarySearchRankView(
                 }
 
                 Text(
-                    text = "Which $lowerKind do you prefer right now?",
+                    text = if (onInspectTarget != null || onInspectChallenger != null) {
+                        "Which $lowerKind do you prefer right now? Hold a card for details."
+                    } else {
+                        "Which $lowerKind do you prefer right now?"
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -563,6 +658,7 @@ private fun SharedBinarySearchRankView(
                     snippetState = snippetState,
                     onToggleSnippet = onToggleTargetSnippet,
                     onSelect = { onVote(BinarySearchVote.PREFER_TARGET) },
+                    onInspect = onInspectTarget,
                     onOpenSpotify = targetCard.openSpotifyUrl?.let { url ->
                         { openSpotifyUrlExternal(context, url) }
                     },
@@ -596,6 +692,7 @@ private fun SharedBinarySearchRankView(
                     snippetState = snippetState,
                     onToggleSnippet = onToggleChallengerSnippet,
                     onSelect = { onVote(BinarySearchVote.PREFER_CHALLENGER) },
+                    onInspect = onInspectChallenger,
                     onOpenSpotify = challengerCard.openSpotifyUrl?.let { url ->
                         { openSpotifyUrlExternal(context, url) }
                     },
@@ -728,6 +825,7 @@ private fun BinarySearchArtwork(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BinarySearchCandidateCard(
     badgeText: String,
@@ -737,10 +835,12 @@ private fun BinarySearchCandidateCard(
     snippetState: SnippetPlaybackState?,
     onToggleSnippet: (() -> Unit)?,
     onSelect: () -> Unit,
+    onInspect: (() -> Unit)? = null,
     onOpenSpotify: (() -> Unit)?,
     testTag: String,
 ) {
     val studio = LocalStudioColors.current
+    val haptic = LocalHapticFeedback.current
     val previewId = model.previewTrackId
     val canShowSnippet = previewId != null && !model.isLocalTrack && snippetState != null && onToggleSnippet != null
     val isSnippetPlaying = previewId != null && snippetState?.isTrackPlaying(previewId) == true
@@ -759,7 +859,16 @@ private fun BinarySearchCandidateCard(
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onSelect)
+            .clip(MaterialTheme.shapes.large)
+            .combinedClickable(
+                onClick = onSelect,
+                onLongClick = onInspect?.let { inspect ->
+                    {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        inspect()
+                    }
+                },
+            )
             .testTag(testTag),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {

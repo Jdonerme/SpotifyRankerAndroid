@@ -103,6 +103,7 @@ fun SessionsScreen(
             onUndo = { favoriteEntitiesViewModel.undoLastEntityVote() },
             onSwitchScope = { favoriteEntitiesViewModel.switchArenaScope(it) },
             onExit = { favoriteEntitiesViewModel.exitArena() },
+            onLoadEntityDetail = { favoriteEntitiesViewModel.loadEntityDetailSnapshot(it) },
         )
         return
     }
@@ -129,6 +130,7 @@ fun SessionsScreen(
                     onNavigateToRankings(RankingCategoryTab.SONGS)
                 },
                 onOrderSessionList = { viewModel.startPostSessionReorder() },
+                onLoadTrackDetail = { viewModel.loadTrackDetailSnapshot(it) },
                 modifier = modifier,
             )
             return
