@@ -18,6 +18,7 @@ data class NormalizedTrack(
     val albumId: String? = null,
     val albumTotalTracks: Int? = null,
     val albumType: String = "",
+    val releaseYear: Int? = null,
     val albumImageUrl: String? = null,
     val spotifyUrl: String? = null,
     val uri: String,
@@ -40,6 +41,7 @@ data class SpotifyAlbumDto(
     val name: String? = null,
     @Json(name = "album_type") val albumType: String? = null,
     @Json(name = "total_tracks") val totalTracks: Int? = null,
+    @Json(name = "release_date") val releaseDate: String? = null,
     val artists: List<SpotifyArtistDto>? = null,
     val images: List<SpotifyImageDto>? = null,
 )

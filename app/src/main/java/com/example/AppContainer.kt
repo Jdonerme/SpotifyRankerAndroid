@@ -130,6 +130,9 @@ class AppContainer(context: Context) {
     val snippetAudioPlayer: com.example.ui.components.SnippetAudioPlayer =
         com.example.ui.components.SnippetAudioPlayer(appContext, trackPreviewResolver)
 
+    val genreMetadataResolver: com.example.domain.GenreMetadataResolver =
+        com.example.domain.GenreMetadataResolver(appContext, okHttpClient, rankerDao)
+
     val apiClient: SpotifyApiClient = SpotifyApiClient(
         okHttpClient = okHttpClient,
         moshi = moshi,

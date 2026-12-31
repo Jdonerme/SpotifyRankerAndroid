@@ -1,0 +1,628 @@
+package com.example.domain
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import com.example.data.db.RankerDao
+import com.example.data.db.TrackEloEntity
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+
+data class MetadataEnrichmentState(
+    val isRunning: Boolean = false,
+    val processedBuckets: Int = 0,
+    val totalBuckets: Int = 0,
+    val taggedTracksInRun: Int = 0,
+    val releaseYearsFoundInRun: Int = 0,
+    val includeMusicBrainz: Boolean = false,
+    val statusMessage: String? = null,
+    val isError: Boolean = false,
+)
+
+/**
+ * Resolves song/album genres and release years without relying on Spotify's restricted
+ * Development Mode artist-genre endpoint:
+ * 1. **Deezer Public API** (`track/isrc:{isrc}` → `album/{id}` genres + `release_date`),
+ *    deduplicated per album bucket so an entire LP takes 1–2 lightweight requests.
+ * 2. **iTunes Search API** (`primaryGenreName` + `releaseDate`), cleanly paced as a
+ *    cross-reference / fallback whenever Deezer misses or only returns generic categories.
+ * 3. **MusicBrainz WS/2** (opt-in toggle): community-voted artist sub-genres at 1 req/sec
+ *    with a proper User-Agent header, cached per unique primary artist.
+ * 4. **Canonical Taxonomy Normalization + Manual Override Lock**: merges vendor synonyms
+ *    (e.g. "Rap/Hip Hop" & "Hip-Hop/Rap" → "Hip-Hop / Rap") and never overwrites tracks
+ *    where `genresManualOverride == true`.
+ */
+class GenreMetadataResolver(
+    private val appContext: Context,
+    baseClient: OkHttpClient,
+    private val rankerDao: RankerDao,
+) {
+    private val httpClient: OkHttpClient = baseClient.newBuilder()
+        .connectTimeout(7, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(7, TimeUnit.SECONDS)
+        .build()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var activeJob: Job? = null
+
+    private val _state = MutableStateFlow(MetadataEnrichmentState())
+    val state: StateFlow<MetadataEnrichmentState> = _state.asStateFlow()
+
+    private val deezerAlbumGenresCache = ConcurrentHashMap<Long, List<String>>()
+    private val artistMusicBrainzCache = ConcurrentHashMap<String, List<String>>()
+
+    @Volatile
+    private var lastItunesCallMs: Long = 0L
+
+    @Volatile
+    private var lastMusicBrainzCallMs: Long = 0L
+
+    fun startEnrichment(
+        includeMusicBrainz: Boolean = false,
+        forceRefreshUnlocked: Boolean = false,
+    ) {
+        if (_state.value.isRunning) return
+        activeJob = scope.launch {
+            runEnrichment(
+                includeMusicBrainz = includeMusicBrainz,
+                forceRefreshUnlocked = forceRefreshUnlocked,
+            )
+        }
+    }
+
+    fun cancelEnrichment() {
+        activeJob?.cancel()
+        activeJob = null
+        _state.update {
+            if (it.isRunning) {
+                it.copy(
+                    isRunning = false,
+                    statusMessage = "Paused metadata fetch (${it.taggedTracksInRun} tracks tagged so far).",
+                    isError = false,
+                )
+            } else {
+                it
+            }
+        }
+    }
+
+    suspend fun saveManualGenres(
+        trackId: String,
+        genres: List<String>,
+        applyToArtist: Boolean,
+    ): Int = withContext(Dispatchers.IO) {
+        val target = rankerDao.getTrackById(trackId) ?: return@withContext 0
+        val normalized = normalizeGenreList(genres, allowCustom = true)
+        val encoded = TrackEloEntity.encodeGenres(normalized)
+        val nowMs = System.currentTimeMillis()
+        if (!applyToArtist) {
+            rankerDao.updateTrackManualGenres(
+                trackId = trackId,
+                genresSerialized = encoded,
+                manualOverride = true,
+                enrichedAt = nowMs,
+            )
+            1
+        } else {
+            val targetPrimary = FavoriteEntityNormalizer.extractCreditedArtists(target)
+                .firstOrNull()
+                ?.let { FavoriteEntityNormalizer.canonicalArtistKey(it) }
+                ?: FavoriteEntityNormalizer.canonicalArtistKey(target.artist)
+            val allTracks = rankerDao.getAllTracksOnce()
+            val matchingIds = allTracks
+                .filter { candidate ->
+                    val candidatePrimary = FavoriteEntityNormalizer.extractCreditedArtists(candidate)
+                        .firstOrNull()
+                        ?.let { FavoriteEntityNormalizer.canonicalArtistKey(it) }
+                        ?: FavoriteEntityNormalizer.canonicalArtistKey(candidate.artist)
+                    candidatePrimary == targetPrimary
+                }
+                .map { it.trackId }
+            if (matchingIds.isEmpty()) return@withContext 0
+            rankerDao.updateTracksManualGenresChunked(
+                trackIds = matchingIds,
+                genresSerialized = encoded,
+                manualOverride = true,
+                enrichedAt = nowMs,
+            )
+            matchingIds.size
+        }
+    }
+
+    private suspend fun runEnrichment(
+        includeMusicBrainz: Boolean,
+        forceRefreshUnlocked: Boolean,
+    ) {
+        if (!hasInternetConnection(appContext)) {
+            _state.value = MetadataEnrichmentState(
+                isRunning = false,
+                includeMusicBrainz = includeMusicBrainz,
+                statusMessage = "Offline — connect to the internet to fetch genres and release years.",
+                isError = true,
+            )
+            return
+        }
+
+        val allTracks = runCatching { rankerDao.getAllTracksOnce() }.getOrDefault(emptyList())
+        val eligible = allTracks.filter { track ->
+            val needsGenres = !track.genresManualOverride &&
+                (forceRefreshUnlocked || (track.parsedGenres().isEmpty() && track.genreEnrichedAt == null))
+            val needsYear = track.releaseYear == null && (forceRefreshUnlocked || track.genreEnrichedAt == null)
+            needsGenres || needsYear
+        }
+
+        if (eligible.isEmpty()) {
+            _state.value = MetadataEnrichmentState(
+                isRunning = false,
+                includeMusicBrainz = includeMusicBrainz,
+                statusMessage = "All library songs are already checked for genres and release years.",
+                isError = false,
+            )
+            return
+        }
+
+        // Deduplicate by album bucket (or trackId if album metadata is missing) so multi-track
+        // albums only need 1–2 API calls instead of querying every track individually.
+        val buckets = LinkedHashMap<String, MutableList<TrackEloEntity>>()
+        for (track in eligible) {
+            val albumKey = FavoriteEntityNormalizer.canonicalAlbumKeyForTrack(track)
+                ?: "track:${track.trackId}"
+            buckets.getOrPut(albumKey) { mutableListOf() }.add(track)
+        }
+
+        val bucketList = buckets.values.toList()
+        val totalBuckets = bucketList.size
+        var processed = 0
+        var taggedTracks = 0
+        var yearsFound = 0
+
+        _state.value = MetadataEnrichmentState(
+            isRunning = true,
+            processedBuckets = 0,
+            totalBuckets = totalBuckets,
+            taggedTracksInRun = 0,
+            releaseYearsFoundInRun = 0,
+            includeMusicBrainz = includeMusicBrainz,
+            statusMessage = "Fetching genres & release years for $totalBuckets albums…",
+            isError = false,
+        )
+
+        try {
+            val pendingUpdates = ArrayList<TrackEloEntity>()
+            for (group in bucketList) {
+                if (!scope.isActive) break
+                val rep = group.firstOrNull { !it.isrc.isNullOrBlank() } ?: group.first()
+                val lookup = resolveBucketMetadata(rep, includeMusicBrainz = includeMusicBrainz)
+                val nowMs = System.currentTimeMillis()
+
+                for (track in group) {
+                    val existingGenres = track.parsedGenres()
+                    val mergedGenres = if (track.genresManualOverride) {
+                        existingGenres
+                    } else if (lookup.genres.isNotEmpty()) {
+                        normalizeGenreList(lookup.genres + existingGenres, allowCustom = false)
+                    } else {
+                        existingGenres
+                    }
+                    val nextYear = track.releaseYear ?: lookup.releaseYear
+                    if (!track.genresManualOverride && mergedGenres.size > existingGenres.size) {
+                        taggedTracks++
+                    }
+                    if (track.releaseYear == null && nextYear != null) {
+                        yearsFound++
+                    }
+                    pendingUpdates.add(
+                        track.copy(
+                            genresSerialized = TrackEloEntity.encodeGenres(mergedGenres),
+                            genreEnrichedAt = nowMs,
+                            releaseYear = nextYear,
+                        ),
+                    )
+                }
+
+                processed++
+                if (pendingUpdates.size >= 16 || processed == totalBuckets) {
+                    val batch = pendingUpdates.toList()
+                    pendingUpdates.clear()
+                    runCatching { rankerDao.upsertTracks(batch) }
+                }
+
+                _state.update {
+                    it.copy(
+                        processedBuckets = processed,
+                        totalBuckets = totalBuckets,
+                        taggedTracksInRun = taggedTracks,
+                        releaseYearsFoundInRun = yearsFound,
+                        statusMessage = "Processed $processed/$totalBuckets albums ($taggedTracks songs tagged)…",
+                    )
+                }
+            }
+
+            _state.update {
+                it.copy(
+                    isRunning = false,
+                    processedBuckets = processed,
+                    totalBuckets = totalBuckets,
+                    taggedTracksInRun = taggedTracks,
+                    releaseYearsFoundInRun = yearsFound,
+                    statusMessage = "Done! Tagged $taggedTracks song${if (taggedTracks == 1) "" else "s"} & $yearsFound release year${if (yearsFound == 1) "" else "s"}.",
+                    isError = false,
+                )
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Exception) {
+            _state.update {
+                it.copy(
+                    isRunning = false,
+                    statusMessage = err.message ?: "Metadata fetch interrupted after $processed/$totalBuckets albums.",
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    private data class BucketMetadataResult(
+        val genres: List<String>,
+        val releaseYear: Int?,
+    )
+
+    private suspend fun resolveBucketMetadata(
+        rep: TrackEloEntity,
+        includeMusicBrainz: Boolean,
+    ): BucketMetadataResult {
+        val collectedGenres = LinkedHashSet<String>()
+        var year: Int? = rep.releaseYear
+
+        // 1. Deezer exact ISRC lookup → album genres + release_date
+        val cleanIsrc = rep.isrc?.trim()?.uppercase(Locale.US)?.takeIf { it.length in 10..15 }
+        var deezerAlbumId: Long? = null
+        if (cleanIsrc != null) {
+            val trackJson = fetchJson("https://api.deezer.com/track/isrc:${urlEncode(cleanIsrc)}")
+            if (trackJson != null) {
+                if (year == null) {
+                    year = TrackEloEntity.parseReleaseYear(trackJson.optString("release_date"))
+                }
+                deezerAlbumId = trackJson.optJSONObject("album")?.optLong("id", 0L)?.takeIf { it > 0L }
+            }
+        }
+
+        // Fallback to Deezer search when ISRC is absent/unmatched
+        if (deezerAlbumId == null) {
+            val primaryArtist = VersionDuplicateDetector.normalizePrimaryArtist(rep.artist)
+                .ifBlank { rep.artist.trim() }
+            val baseTitle = VersionDuplicateDetector.normalizeBaseTitle(rep.title)
+                .ifBlank { rep.title.trim() }
+            if (primaryArtist.isNotBlank() && baseTitle.isNotBlank()) {
+                val query = urlEncode("artist:\"$primaryArtist\" track:\"$baseTitle\"")
+                val searchJson = fetchJson("https://api.deezer.com/search?q=$query&limit=3")
+                val data = searchJson?.optJSONArray("data")
+                if (data != null && data.length() > 0) {
+                    val first = data.optJSONObject(0)
+                    deezerAlbumId = first?.optJSONObject("album")?.optLong("id", 0L)?.takeIf { it > 0L }
+                }
+            }
+        }
+
+        if (deezerAlbumId != null) {
+            val cached = deezerAlbumGenresCache[deezerAlbumId]
+            if (cached != null) {
+                collectedGenres.addAll(cached)
+            } else {
+                val albumJson = fetchJson("https://api.deezer.com/album/$deezerAlbumId")
+                if (albumJson != null) {
+                    if (year == null) {
+                        year = TrackEloEntity.parseReleaseYear(albumJson.optString("release_date"))
+                    }
+                    val parsed = parseDeezerAlbumGenres(albumJson)
+                    deezerAlbumGenresCache[deezerAlbumId] = parsed
+                    collectedGenres.addAll(parsed)
+                }
+            }
+        }
+
+        // 2. iTunes Search cross-reference whenever Deezer found no usable genre or no year
+        if (collectedGenres.isEmpty() || year == null) {
+            val itunes = fetchItunesMetadata(rep)
+            if (itunes != null) {
+                collectedGenres.addAll(itunes.genres)
+                if (year == null) year = itunes.releaseYear
+            }
+        }
+
+        // 3. Optional MusicBrainz community sub-genres (1 req/sec, cached per primary artist)
+        if (includeMusicBrainz) {
+            val primaryArtist = FavoriteEntityNormalizer.extractCreditedArtists(rep)
+                .firstOrNull()
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: rep.artist.trim()
+            if (primaryArtist.isNotEmpty()) {
+                val artistKey = FavoriteEntityNormalizer.canonicalArtistKey(primaryArtist)
+                val cachedMb = artistMusicBrainzCache[artistKey]
+                if (cachedMb != null) {
+                    collectedGenres.addAll(cachedMb)
+                } else {
+                    val mbGenres = fetchMusicBrainzArtistGenres(primaryArtist)
+                    artistMusicBrainzCache[artistKey] = mbGenres
+                    collectedGenres.addAll(mbGenres)
+                }
+            }
+        }
+
+        return BucketMetadataResult(
+            genres = normalizeGenreList(collectedGenres, allowCustom = false),
+            releaseYear = year,
+        )
+    }
+
+    private fun parseDeezerAlbumGenres(albumJson: JSONObject): List<String> {
+        val raw = mutableListOf<String>()
+        val genresObj = albumJson.optJSONObject("genres")
+        val arr = genresObj?.optJSONArray("data")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val name = arr.optJSONObject(i)?.optString("name")?.trim().orEmpty()
+                if (name.isNotEmpty()) raw.add(name)
+            }
+        }
+        return normalizeGenreList(raw, allowCustom = false)
+    }
+
+    private suspend fun fetchItunesMetadata(track: TrackEloEntity): BucketMetadataResult? {
+        val primaryArtist = VersionDuplicateDetector.normalizePrimaryArtist(track.artist)
+            .ifBlank { track.artist.trim() }
+        val baseTitle = VersionDuplicateDetector.normalizeBaseTitle(track.title)
+            .ifBlank { track.title.trim() }
+        if (primaryArtist.isBlank() || baseTitle.isBlank()) return null
+
+        // Respect Apple's ~20 req/min guideline (min 3.05s between iTunes calls)
+        val now = System.currentTimeMillis()
+        val waitMs = (lastItunesCallMs + ITUNES_MIN_INTERVAL_MS) - now
+        if (waitMs > 0L) delay(waitMs)
+        lastItunesCallMs = System.currentTimeMillis()
+
+        val term = urlEncode("$primaryArtist $baseTitle")
+        val json = fetchJson("https://itunes.apple.com/search?term=$term&media=music&entity=song&limit=5")
+            ?: return null
+        val results = json.optJSONArray("results") ?: return null
+        if (results.length() == 0) return null
+
+        val targetArtistNorm = primaryArtist.lowercase(Locale.US)
+        var best: JSONObject? = null
+        for (i in 0 until results.length()) {
+            val item = results.optJSONObject(i) ?: continue
+            val artist = item.optString("artistName").lowercase(Locale.US)
+            if (artist.contains(targetArtistNorm) || targetArtistNorm.contains(artist)) {
+                best = item
+                break
+            }
+        }
+        val picked = best ?: results.optJSONObject(0) ?: return null
+        val genre = picked.optString("primaryGenreName").trim()
+        val year = TrackEloEntity.parseReleaseYear(picked.optString("releaseDate"))
+        val normalized = normalizeGenreList(listOf(genre), allowCustom = false)
+        return BucketMetadataResult(genres = normalized, releaseYear = year)
+    }
+
+    private suspend fun fetchMusicBrainzArtistGenres(artistName: String): List<String> {
+        val now = System.currentTimeMillis()
+        val waitMs = (lastMusicBrainzCallMs + MUSICBRAINZ_MIN_INTERVAL_MS) - now
+        if (waitMs > 0L) delay(waitMs)
+        lastMusicBrainzCallMs = System.currentTimeMillis()
+
+        val query = urlEncode("artist:\"$artistName\"")
+        val json = fetchJson(
+            url = "https://musicbrainz.org/ws/2/artist/?query=$query&fmt=json&limit=2",
+            userAgent = MUSICBRAINZ_USER_AGENT,
+        ) ?: return emptyList()
+
+        val artists = json.optJSONArray("artists") ?: return emptyList()
+        if (artists.length() == 0) return emptyList()
+        val first = artists.optJSONObject(0) ?: return emptyList()
+        val tags = first.optJSONArray("tags") ?: return emptyList()
+
+        val rankedTags = ArrayList<Pair<String, Int>>()
+        for (i in 0 until tags.length()) {
+            val tagObj = tags.optJSONObject(i) ?: continue
+            val name = tagObj.optString("name").trim()
+            val count = tagObj.optInt("count", 0)
+            if (name.isNotEmpty() && count > 0) {
+                rankedTags.add(name to count)
+            }
+        }
+        val topNames = rankedTags
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .take(5)
+        return normalizeGenreList(topNames, allowCustom = false).take(3)
+    }
+
+    private fun fetchJson(
+        url: String,
+        userAgent: String? = null,
+    ): JSONObject? {
+        return runCatching {
+            val builder = Request.Builder().url(url).get()
+            if (!userAgent.isNullOrBlank()) {
+                builder.header("User-Agent", userAgent)
+            }
+            httpClient.newCall(builder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string()?.takeIf { it.isNotBlank() } ?: return@use null
+                JSONObject(body)
+            }
+        }.getOrNull()
+    }
+
+    private fun urlEncode(value: String): String =
+        URLEncoder.encode(value, StandardCharsets.UTF_8.name())
+
+    private fun hasInternetConnection(context: Context): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return@runCatching true
+            val network = cm.activeNetwork ?: return@runCatching false
+            val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(true)
+    }
+
+    companion object {
+        private const val ITUNES_MIN_INTERVAL_MS = 3_050L
+        private const val MUSICBRAINZ_MIN_INTERVAL_MS = 1_100L
+        private const val MUSICBRAINZ_USER_AGENT = "SpotifyEloRanker/1.0 (Android; personal-library-stats)"
+
+        private val IGNORED_RAW_GENRES = setOf(
+            "all",
+            "music",
+            "unknown",
+            "misc",
+            "miscellaneous",
+            "various",
+            "other",
+            "seen live",
+            "favorites",
+            "favourite",
+            "usa",
+            "uk",
+            "american",
+            "british",
+            "english",
+            "male vocalists",
+            "female vocalists",
+        )
+
+        private val CANONICAL_GENRE_MAP = mapOf(
+            "rap/hip hop" to "Hip-Hop / Rap",
+            "hip-hop/rap" to "Hip-Hop / Rap",
+            "hip hop/rap" to "Hip-Hop / Rap",
+            "hip hop" to "Hip-Hop / Rap",
+            "hip-hop" to "Hip-Hop / Rap",
+            "rap" to "Hip-Hop / Rap",
+            "r&b/soul" to "R&B / Soul",
+            "r&b" to "R&B / Soul",
+            "contemporary r&b" to "R&B / Soul",
+            "rhythm & blues" to "R&B / Soul",
+            "soul" to "R&B / Soul",
+            "neo-soul" to "Neo-Soul",
+            "neo soul" to "Neo-Soul",
+            "electro" to "Electronic",
+            "electronic" to "Electronic",
+            "electronica" to "Electronic",
+            "dance/electronic" to "Electronic",
+            "edm" to "Electronic",
+            "dance" to "Dance / Club",
+            "house" to "House",
+            "techno" to "Techno",
+            "drum and bass" to "Drum & Bass",
+            "drum & bass" to "Drum & Bass",
+            "dnb" to "Drum & Bass",
+            "alt rock" to "Alternative",
+            "alternative rock" to "Alternative",
+            "alternative" to "Alternative",
+            "indie" to "Indie",
+            "indie rock" to "Indie Rock",
+            "indie pop" to "Indie Pop",
+            "pop" to "Pop",
+            "synth-pop" to "Synth-Pop",
+            "synthpop" to "Synth-Pop",
+            "k-pop" to "K-Pop",
+            "kpop" to "K-Pop",
+            "j-pop" to "J-Pop",
+            "jpop" to "J-Pop",
+            "rock" to "Rock",
+            "classic rock" to "Classic Rock",
+            "hard rock" to "Hard Rock",
+            "punk" to "Punk",
+            "punk rock" to "Punk",
+            "pop punk" to "Pop Punk",
+            "post-punk" to "Post-Punk",
+            "metal" to "Metal",
+            "heavy metal" to "Metal",
+            "folk" to "Folk",
+            "singer/songwriter" to "Singer-Songwriter",
+            "singer-songwriter" to "Singer-Songwriter",
+            "country" to "Country",
+            "jazz" to "Jazz",
+            "blues" to "Blues",
+            "classical" to "Classical",
+            "soundtrack" to "Soundtrack",
+            "films/games" to "Soundtrack",
+            "film soundtrack" to "Soundtrack",
+            "latin" to "Latin",
+            "reggae" to "Reggae",
+            "reggaeton" to "Reggaeton",
+            "afrobeats" to "Afrobeats",
+            "ambient" to "Ambient",
+            "shoegaze" to "Shoegaze",
+            "dream pop" to "Dream Pop",
+            "psychedelic rock" to "Psychedelic",
+            "lo-fi" to "Lo-Fi",
+            "lofi" to "Lo-Fi",
+            "funk" to "Funk",
+            "disco" to "Disco",
+            "gospel" to "Gospel",
+            "hyperpop" to "Hyperpop",
+            "trap" to "Trap",
+            "emo" to "Emo",
+        )
+
+        fun normalizeGenreName(raw: String?, allowCustom: Boolean = false): String? {
+            val cleaned = raw
+                ?.trim()
+                ?.replace(Regex("\\s+"), " ")
+                .orEmpty()
+            if (cleaned.length < 2 || cleaned.length > 36) return null
+            val lower = cleaned.lowercase(Locale.US)
+            if (!allowCustom && lower in IGNORED_RAW_GENRES) return null
+            CANONICAL_GENRE_MAP[lower]?.let { return it }
+            // Avoid noisy non-genre numeric/decade community tags from MusicBrainz unless custom
+            if (!allowCustom && lower.matches(Regex("^\\d{4}s?$"))) return null
+            return cleaned.split(' ').joinToString(" ") { word ->
+                if (word.any { it.isUpperCase() } && word.length <= 4) {
+                    word
+                } else {
+                    word.replaceFirstChar { ch ->
+                        if (ch.isLowerCase()) ch.titlecase(Locale.US) else ch.toString()
+                    }
+                }
+            }
+        }
+
+        fun normalizeGenreList(
+            rawGenres: Iterable<String?>,
+            allowCustom: Boolean = false,
+        ): List<String> {
+            val seen = LinkedHashMap<String, String>()
+            for (raw in rawGenres) {
+                val normalized = normalizeGenreName(raw, allowCustom = allowCustom) ?: continue
+                val key = normalized.lowercase(Locale.US)
+                if (key !in seen) {
+                    seen[key] = normalized
+                }
+            }
+            return seen.values.take(6).toList()
+        }
+    }
+}

@@ -43,10 +43,46 @@ data class TrackEloEntity(
     val playCount: Int = 0,
     val lastPlayedAt: Long? = null,
     val updatedAt: Long,
+    val genresSerialized: String? = null,
+    val genresManualOverride: Boolean = false,
+    val genreEnrichedAt: Long? = null,
+    val releaseYear: Int? = null,
+    val peakElo: Double? = null,
+    val peakEloAt: Long? = null,
+    val peakRank: Int? = null,
+    val peakRankAt: Long? = null,
+    val eloHistorySerialized: String? = null,
 ) {
+    fun parsedGenres(): List<String> =
+        genresSerialized
+            ?.split('\n')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.distinctBy { it.lowercase() }
+            ?: emptyList()
+
+    val effectivePeakElo: Double
+        get() = maxOf(peakElo ?: elo, elo)
+
     companion object {
         const val DEFAULT_RATING_DEVIATION = 200.0
         const val MIN_RATING_DEVIATION = 45.0
+
+        fun encodeGenres(genres: Iterable<String>): String? {
+            val clean = genres
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase() }
+                .take(8)
+            return if (clean.isEmpty()) null else clean.joinToString("\n")
+        }
+
+        fun parseReleaseYear(rawDate: String?): Int? {
+            val trimmed = rawDate?.trim().orEmpty()
+            if (trimmed.length < 4) return null
+            val year = trimmed.substring(0, 4).toIntOrNull() ?: return null
+            return year.takeIf { it in 1900..2100 }
+        }
     }
 }
 

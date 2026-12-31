@@ -1880,6 +1880,26 @@ class RankingsViewModel(
             )
         }
 
+    fun saveManualGenres(
+        trackId: String,
+        genres: List<String>,
+        applyToArtist: Boolean,
+        onComplete: (Int) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                container.genreMetadataResolver.saveManualGenres(
+                    trackId = trackId,
+                    genres = genres,
+                    applyToArtist = applyToArtist,
+                )
+            }
+            val label = if (updated == 1) "Saved manual genres." else "Updated genres on $updated songs."
+            emitTransientNotice(label)
+            onComplete(updated)
+        }
+    }
+
     private fun isSurfacedGlobally(err: Throwable): Boolean =
         container.spotifyApiStatusTracker.isAlreadySurfacedGlobally(err) ||
             container.spotifyApiStatusTracker.matchesActiveIssueMessage(err.message)

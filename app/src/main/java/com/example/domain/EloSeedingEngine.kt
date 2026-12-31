@@ -476,6 +476,12 @@ class EloSeedingEngine(
                 playCount = prior?.playCount ?: 0,
                 lastPlayedAt = prior?.lastPlayedAt,
                 updatedAt = now,
+                genresSerialized = prior?.genresSerialized,
+                genresManualOverride = prior?.genresManualOverride ?: false,
+                genreEnrichedAt = prior?.genreEnrichedAt,
+                releaseYear = draft.track.releaseYear ?: prior?.releaseYear,
+                peakElo = finalElo,
+                peakEloAt = now,
             )
         }
 
@@ -639,6 +645,12 @@ class EloSeedingEngine(
                 playCount = prior?.playCount ?: 0,
                 lastPlayedAt = prior?.lastPlayedAt,
                 updatedAt = now,
+                genresSerialized = prior?.genresSerialized,
+                genresManualOverride = prior?.genresManualOverride ?: false,
+                genreEnrichedAt = prior?.genreEnrichedAt,
+                releaseYear = track.releaseYear ?: prior?.releaseYear,
+                peakElo = baseElo,
+                peakEloAt = now,
             )
         }
 

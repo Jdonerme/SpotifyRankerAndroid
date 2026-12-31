@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Leaderboard
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.SyncAlt
@@ -93,6 +94,8 @@ import com.example.ui.favorites.FavoriteEntitySuggestionsView
 import com.example.ui.favorites.FavoriteLeaderboardSubView
 import com.example.ui.favorites.RankingCategorySubTabBar
 import com.example.ui.favorites.RankingCategoryTab
+import com.example.ui.stats.GenreEditorDialog
+import com.example.ui.stats.StatsUiState
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
 import kotlinx.coroutines.delay
@@ -122,6 +125,7 @@ fun RankingsScreen(
     var preserveHistoryChecked by remember { mutableStateOf(true) }
     var alsoSeedFavoritesChecked by remember { mutableStateOf(true) }
     var detailTrackRow by remember { mutableStateOf<RankedTrackRow?>(null) }
+    var editingGenresForTrack by remember { mutableStateOf<com.example.data.db.TrackEloEntity?>(null) }
     val triggerLibrarySync = rememberSyncActionWithNotificationPermission { viewModel.checkLibrarySync() }
 
     LaunchedEffect(resetToTopEpoch) {
@@ -416,23 +420,54 @@ fun RankingsScreen(
     }
 
     detailTrackRow?.let { selectedRow ->
-        var detailRecentForm by remember(selectedRow.entity.trackId, selectedRow.entity.matchCount) {
+        val freshRow = remember(selectedRow, state.displayedTracks) {
+            state.displayedTracks.firstOrNull { it.entity.trackId == selectedRow.entity.trackId } ?: selectedRow
+        }
+        var detailRecentForm by remember(freshRow.entity.trackId, freshRow.entity.matchCount) {
             mutableStateOf<com.example.domain.TrackRecentForm?>(null)
         }
-        LaunchedEffect(selectedRow.entity.trackId, selectedRow.entity.matchCount) {
-            detailRecentForm = viewModel.loadTrackRecentForm(selectedRow.entity)
+        LaunchedEffect(freshRow.entity.trackId, freshRow.entity.matchCount) {
+            detailRecentForm = viewModel.loadTrackRecentForm(freshRow.entity)
         }
         TrackDetailBottomSheet(
-            row = selectedRow,
+            row = freshRow,
             showTierBadge = !isSinglePlaylistMode,
             showLocateAction = isFiltered,
             canRankSong = !isDbFrozen && state.allTrackCount >= 2,
             recentBoostWindowDays = state.settings.phase3Config.recentBoostWindowDays,
             earFatigueWindowDays = state.settings.phase3Config.earFatigueWindowDays,
             recentForm = detailRecentForm,
-            onRankSongClick = { viewModel.startBinarySearchRank(selectedRow.entity.trackId) },
-            onLocateClick = { viewModel.locateTrackInFullList(selectedRow.entity.trackId) },
+            onEditGenresClick = if (!isDbFrozen) {
+                { editingGenresForTrack = freshRow.entity }
+            } else {
+                null
+            },
+            onRankSongClick = { viewModel.startBinarySearchRank(freshRow.entity.trackId) },
+            onLocateClick = { viewModel.locateTrackInFullList(freshRow.entity.trackId) },
             onDismiss = { detailTrackRow = null },
+        )
+    }
+
+    editingGenresForTrack?.let { target ->
+        val suggested = remember(state.displayedTracks) {
+            val libraryGenres = state.displayedTracks.asSequence()
+                .flatMap { it.entity.parsedGenres().asSequence() }
+                .distinct()
+                .toList()
+            (libraryGenres + StatsUiState.DEFAULT_SUGGESTED_GENRES).distinctBy { it.lowercase() }
+        }
+        GenreEditorDialog(
+            track = target,
+            suggestedGenres = suggested,
+            onSave = { genres, applyToArtist ->
+                editingGenresForTrack = null
+                viewModel.saveManualGenres(
+                    trackId = target.trackId,
+                    genres = genres,
+                    applyToArtist = applyToArtist,
+                )
+            },
+            onDismiss = { editingGenresForTrack = null },
         )
     }
 
@@ -530,20 +565,36 @@ fun RankingsScreen(
                     .padding(horizontal = 16.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "Leaderboard",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    val entities = favoriteState.entitiesFor(activeEntityType)
-                    val inPl = entities.count { it.inPlaylist }
-                    Text(
-                        text = "${entities.size} ${activeEntityType.pluralLabel.lowercase()} · $inPl in playlist · ${entities.size - inPl} library candidates",
-                        style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Leaderboard",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        val entities = favoriteState.entitiesFor(activeEntityType)
+                        val inPl = entities.count { it.inPlaylist }
+                        Text(
+                            text = "${entities.size} ${activeEntityType.pluralLabel.lowercase()} · $inPl in playlist · ${entities.size - inPl} library candidates",
+                            style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(
+                        onClick = onNavigateToSettings,
+                        modifier = Modifier.testTag("top_bar_settings_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = "Open Settings",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
 
                 RankingCategorySubTabBar(
@@ -633,25 +684,41 @@ fun RankingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = "Leaderboard",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = MaterialTheme.colorScheme.onBackground,
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = if (state.allTrackCount > 0) {
-                                val modeTag = if (isSinglePlaylistMode) "Single-Playlist · " else ""
-                                "$modeTag${state.allTrackCount} ranked tracks · Pure Elo & Hot Factor"
-                            } else if (isSinglePlaylistMode) {
-                                "Single-Playlist Mode · Neutral 1500 or order seeding"
-                            } else {
-                                "Baseline seeding & leaderboard"
-                            },
-                            style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Leaderboard",
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = MaterialTheme.colorScheme.onBackground,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = if (state.allTrackCount > 0) {
+                                    val modeTag = if (isSinglePlaylistMode) "Single-Playlist · " else ""
+                                    "$modeTag${state.allTrackCount} ranked tracks · Pure Elo & Hot Factor"
+                                } else if (isSinglePlaylistMode) {
+                                    "Single-Playlist Mode · Neutral 1500 or order seeding"
+                                } else {
+                                    "Baseline seeding & leaderboard"
+                                },
+                                style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(
+                            onClick = onNavigateToSettings,
+                            modifier = Modifier.testTag("top_bar_settings_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Settings,
+                                contentDescription = "Open Settings",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     if (state.allTrackCount > 0 && canSeed) {
                         Row(

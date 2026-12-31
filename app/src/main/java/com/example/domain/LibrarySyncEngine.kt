@@ -1005,6 +1005,7 @@ class LibrarySyncEngine(
                     elo = tierEloAdjust?.newElo ?: matchedExisting.elo,
                     ratingDeviation = tierEloAdjust?.newRatingDeviation ?: matchedExisting.ratingDeviation,
                     updatedAt = nowMs,
+                    releaseYear = track.releaseYear ?: matchedExisting.releaseYear,
                 )
 
                 if (tierChanged) {
@@ -1033,6 +1034,7 @@ class LibrarySyncEngine(
                             matchedExisting.durationMs != updated.durationMs ||
                             matchedExisting.resolvedAlbumId != updated.resolvedAlbumId ||
                             matchedExisting.artistNamesSerialized != updated.artistNamesSerialized ||
+                            matchedExisting.releaseYear != updated.releaseYear ||
                             matchedExisting.uri != updated.uri
                     if (metadataOrPosChanged) {
                         metadataUpdatedTracks.add(updated)
@@ -1096,12 +1098,18 @@ class LibrarySyncEngine(
                     playCount = 0,
                     lastPlayedAt = null,
                     updatedAt = nowMs,
+                    releaseYear = track.releaseYear,
+                    peakElo = desired.baseElo,
+                    peakEloAt = nowMs,
                 )
 
                 val withModifiers = if (modifierDelta != 0.0) {
+                    val modElo = desired.baseElo + modifierDelta
                     baseEntity.copy(
-                        elo = desired.baseElo + modifierDelta,
+                        elo = modElo,
                         modifierDelta = modifierDelta,
+                        peakElo = maxOf(desired.baseElo, modElo),
+                        peakEloAt = nowMs,
                     )
                 } else {
                     baseEntity

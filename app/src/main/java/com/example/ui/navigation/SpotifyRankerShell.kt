@@ -20,11 +20,13 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.Leaderboard
@@ -90,6 +92,8 @@ import com.example.ui.sessions.SessionsViewModel
 import com.example.ui.settings.DriveBackupGuardrailDialog
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.settings.SettingsViewModel
+import com.example.ui.stats.StatsScreen
+import com.example.ui.stats.StatsViewModel
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -97,6 +101,8 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+
+const val ROUTE_SETTINGS = "settings"
 
 enum class AppTab(
     val route: String,
@@ -109,7 +115,7 @@ enum class AppTab(
     AUDIT("audit", "Audit", Icons.Filled.FactCheck, Icons.Outlined.FactCheck, "nav_tab_audit"),
     RANKINGS("rankings", "Leaderboard", Icons.Filled.Leaderboard, Icons.Outlined.Leaderboard, "nav_tab_rankings"),
     SUGGESTIONS("suggestions", "Suggestions", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_tab_suggestions"),
-    SETTINGS("settings", "Settings", Icons.Filled.Settings, Icons.Outlined.Settings, "nav_tab_settings"),
+    STATS("stats", "Stats", Icons.Filled.BarChart, Icons.Outlined.BarChart, "nav_tab_stats"),
 }
 
 @Composable
@@ -138,6 +144,9 @@ fun SpotifyRankerShell(
     val settingsViewModel: SettingsViewModel = viewModel(
         factory = SettingsViewModel.Factory(container),
     )
+    val statsViewModel: StatsViewModel = viewModel(
+        factory = StatsViewModel.Factory(container),
+    )
     val onboardingViewModel: OnboardingViewModel = viewModel(
         factory = OnboardingViewModel.factory(container),
     )
@@ -153,9 +162,11 @@ fun SpotifyRankerShell(
             .map { it.mode == ActiveRankingMode.SESSION_REORDER && it.completionSummary == null }
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = false)
-    val hideBottomNavForFocusedEditor =
+    val isOnSettingsScreen = currentDestination?.route == ROUTE_SETTINGS
+    val hideBottomNavForFocusedEditor = isOnSettingsScreen || (
         currentDestination?.hierarchy?.any { it.route == AppTab.SESSIONS.route } == true &&
             isSessionReorderEditorActive
+        )
 
     // In-App User Guide, Contextual (?) Help Sheet, and First-Launch Onboarding overlay states
     var selectedLeaderboardCategory by rememberSaveable { mutableStateOf(RankingCategoryTab.SONGS) }
@@ -276,6 +287,19 @@ fun SpotifyRankerShell(
         }
     }
 
+    fun openSettings() {
+        container.leaderboardRefreshTracker.setOnLeaderboard(false)
+        navController.navigate(ROUTE_SETTINGS) {
+            launchSingleTop = true
+        }
+    }
+
+    fun closeSettings() {
+        if (!navController.popBackStack()) {
+            navigateToTab(AppTab.SESSIONS)
+        }
+    }
+
     fun navigateToLeaderboard(category: RankingCategoryTab) {
         selectedLeaderboardCategory = category
         rankingsViewModel.closeSubView()
@@ -286,7 +310,7 @@ fun SpotifyRankerShell(
     val reconnectAction: () -> Unit = {
         val effectiveId = settings.effectiveClientId
         if (effectiveId.isBlank()) {
-            navigateToTab(AppTab.SETTINGS)
+            openSettings()
         } else {
             settingsViewModel.connectSpotify(context, effectiveId)
         }
@@ -383,6 +407,33 @@ fun SpotifyRankerShell(
                                 modifier = Modifier.testTag(tab.testTag),
                             )
                         }
+                        NavigationRailItem(
+                            selected = isOnSettingsScreen,
+                            onClick = { openSettings() },
+                            icon = {
+                                Icon(
+                                    imageVector = if (isOnSettingsScreen) Icons.Filled.Settings else Icons.Outlined.Settings,
+                                    contentDescription = "Settings",
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = "Settings",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            colors = NavigationRailItemDefaults.colors(
+                                selectedIconColor = studio.emerald,
+                                selectedTextColor = studio.emerald,
+                                indicatorColor = studio.emeraldContainer,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                            modifier = Modifier.testTag("nav_rail_settings"),
+                        )
                     }
                 }
 
@@ -401,7 +452,7 @@ fun SpotifyRankerShell(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                                .clickable { navigateToTab(AppTab.SETTINGS) }
+                                .clickable { openSettings() }
                                 .testTag("dev_mode_persistent_banner"),
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
@@ -452,7 +503,7 @@ fun SpotifyRankerShell(
                             composable(AppTab.AUDIT.route) {
                                 AuditScreen(
                                     viewModel = auditViewModel,
-                                    onNavigateToSettings = { navigateToTab(AppTab.SETTINGS) },
+                                    onNavigateToSettings = { openSettings() },
                                     onReconnectSpotify = reconnectAction,
                                     onOpenHelp = openHelpTopic,
                                 )
@@ -462,7 +513,7 @@ fun SpotifyRankerShell(
                                     viewModel = sessionsViewModel,
                                     favoriteEntitiesViewModel = favoriteEntitiesViewModel,
                                     onNavigateToRankings = { category -> navigateToLeaderboard(category) },
-                                    onNavigateToSettings = { navigateToTab(AppTab.SETTINGS) },
+                                    onNavigateToSettings = { openSettings() },
                                     onReconnectSpotify = reconnectAction,
                                     onOpenHelp = openHelpTopic,
                                 )
@@ -479,20 +530,26 @@ fun SpotifyRankerShell(
                                         rankingsViewModel.selectSuggestionsSection(SuggestionsSection.TIER_MOVES)
                                         navigateToTab(AppTab.SUGGESTIONS)
                                     },
-                                    onNavigateToSettings = { navigateToTab(AppTab.SETTINGS) },
+                                    onNavigateToSettings = { openSettings() },
                                     onReconnectSpotify = reconnectAction,
+                                )
+                            }
+                            composable(AppTab.STATS.route) {
+                                StatsScreen(
+                                    viewModel = statsViewModel,
+                                    onNavigateToSettings = { openSettings() },
                                 )
                             }
                             composable(AppTab.SUGGESTIONS.route) {
                                 SuggestionsScreen(
                                     viewModel = rankingsViewModel,
                                     onNavigateToRankings = { navigateToLeaderboard(RankingCategoryTab.SONGS) },
-                                    onNavigateToSettings = { navigateToTab(AppTab.SETTINGS) },
+                                    onNavigateToSettings = { openSettings() },
                                     onReconnectSpotify = reconnectAction,
                                     onOpenHelp = openHelpTopic,
                                 )
                             }
-                            composable(AppTab.SETTINGS.route) {
+                            composable(ROUTE_SETTINGS) {
                                 SettingsScreen(
                                     viewModel = settingsViewModel,
                                     onSeedDatabaseRequested = { wipeHistory, alsoSeedFavorites ->
@@ -524,6 +581,7 @@ fun SpotifyRankerShell(
                                         onboardingStartAtWizard = true
                                     },
                                     onOpenHelp = openHelpTopic,
+                                    onNavigateBack = { closeSettings() },
                                 )
                             }
                         }

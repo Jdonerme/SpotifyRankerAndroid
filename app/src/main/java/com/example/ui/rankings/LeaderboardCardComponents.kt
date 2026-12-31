@@ -2,6 +2,7 @@ package com.example.ui.rankings
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,14 +40,21 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RichTooltip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -309,8 +317,8 @@ fun LeaderboardDetailSheetShell(
     subtitle: String?,
     rankSummaryLabel: String,
     artwork: @Composable () -> Unit,
-    infoBoxContentDescription: String,
-    infoBoxParagraphs: List<String>,
+    infoBoxContentDescription: String = "",
+    infoBoxParagraphs: List<String> = emptyList(),
     rankButtonLabel: String,
     rankButtonEnabled: Boolean,
     rankButtonTestTag: String,
@@ -373,10 +381,12 @@ fun LeaderboardDetailSheetShell(
 
             metricsContent()
 
-            DetailInfoBox(
-                contentDescription = infoBoxContentDescription,
-                paragraphs = infoBoxParagraphs,
-            )
+            if (infoBoxParagraphs.isNotEmpty()) {
+                DetailInfoBox(
+                    contentDescription = infoBoxContentDescription,
+                    paragraphs = infoBoxParagraphs,
+                )
+            }
 
             if (showRankAction) {
                 Button(
@@ -500,6 +510,33 @@ fun SecondaryStatPill(
     }
 }
 
+object MetricDefinitions {
+    const val PURE_ELO =
+        "Long-term head-to-head rating from pairwise matchups and leaderboard edits, unaffected by short-term listening spikes."
+    const val HOT_FACTOR =
+        "Pure Elo plus a temporary momentum boost from recent plays. Reflects what you're vibing with right now without altering your permanent Pure Elo."
+    const val RD =
+        "Rating Deviation measures rating uncertainty from 200 (newly seeded) or 120 (pre-calibrated Tier 1) down to 45 (high confidence). Comparing more shrinks RD and stabilizes Elo; sitting idle lets RD gently drift back up."
+    const val ENTITY_RD =
+        "Rating Deviation tracks head-to-head confidence from 200 (newly seeded) down to 45 (settled)."
+    const val ALBUM_SCORE =
+        "Scales your Avg Song Elo above the 1000 baseline by library presence % (with a 6-track EP floor so short singles don't outrank full LPs)."
+    const val ARTIST_SCORE =
+        "Blends Bayesian-smoothed Avg Song Elo (damping small-sample flukes) with a quality-weighted catalog depth bonus for artists with more ranked songs."
+    const val GENRE_SCORE =
+        "Uses Artist-style Bayesian smoothing plus a catalog depth bonus, balancing high average song Elo with how many songs you love in that genre."
+    const val ERA_SCORE =
+        "Blends each decade's Bayesian-smoothed average song Elo with catalog depth to identify your Golden Era."
+    const val UPSET_RATE =
+        "Percentage of decisive head-to-head matchups won by the lower-rated song (producing a bigger-than-expected Elo gain)."
+    const val SETTLED_RD =
+        "Percentage of your library whose Rating Deviation has tightened to 85 or lower — meaning their rating is well-calibrated."
+    const val EAR_FATIGUE =
+        "When a song crosses your recent play threshold, Ear Fatigue Loss Shield softens Elo drops caused by temporary overplay burnout."
+    const val FORM_STATUS =
+        "Tracks momentum across recent matchups (Rising, Cooling, Steady, or Building) and shows any idle RD drift added since your last vote."
+}
+
 @Composable
 fun RecentFormDetailRow(
     recentForm: TrackRecentForm,
@@ -531,6 +568,7 @@ fun RecentFormDetailRow(
                 recentForm.status.label
             },
             accentColor = formAccent,
+            infoTooltip = MetricDefinitions.FORM_STATUS,
             modifier = Modifier
                 .weight(1f)
                 .testTag("detail_recent_form_status"),
@@ -538,39 +576,202 @@ fun RecentFormDetailRow(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DetailMetricTile(
     label: String,
     value: String,
     accentColor: Color,
     modifier: Modifier = Modifier,
+    infoTooltip: String? = null,
+    infoTitle: String? = null,
 ) {
     val studio = LocalStudioColors.current
-    Surface(
-        shape = MaterialTheme.shapes.small,
-        color = studio.surfaceElevated,
-        border = BorderStroke(1.dp, studio.border),
-        modifier = modifier,
+    if (infoTooltip == null) {
+        Surface(
+            shape = MaterialTheme.shapes.small,
+            color = studio.surfaceElevated,
+            border = BorderStroke(1.dp, studio.border),
+            modifier = modifier,
+        ) {
+            DetailMetricTileBody(
+                label = label,
+                value = value,
+                accentColor = accentColor,
+                showInfoIcon = false,
+            )
+        }
+    } else {
+        val tooltipState = rememberTooltipState(isPersistent = true)
+        val scope = rememberCoroutineScope()
+        val resolvedTitle = infoTitle ?: label
+        TooltipBox(
+            positionProvider = TooltipDefaults.rememberRichTooltipPositionProvider(),
+            tooltip = {
+                RichTooltip(
+                    title = {
+                        Text(
+                            text = resolvedTitle,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        )
+                    },
+                    action = {
+                        TextButton(onClick = { tooltipState.dismiss() }) {
+                            Text("Got it", color = studio.emerald)
+                        }
+                    },
+                    colors = TooltipDefaults.richTooltipColors(
+                        containerColor = studio.surfaceElevated,
+                        titleContentColor = MaterialTheme.colorScheme.onSurface,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        actionContentColor = studio.emerald,
+                    ),
+                ) {
+                    Text(
+                        text = infoTooltip,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            state = tooltipState,
+            modifier = modifier,
+        ) {
+            Surface(
+                onClick = {
+                    scope.launch {
+                        if (tooltipState.isVisible) {
+                            tooltipState.dismiss()
+                        } else {
+                            tooltipState.show(MutatePriority.UserInput)
+                        }
+                    }
+                },
+                shape = MaterialTheme.shapes.small,
+                color = studio.surfaceElevated,
+                border = BorderStroke(
+                    1.dp,
+                    if (tooltipState.isVisible) studio.sky.copy(alpha = 0.7f) else studio.border,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+            ) {
+                DetailMetricTileBody(
+                    label = label,
+                    value = value,
+                    accentColor = accentColor,
+                    showInfoIcon = true,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailMetricTileBody(
+    label: String,
+    value: String,
+    accentColor: Color,
+    showInfoIcon: Boolean,
+) {
+    val studio = LocalStudioColors.current
+    Column(
+        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
-            )
-            Text(
-                text = value,
-                style = MonoTabularStyle.copy(
-                    fontSize = MaterialTheme.typography.titleSmall.fontSize,
-                    fontWeight = FontWeight.Bold,
-                ),
-                color = accentColor,
-                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (showInfoIcon) {
+                Icon(
+                    imageVector = Icons.Outlined.Info,
+                    contentDescription = "About $label",
+                    tint = studio.sky.copy(alpha = 0.85f),
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+        }
+        Text(
+            text = value,
+            style = MonoTabularStyle.copy(
+                fontSize = MaterialTheme.typography.titleSmall.fontSize,
+                fontWeight = FontWeight.Bold,
+            ),
+            color = accentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun InlineInfoTooltipIcon(
+    title: String,
+    description: String,
+    contentDescription: String = "About $title",
+    modifier: Modifier = Modifier,
+) {
+    val studio = LocalStudioColors.current
+    val tooltipState = rememberTooltipState(isPersistent = true)
+    val scope = rememberCoroutineScope()
+
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberRichTooltipPositionProvider(),
+        tooltip = {
+            RichTooltip(
+                title = {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    )
+                },
+                action = {
+                    TextButton(onClick = { tooltipState.dismiss() }) {
+                        Text("Got it", color = studio.emerald)
+                    }
+                },
+                colors = TooltipDefaults.richTooltipColors(
+                    containerColor = studio.surfaceElevated,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    actionContentColor = studio.emerald,
+                ),
+            ) {
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        },
+        state = tooltipState,
+        modifier = modifier,
+    ) {
+        IconButton(
+            onClick = {
+                scope.launch {
+                    if (tooltipState.isVisible) {
+                        tooltipState.dismiss()
+                    } else {
+                        tooltipState.show(MutatePriority.UserInput)
+                    }
+                }
+            },
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Info,
+                contentDescription = contentDescription,
+                tint = studio.sky,
+                modifier = Modifier.size(18.dp),
             )
         }
     }

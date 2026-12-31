@@ -104,6 +104,54 @@ interface RankerDao {
     @Query("SELECT * FROM comparison_log ORDER BY createdAt DESC")
     suspend fun getAllComparisonLogsOnce(): List<ComparisonLogEntity>
 
+    @Query("SELECT * FROM comparison_log ORDER BY createdAt DESC")
+    fun observeAllComparisonLogs(): Flow<List<ComparisonLogEntity>>
+
+    @Query("SELECT COUNT(*) + 1 FROM track_elo WHERE elo > :elo")
+    suspend fun getGlobalRankForElo(elo: Double): Int
+
+    @Query(
+        "UPDATE track_elo SET peakRank = :peakRank, peakRankAt = :peakRankAt " +
+            "WHERE trackId = :trackId AND (peakRank IS NULL OR :peakRank < peakRank)",
+    )
+    suspend fun updateTrackPeakRankIfBetter(trackId: String, peakRank: Int, peakRankAt: Long)
+
+    @Query(
+        "UPDATE track_elo SET genresSerialized = :genresSerialized, " +
+            "genresManualOverride = :manualOverride, genreEnrichedAt = :enrichedAt " +
+            "WHERE trackId = :trackId",
+    )
+    suspend fun updateTrackManualGenres(
+        trackId: String,
+        genresSerialized: String?,
+        manualOverride: Boolean,
+        enrichedAt: Long,
+    )
+
+    @Query(
+        "UPDATE track_elo SET genresSerialized = :genresSerialized, " +
+            "genresManualOverride = :manualOverride, genreEnrichedAt = :enrichedAt " +
+            "WHERE trackId IN (:trackIds)",
+    )
+    suspend fun updateTracksManualGenresChunk(
+        trackIds: List<String>,
+        genresSerialized: String?,
+        manualOverride: Boolean,
+        enrichedAt: Long,
+    )
+
+    @Transaction
+    suspend fun updateTracksManualGenresChunked(
+        trackIds: List<String>,
+        genresSerialized: String?,
+        manualOverride: Boolean,
+        enrichedAt: Long,
+    ) {
+        for (chunk in trackIds.distinct().chunked(500)) {
+            updateTracksManualGenresChunk(chunk, genresSerialized, manualOverride, enrichedAt)
+        }
+    }
+
     @Query("SELECT COUNT(*) FROM play_event WHERE trackId = :trackId AND playedAt >= :sinceMs")
     suspend fun countRecentPlays(trackId: String, sinceMs: Long): Int
 
@@ -319,8 +367,11 @@ interface RankerDao {
         sessionComparisonsDone: Int? = null,
         markSessionCompleted: Boolean = false,
     ): Long {
-        upsertTrack(updatedTrackA)
-        upsertTrack(updatedTrackB)
+        val trackedA = com.example.domain.TrackPeakTracker.withRecordedRating(updatedTrackA, log.createdAt)
+        val trackedB = com.example.domain.TrackPeakTracker.withRecordedRating(updatedTrackB, log.createdAt)
+        upsertTrack(trackedA)
+        upsertTrack(trackedB)
+        refreshPeakRanks(listOf(trackedA, trackedB), log.createdAt)
         val insertedId = insertComparisonLog(log)
         if (sessionId != null && sessionComparisonsDone != null) {
             val status = if (markSessionCompleted) {
@@ -334,6 +385,15 @@ interface RankerDao {
             }
         }
         return insertedId
+    }
+
+    suspend fun refreshPeakRanks(tracks: List<TrackEloEntity>, nowMs: Long) {
+        for (track in tracks) {
+            val rank = getGlobalRankForElo(track.elo)
+            if (track.peakRank == null || rank < track.peakRank) {
+                updateTrackPeakRankIfBetter(track.trackId, rank, nowMs)
+            }
+        }
     }
 
     @Transaction
@@ -363,7 +423,12 @@ interface RankerDao {
         comparisonsDone: Int,
         orderedTrackIds: String? = null,
     ) {
-        if (updatedTracks.isNotEmpty()) upsertTracks(updatedTracks)
+        val nowMs = logs.maxOfOrNull { it.createdAt } ?: System.currentTimeMillis()
+        if (updatedTracks.isNotEmpty()) {
+            val tracked = updatedTracks.map { com.example.domain.TrackPeakTracker.withRecordedRating(it, nowMs) }
+            upsertTracks(tracked)
+            refreshPeakRanks(tracked, nowMs)
+        }
         if (logs.isNotEmpty()) insertComparisonLogs(logs)
         updateSessionProgress(sessionId, RankingSessionEntity.STATUS_COMPLETED, comparisonsDone)
         if (orderedTrackIds != null) {
@@ -380,7 +445,12 @@ interface RankerDao {
         comparisonsDone: Int,
         orderedTrackIds: String? = null,
     ): List<Long> {
-        if (updatedTracks.isNotEmpty()) upsertTracks(updatedTracks)
+        val nowMs = logs.maxOfOrNull { it.createdAt } ?: System.currentTimeMillis()
+        if (updatedTracks.isNotEmpty()) {
+            val tracked = updatedTracks.map { com.example.domain.TrackPeakTracker.withRecordedRating(it, nowMs) }
+            upsertTracks(tracked)
+            refreshPeakRanks(tracked, nowMs)
+        }
         val insertedIds = if (logs.isNotEmpty()) insertComparisonLogsReturningIds(logs) else emptyList()
         updateSessionProgress(sessionId, RankingSessionEntity.STATUS_COMPLETED, comparisonsDone)
         if (orderedTrackIds != null) {
@@ -625,7 +695,12 @@ interface RankerDao {
         updatedTracks: List<TrackEloEntity>,
         logs: List<ComparisonLogEntity>,
     ): List<Long> {
-        if (updatedTracks.isNotEmpty()) upsertTracks(updatedTracks)
+        val nowMs = logs.maxOfOrNull { it.createdAt } ?: System.currentTimeMillis()
+        if (updatedTracks.isNotEmpty()) {
+            val tracked = updatedTracks.map { com.example.domain.TrackPeakTracker.withRecordedRating(it, nowMs) }
+            upsertTracks(tracked)
+            refreshPeakRanks(tracked, nowMs)
+        }
         return if (logs.isNotEmpty()) insertComparisonLogsReturningIds(logs) else emptyList()
     }
 

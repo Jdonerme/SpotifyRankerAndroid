@@ -29,6 +29,24 @@ class SpotifyRankerApp : Application(), ImageLoaderFactory {
             HistorySyncWorker.schedulePeriodic(this@SpotifyRankerApp, interval)
         }
         appScope.launch {
+            runCatching {
+                val tracks = container.rankerDao.getAllTracksOnce()
+                val needsBackfill = tracks.any {
+                    it.peakElo == null || it.eloHistorySerialized.isNullOrBlank()
+                }
+                if (needsBackfill) {
+                    val logs = container.rankerDao.getAllComparisonLogsOnce()
+                    val backfilled = com.example.domain.TrackPeakTracker.backfillTracksNeedingPeaks(
+                        tracks = tracks,
+                        logs = logs,
+                    )
+                    for (chunk in backfilled.chunked(400)) {
+                        container.rankerDao.upsertTracks(chunk)
+                    }
+                }
+            }
+        }
+        appScope.launch {
             delay(4_000L)
             runCatching {
                 container.artworkPreloader.warmAllLibraryArtwork(

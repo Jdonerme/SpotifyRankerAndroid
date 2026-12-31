@@ -1252,6 +1252,7 @@ class SpotifyApiClient(
                 albumId = raw.album?.id?.trim()?.takeIf { it.isNotEmpty() },
                 albumTotalTracks = raw.album?.totalTracks?.takeIf { it > 0 },
                 albumType = raw.album?.albumType?.trim().orEmpty(),
+                releaseYear = com.example.data.db.TrackEloEntity.parseReleaseYear(raw.album?.releaseDate),
                 albumImageUrl = albumImgUrl,
                 spotifyUrl = raw.externalUrls?.spotify?.takeIf { it.isNotBlank() },
                 uri = uri,
