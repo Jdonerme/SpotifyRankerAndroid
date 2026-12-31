@@ -27,6 +27,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,6 +75,7 @@ fun AlbumArtworkThumbnail(
     modifier: Modifier = Modifier,
 ) {
     val studio = LocalStudioColors.current
+    var loadFailed by remember(imageUrl) { mutableStateOf(false) }
     Box(
         modifier = modifier
             .size(size)
@@ -83,12 +88,15 @@ fun AlbumArtworkThumbnail(
                 model = imageUrl,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
+                onSuccess = { loadFailed = false },
+                onError = { loadFailed = true },
                 modifier = Modifier.size(size),
             )
-        } else {
+        }
+        if (imageUrl.isNullOrBlank() || loadFailed) {
             Icon(
                 imageVector = Icons.Outlined.MusicNote,
-                contentDescription = contentDescription,
+                contentDescription = if (imageUrl.isNullOrBlank()) contentDescription else null,
                 tint = studio.muted,
                 modifier = Modifier.size(size * 0.5f),
             )

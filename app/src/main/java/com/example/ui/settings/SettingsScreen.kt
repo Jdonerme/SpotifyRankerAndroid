@@ -44,6 +44,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -96,6 +97,7 @@ import com.example.domain.EffectiveScoreEngine
 import com.example.domain.ListeningHistorySyncer
 import com.example.domain.SpotifyNotificationListenerService
 import com.example.domain.guide.GuideTopicId
+import com.example.ui.components.ArtworkPreloader
 import com.example.ui.components.StudioCard
 import com.example.ui.components.formatTimestamp
 import com.example.ui.components.rememberSyncActionWithNotificationPermission
@@ -2270,10 +2272,22 @@ fun SettingsScreen(
                 val cacheStateLabel = if (state.settings.cacheModeEnabled) "Cache On" else "Cache Off"
                 val stageStateLabel = if (state.settings.stageEditsEnabled) "Bulk Stage On" else "Instant Edits"
                 val likedSkippedNote = if (state.settings.skipLikedSongsAudit) " · Liked skipped" else ""
+                val artState = state.artworkCacheState
+                val artExpanded = isExpanded("dev_cache")
+                LaunchedEffect(artExpanded) {
+                    if (artExpanded) {
+                        viewModel.refreshArtworkCacheStats()
+                    }
+                }
+                val artSummaryChip = if (artState.totalLibraryUrlsCount > 0) {
+                    " · ${artState.cachedUrlsCount}/${artState.totalLibraryUrlsCount} art"
+                } else {
+                    ""
+                }
                 CollapsibleSettingsCard(
                     title = "Cache & Bulk Staging",
-                    summary = "$cacheStateLabel · $stageStateLabel$likedSkippedNote · ${state.cacheSummary.playlistCount} cached",
-                    expanded = isExpanded("dev_cache"),
+                    summary = "$cacheStateLabel · $stageStateLabel$likedSkippedNote · ${state.cacheSummary.playlistCount} cached$artSummaryChip",
+                    expanded = artExpanded,
                     onToggleExpanded = { toggleSection("dev_cache") },
                     testTag = "settings_section_header_dev_cache",
                 ) {
@@ -2419,6 +2433,96 @@ fun SettingsScreen(
                                 Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Clear All", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = studio.border)
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Offline Album Artwork",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Keep compact album and artist covers stored on-device so artwork stays visible offline across leaderboards and matchups.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = if (artState.isWarming) {
+                                "Caching ${artState.warmProcessed}/${artState.warmTotal} missing covers… (${artState.cachedUrlsCount}/${artState.totalLibraryUrlsCount} ready)"
+                            } else {
+                                "${artState.cachedUrlsCount}/${artState.totalLibraryUrlsCount} covers cached · ${ArtworkPreloader.formatByteSize(artState.diskSizeBytes)}"
+                            },
+                            style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                            color = if (artState.isWarming) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("artwork_cache_stats_text"),
+                        )
+                        if (artState.isWarming) {
+                            val progress = if (artState.warmTotal > 0) {
+                                (artState.warmProcessed.toFloat() / artState.warmTotal.toFloat()).coerceIn(0f, 1f)
+                            } else {
+                                0f
+                            }
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                color = studio.emerald,
+                                trackColor = studio.surfaceElevated,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp),
+                            )
+                        } else if (!artState.lastSummary.isNullOrBlank()) {
+                            Text(
+                                text = artState.lastSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = { viewModel.warmOfflineArtworkCache() },
+                                enabled = !artState.isWarming && artState.totalLibraryUrlsCount > 0,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = studio.emerald,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("warm_artwork_cache_button"),
+                            ) {
+                                Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (artState.isWarming) "Caching…" else "Cache Covers",
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.clearOfflineArtworkCache() },
+                                enabled = !artState.isWarming && (artState.cachedUrlsCount > 0 || artState.diskSizeBytes > 0L),
+                                border = BorderStroke(1.dp, studio.borderStrong),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("clear_artwork_cache_button"),
+                            ) {
+                                Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Clear Art", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }

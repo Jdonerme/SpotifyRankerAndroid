@@ -668,6 +668,7 @@ private fun FavoriteEntityArtwork(
     placeholderContentDescription: String?,
 ) {
     val studio = LocalStudioColors.current
+    var loadFailed by remember(entity.artworkUrl) { mutableStateOf(false) }
     Box(
         modifier = Modifier
             .size(size)
@@ -680,12 +681,15 @@ private fun FavoriteEntityArtwork(
                 model = entity.artworkUrl,
                 contentDescription = "${entity.displayName} artwork",
                 contentScale = ContentScale.Crop,
+                onSuccess = { loadFailed = false },
+                onError = { loadFailed = true },
                 modifier = Modifier.fillMaxSize(),
             )
-        } else {
+        }
+        if (entity.artworkUrl.isNullOrBlank() || loadFailed) {
             Icon(
                 imageVector = if (isAlbum) Icons.Outlined.Album else Icons.Outlined.Person,
-                contentDescription = placeholderContentDescription,
+                contentDescription = if (entity.artworkUrl.isNullOrBlank()) placeholderContentDescription else null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(placeholderIconSize),
             )

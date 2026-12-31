@@ -36,6 +36,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -284,6 +288,7 @@ private fun SuggestionCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                var loadFailed by remember(entity.artworkUrl) { mutableStateOf(false) }
                 Box(
                     modifier = Modifier
                         .size(50.dp)
@@ -296,9 +301,12 @@ private fun SuggestionCard(
                             model = entity.artworkUrl,
                             contentDescription = "${entity.displayName} artwork",
                             contentScale = ContentScale.Crop,
+                            onSuccess = { loadFailed = false },
+                            onError = { loadFailed = true },
                             modifier = Modifier.fillMaxSize(),
                         )
-                    } else {
+                    }
+                    if (entity.artworkUrl.isNullOrBlank() || loadFailed) {
                         Icon(
                             imageVector = if (isAlbum) Icons.Outlined.Album else Icons.Outlined.Person,
                             contentDescription = null,

@@ -33,6 +33,8 @@ import com.example.domain.ModifierRuleWorkerOutcome
 import com.example.domain.OfflineNotificationLoggerState
 import com.example.domain.SpotifyNotificationListenerService
 import com.example.domain.StagedDriveBackup
+import com.example.ui.components.ArtworkCacheState
+import com.example.ui.components.ArtworkPreloader
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -80,6 +82,7 @@ data class SettingsUiState(
     val statusFeedback: SettingsStatusFeedback? = null,
     val driveState: DriveBackupUiState = DriveBackupUiState(),
     val offlineLoggerState: OfflineNotificationLoggerState = OfflineNotificationLoggerState(),
+    val artworkCacheState: ArtworkCacheState = ArtworkCacheState(),
 ) {
     val statusMessage: String?
         get() = statusFeedback?.message
@@ -182,6 +185,7 @@ class SettingsViewModel(
                 }
             }
         }
+        refreshArtworkCacheStats()
     }
 
     private data class CoreSettings(
@@ -196,6 +200,7 @@ class SettingsViewModel(
         val isBusy: Boolean,
         val triggeringRuleId: String?,
         val ruleProgress: ModifierRuleProgress?,
+        val artworkCache: ArtworkCacheState,
     )
 
     private val coreFlow = combine(
@@ -212,8 +217,14 @@ class SettingsViewModel(
         isBusy,
         triggeringModifierRuleId,
         modifierRuleProgress,
-    ) { busy, triggeringId, progress ->
-        ActivityState(isBusy = busy, triggeringRuleId = triggeringId, ruleProgress = progress)
+        container.artworkPreloader.cacheState,
+    ) { busy, triggeringId, progress, artworkCache ->
+        ActivityState(
+            isBusy = busy,
+            triggeringRuleId = triggeringId,
+            ruleProgress = progress,
+            artworkCache = artworkCache,
+        )
     }
 
     val uiState: StateFlow<SettingsUiState> = combine(
@@ -235,6 +246,7 @@ class SettingsViewModel(
             statusFeedback = feedback,
             driveState = drive,
             offlineLoggerState = core.offlineLogger,
+            artworkCacheState = activity.artworkCache,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -698,6 +710,57 @@ class SettingsViewModel(
         viewModelScope.launch {
             container.cacheStore.clearAll()
             emitStatus("Cleared local Developer Mode playlist cache.")
+        }
+    }
+
+    fun refreshArtworkCacheStats() {
+        viewModelScope.launch {
+            runCatching {
+                container.artworkPreloader.refreshStats(container.rankerDao)
+            }
+        }
+    }
+
+    fun warmOfflineArtworkCache() {
+        if (container.artworkPreloader.cacheState.value.isWarming) return
+        viewModelScope.launch {
+            val result = runCatching {
+                container.artworkPreloader.warmAllLibraryArtwork(
+                    rankerDao = container.rankerDao,
+                    silentIfOffline = false,
+                )
+            }.getOrElse { err ->
+                emitStatus(err.message ?: "Artwork cache failed.", isError = true)
+                return@launch
+            }
+            val sizeLabel = ArtworkPreloader.formatByteSize(result.diskSizeBytes)
+            when {
+                result.offlineSkipped -> emitStatus(
+                    "Offline — connect to cache remaining covers (${result.alreadyCached}/${result.totalUniqueUrls} cached).",
+                    isError = true,
+                )
+                result.totalUniqueUrls == 0 -> emitStatus("No library artwork URLs found yet.")
+                result.newlyCached == 0 && result.failed == 0 -> emitStatus(
+                    "All ${result.alreadyCached} covers already cached offline ($sizeLabel).",
+                )
+                result.failed == 0 -> emitStatus(
+                    "Cached ${result.newlyCached} new cover${if (result.newlyCached == 1) "" else "s"} ($sizeLabel total).",
+                )
+                else -> emitStatus(
+                    "Cached ${result.newlyCached} cover${if (result.newlyCached == 1) "" else "s"}; ${result.failed} failed ($sizeLabel).",
+                    isError = result.newlyCached == 0,
+                )
+            }
+        }
+    }
+
+    fun clearOfflineArtworkCache() {
+        if (container.artworkPreloader.cacheState.value.isWarming) return
+        viewModelScope.launch {
+            runCatching {
+                container.artworkPreloader.clearArtworkCache(container.rankerDao)
+            }
+            emitStatus("Cleared offline album artwork cache.")
         }
     }
 

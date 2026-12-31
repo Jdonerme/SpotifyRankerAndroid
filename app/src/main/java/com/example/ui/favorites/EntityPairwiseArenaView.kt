@@ -477,6 +477,7 @@ private fun EntityDuelCard(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 // Cover art (Album cover or Artist's highest-ranked album cover)
+                var loadFailed by remember(entity.artworkUrl) { mutableStateOf(false) }
                 Box(
                     modifier = Modifier
                         .size(72.dp)
@@ -489,12 +490,15 @@ private fun EntityDuelCard(
                             model = entity.artworkUrl,
                             contentDescription = "${entity.displayName} artwork",
                             contentScale = ContentScale.Crop,
+                            onSuccess = { loadFailed = false },
+                            onError = { loadFailed = true },
                             modifier = Modifier.fillMaxSize(),
                         )
-                    } else {
+                    }
+                    if (entity.artworkUrl.isNullOrBlank() || loadFailed) {
                         Icon(
                             imageVector = if (isAlbum) Icons.Outlined.Album else Icons.Outlined.Person,
-                            contentDescription = "${entity.displayName} placeholder",
+                            contentDescription = if (entity.artworkUrl.isNullOrBlank()) "${entity.displayName} placeholder" else null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(30.dp),
                         )

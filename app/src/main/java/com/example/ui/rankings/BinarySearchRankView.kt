@@ -800,6 +800,7 @@ private fun BinarySearchArtwork(
     } else {
         RoundedCornerShape(18.dp)
     }
+    var loadFailed by remember(artworkUrl) { mutableStateOf(false) }
     Box(
         modifier = Modifier
             .size(size)
@@ -812,12 +813,15 @@ private fun BinarySearchArtwork(
                 model = artworkUrl,
                 contentDescription = "$title artwork",
                 contentScale = ContentScale.Crop,
+                onSuccess = { loadFailed = false },
+                onError = { loadFailed = true },
                 modifier = Modifier.fillMaxSize(),
             )
-        } else {
+        }
+        if (artworkUrl.isNullOrBlank() || loadFailed) {
             Icon(
                 imageVector = if (kind == BinarySearchArtworkKind.ALBUM) Icons.Outlined.Album else Icons.Outlined.Person,
-                contentDescription = "$title placeholder",
+                contentDescription = if (artworkUrl.isNullOrBlank()) "$title placeholder" else null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(size * 0.45f),
             )
