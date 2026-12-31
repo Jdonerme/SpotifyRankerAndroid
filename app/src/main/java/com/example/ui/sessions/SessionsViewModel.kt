@@ -18,16 +18,22 @@ import com.example.domain.ComparisonOutcome
 import com.example.domain.EffectiveScoreEngine
 import com.example.domain.EloMath
 import com.example.domain.HistorySyncWorker
+import com.example.domain.MatchupLookaheadQueue
 import com.example.domain.PairwiseMatchmaker
 import com.example.domain.PairwiseMatchup
 import com.example.domain.PlaylistAuditor
 import com.example.domain.PlaylistRole
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -99,10 +105,12 @@ data class ArenaCompletionSummary(
     val sessionTrackCount: Int = 0,
 )
 
-private data class UndoRecord(
-    val logId: Long,
+private class UndoRecord(
+    @Volatile var logId: Long = 0L,
     val previousTrackA: TrackEloEntity,
     val previousTrackB: TrackEloEntity,
+    val previousLogsA: List<ComparisonLogEntity>,
+    val previousLogsB: List<ComparisonLogEntity>,
     val matchup: PairwiseMatchup,
     val sessionId: String?,
     val previousComparisonsDone: Int?,
@@ -190,6 +198,7 @@ class SessionsViewModel(
     private val isSyncing = MutableStateFlow(false)
     private val statusFeedback = MutableStateFlow<Pair<String?, Boolean>>(null to false)
     private val arenaState = MutableStateFlow(ArenaState())
+    val activeArenaState: StateFlow<ArenaState> = arenaState.asStateFlow()
     private val selectedPastSessionDetail = MutableStateFlow<PastSessionDetail?>(null)
 
     private val undoStack = ArrayDeque<UndoRecord>()
@@ -199,11 +208,23 @@ class SessionsViewModel(
     private var activeSessionVoteMap: Map<String, com.example.domain.SessionPairVote> = emptyMap()
     private var lastReorderUndoRecord: ReorderUndoRecord? = null
 
-    // Cached in-memory pool, cooldown set, per-track recency history, and fatigue play counts
-    // for the active ranking run so consecutive taps never re-read 12,000 rows from SQLite.
+    // Cached in-memory pool, cooldown set, per-track recency history, lookahead buffer,
+    // recent form logs, and fatigue play counts so consecutive taps transition instantly.
     private val quickPoolById = LinkedHashMap<String, TrackEloEntity>()
+    private val burstTrackById = LinkedHashMap<String, TrackEloEntity>()
     private val quickCooldownKeys = mutableSetOf<String>()
     private val quickTrackHistoryNewestFirst = ArrayDeque<Pair<String, String>>()
+    private val quickLookahead = MatchupLookaheadQueue<PairwiseMatchup>(
+        targetBufferSize = MatchupLookaheadQueue.DEFAULT_BUFFER_SIZE,
+    )
+    private val recentTrackLogsCache = HashMap<String, List<ComparisonLogEntity>>()
+    private var nextQuickPreloadSlot: Int = 0
+    private var quickArenaGeneration: Long = 0L
+    private var quickRefillJob: Job? = null
+    private var activeSessionComparisonsDone: Int = 0
+    private var activeSessionTrackCount: Int = 0
+    private val dbWriteChannel = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+    private val pendingDbWrites = AtomicInteger(0)
     private var activeRecentPlaysByTrack: Map<String, Int> = emptyMap()
     private var activeEarFatigueWindowDays: Int = com.example.data.store.Phase3TuningConfig.DEFAULT_EAR_FATIGUE_WINDOW_DAYS
     private var activeOverplayThreshold: Int = 5
@@ -348,6 +369,12 @@ class SessionsViewModel(
         )
 
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            for (op in dbWriteChannel) {
+                runCatching { op() }
+            }
+        }
+
         viewModelScope.launch {
             val mins = runCatching { container.settingsStore.current().backgroundSyncMinutes }
                 .getOrDefault(AppSettings.DEFAULT_BACKGROUND_SYNC_MINUTES)
@@ -387,15 +414,46 @@ class SessionsViewModel(
         }
     }
 
+    private fun enqueueDbWrite(op: suspend () -> Unit) {
+        pendingDbWrites.incrementAndGet()
+        dbWriteChannel.trySend {
+            try {
+                op()
+            } finally {
+                pendingDbWrites.decrementAndGet()
+            }
+        }
+    }
+
+    private suspend fun awaitPendingDbWrites() {
+        if (pendingDbWrites.get() <= 0) return
+        val barrier = CompletableDeferred<Unit>()
+        dbWriteChannel.send { barrier.complete(Unit) }
+        barrier.await()
+    }
+
     private fun syncFreshTracksIntoActiveArena(freshTracks: List<TrackEloEntity>) {
+        val current = arenaState.value
+        if (pendingDbWrites.get() > 0 &&
+            (current.mode == ActiveRankingMode.QUICK_COMPARE || current.mode == ActiveRankingMode.SESSION_BURST)
+        ) {
+            // Avoid letting an in-flight Room echo overwrite newer optimistic in-memory Elo/Undo state.
+            return
+        }
+
         val freshById = freshTracks.associateBy { it.trackId }
         for ((trackId, fresh) in freshById) {
             if (trackId in quickPoolById) {
                 quickPoolById[trackId] = fresh
             }
+            if (trackId in burstTrackById) {
+                burstTrackById[trackId] = fresh
+            }
+        }
+        if (quickLookahead.current != null || quickLookahead.bufferedCount > 0) {
+            quickLookahead.transformAll { hydrateMatchupFromMap(it, freshById) }
         }
 
-        val current = arenaState.value
         val updatedMatchup = current.currentMatchup?.let { m ->
             val freshA = freshById[m.trackA.trackId] ?: m.trackA
             val freshB = freshById[m.trackB.trackId] ?: m.trackB
@@ -518,6 +576,7 @@ class SessionsViewModel(
         preserveRunCount: Boolean = false,
     ) {
         viewModelScope.launch {
+            awaitPendingDbWrites()
             refreshActiveFatigueContext()
             val tierFilter = scope.tierFilter
             val sameTierOnly = scope.sameTierOnly
@@ -545,6 +604,14 @@ class SessionsViewModel(
                 return@launch
             }
 
+            quickArenaGeneration += 1L
+            val gen = quickArenaGeneration
+            quickRefillJob?.cancel()
+            quickRefillJob = null
+            quickLookahead.clear()
+            recentTrackLogsCache.clear()
+            burstTrackById.clear()
+
             if (!preserveRunCount) {
                 undoStack.clear()
                 runMovers.clear()
@@ -561,26 +628,34 @@ class SessionsViewModel(
 
             val recentPlaysSnapshot = activeRecentPlaysByTrack
             val overplayThreshold = activeOverplayThreshold
-            val trackRecencySnapshot = PairwiseMatchmaker.buildTrackRecencyMapFromHistory(
-                quickTrackHistoryNewestFirst.toList(),
-            )
-            val firstMatch = withContext(Dispatchers.Default) {
-                PairwiseMatchmaker.pickNextQuickCompareFromPool(
-                    pool = quickPoolById.values.toList(),
-                    cooldownPairKeys = quickCooldownKeys.toSet(),
-                    sessionSeenPairKeys = quickSeenPairKeys.toSet(),
-                    slotIndex = 0,
+            val poolSnapshot = quickPoolById.values.toList()
+            val cooldownSnapshot = quickCooldownKeys.toSet()
+            val initialHistory = quickTrackHistoryNewestFirst.toList()
+            val targetBatchSize = 1 + quickLookahead.targetBufferSize
+
+            val initialBatch = withContext(Dispatchers.Default) {
+                generateQuickCompareBatch(
+                    pool = poolSnapshot,
+                    cooldownPairKeys = cooldownSnapshot,
+                    initialSeenPairKeys = emptySet(),
+                    initialTrackHistoryNewestFirst = initialHistory,
+                    startSlotIndex = 0,
+                    count = targetBatchSize,
                     recentPlaysByTrack = recentPlaysSnapshot,
                     overplayThreshold = overplayThreshold,
                     sameTierOnly = sameTierOnly,
-                    trackRecency = trackRecencySnapshot,
                 )
             }
-            if (firstMatch == null) {
+            if (gen != quickArenaGeneration) return@launch
+            if (initialBatch.isEmpty()) {
                 statusFeedback.value = "Could not generate a matchup from your seeded tracks." to true
                 return@launch
             }
-            quickSeenPairKeys.add(firstMatch.pairKey)
+            initialBatch.forEach { quickSeenPairKeys.add(it.pairKey) }
+            nextQuickPreloadSlot = initialBatch.size
+            val firstMatch = initialBatch.first()
+            quickLookahead.reset(firstMatchup = firstMatch, initialUpcoming = initialBatch.drop(1))
+            preloadMatchupsMediaAndLogs(initialBatch, generation = gen)
 
             val prevComparisons = if (preserveRunCount) arenaState.value.comparisonsInRun else 0
             arenaState.value = ArenaState(
@@ -603,6 +678,7 @@ class SessionsViewModel(
 
     fun startSessionBurst(sessionId: String) {
         viewModelScope.launch {
+            awaitPendingDbWrites()
             refreshActiveFatigueContext()
             val nowMs = System.currentTimeMillis()
             val savedBurst = container.sessionProgressStore.get(sessionId)?.burst
@@ -613,10 +689,11 @@ class SessionsViewModel(
                 val recentLogs = container.rankerDao.getComparisonLogsSince(
                     sinceMs = nowMs - PairwiseMatchmaker.COOLDOWN_DAYS_MS,
                 )
-                Pair(maxBatchTracks, Triple(allTracks, events, recentLogs))
+                val existingDone = container.rankerDao.getSessionById(sessionId)?.comparisonsDone ?: 0
+                Quadruple(maxBatchTracks, existingDone, allTracks, events to recentLogs)
             }
-            val (maxBatchTracks, data) = loaded
-            val (allTracks, events, recentLogs) = data
+            val (maxBatchTracks, existingDone, allTracks, eventLogPair) = loaded
+            val (events, recentLogs) = eventLogPair
             if (allTracks.size < 2) {
                 statusFeedback.value = "Seed your Elo database in Leaderboard before ranking a session." to true
                 return@launch
@@ -674,10 +751,29 @@ class SessionsViewModel(
                 return@launch
             }
 
+            quickArenaGeneration += 1L
+            val gen = quickArenaGeneration
+            quickRefillJob?.cancel()
+            quickRefillJob = null
+            quickLookahead.clear()
+            recentTrackLogsCache.clear()
+            burstTrackById.clear()
+            burst.forEach { m ->
+                burstTrackById[m.trackA.trackId] = tracksById[m.trackA.trackId] ?: m.trackA
+                burstTrackById[m.trackB.trackId] = tracksById[m.trackB.trackId] ?: m.trackB
+            }
+            activeSessionComparisonsDone = existingDone
+            activeSessionTrackCount = events.map { it.trackId }.distinct().size
+
             undoStack.clear()
             runMovers.clear()
             runMovers.putAll(restoredMovers)
-            val currentMatch = burst[startQueueIndex]
+            val currentMatch = hydrateMatchupFromMap(burst[startQueueIndex], burstTrackById)
+            val preloadWindow = burst.subList(
+                startQueueIndex,
+                minOf(startQueueIndex + 1 + MatchupLookaheadQueue.DEFAULT_BUFFER_SIZE, burst.size),
+            )
+            preloadMatchupsMediaAndLogs(preloadWindow, generation = gen)
             lockActiveRankingSession(sessionId)
 
             arenaState.value = ArenaState(
@@ -701,6 +797,7 @@ class SessionsViewModel(
 
     fun startSessionReorder(sessionId: String) {
         viewModelScope.launch {
+            awaitPendingDbWrites()
             refreshActiveFatigueContext()
             val nowMs = System.currentTimeMillis()
             val savedDraft = container.sessionProgressStore.get(sessionId)?.reorderDraft
@@ -807,6 +904,7 @@ class SessionsViewModel(
     fun startPostSessionReorder(overrideSessionId: String? = null) {
         val sessionId = overrideSessionId ?: arenaState.value.activeSessionId ?: return
         viewModelScope.launch {
+            awaitPendingDbWrites()
             refreshActiveFatigueContext()
             val nowMs = System.currentTimeMillis()
             val savedDraft = container.sessionProgressStore.get(sessionId)?.reorderDraft
@@ -1178,6 +1276,7 @@ class SessionsViewModel(
 
     fun openPastSessionDetail(sessionId: String) {
         viewModelScope.launch {
+            awaitPendingDbWrites()
             val detail = withContext(Dispatchers.IO) {
                 val session = container.rankerDao.getSessionById(sessionId) ?: return@withContext null
                 val events = container.rankerDao.getPlayEventsForSession(sessionId)
@@ -1250,300 +1349,284 @@ class SessionsViewModel(
         if (current.completionSummary != null) return
         container.leaderboardRefreshTracker.recordExternalAction()
 
-        viewModelScope.launch {
-            val isSessionBurst = current.mode == ActiveRankingMode.SESSION_BURST
-            val nextComparisonsInRun = current.comparisonsInRun + 1
-            val nextQueueIdx = current.queueIndex + 1
-            val completedSession = isSessionBurst && nextQueueIdx >= current.sessionQueue.size
+        val isSessionBurst = current.mode == ActiveRankingMode.SESSION_BURST
+        val nextComparisonsInRun = current.comparisonsInRun + 1
+        val nextQueueIdx = current.queueIndex + 1
+        val completedSession = isSessionBurst && nextQueueIdx >= current.sessionQueue.size
 
-            val recentPlaysA = activeRecentPlaysByTrack[matchup.trackA.trackId] ?: 0
-            val recentPlaysB = activeRecentPlaysByTrack[matchup.trackB.trackId] ?: 0
-            val threshold = activeOverplayThreshold
-            val shieldPct = activeLossShieldPct
+        val activeMap = if (isSessionBurst) burstTrackById else quickPoolById
+        val freshA = activeMap[matchup.trackA.trackId] ?: matchup.trackA
+        val freshB = activeMap[matchup.trackB.trackId] ?: matchup.trackB
 
-            val dbResult = withContext(Dispatchers.IO) {
-                val nowMs = System.currentTimeMillis()
-                val freshA = container.rankerDao.getTrackById(matchup.trackA.trackId) ?: matchup.trackA
-                val freshB = container.rankerDao.getTrackById(matchup.trackB.trackId) ?: matchup.trackB
+        val nowMs = System.currentTimeMillis()
+        val recentPlaysA = activeRecentPlaysByTrack[freshA.trackId] ?: 0
+        val recentPlaysB = activeRecentPlaysByTrack[freshB.trackId] ?: 0
+        val threshold = activeOverplayThreshold
+        val shieldPct = activeLossShieldPct
 
-                val formLogsA = container.rankerDao.getRecentComparisonLogsForTrack(
-                    trackId = freshA.trackId,
-                    limit = com.example.domain.TrackFormCalculator.RECENT_FORM_WINDOW,
-                )
-                val formLogsB = container.rankerDao.getRecentComparisonLogsForTrack(
-                    trackId = freshB.trackId,
-                    limit = com.example.domain.TrackFormCalculator.RECENT_FORM_WINDOW,
-                )
-                val recentFormA = com.example.domain.TrackFormCalculator.fromLogs(
-                    track = freshA,
-                    logsForTrack = formLogsA,
-                    nowMs = nowMs,
-                )
-                val recentFormB = com.example.domain.TrackFormCalculator.fromLogs(
-                    track = freshB,
-                    logsForTrack = formLogsB,
-                    nowMs = nowMs,
-                )
+        val prevLogsA = recentTrackLogsCache[freshA.trackId].orEmpty()
+        val prevLogsB = recentTrackLogsCache[freshB.trackId].orEmpty()
+        val recentFormA = com.example.domain.TrackFormCalculator.fromLogs(
+            track = freshA,
+            logsForTrack = prevLogsA,
+            nowMs = nowMs,
+        )
+        val recentFormB = com.example.domain.TrackFormCalculator.fromLogs(
+            track = freshB,
+            logsForTrack = prevLogsB,
+            nowMs = nowMs,
+        )
 
-                val eval = EloMath.evaluateMatchup(
-                    trackA = freshA,
-                    trackB = freshB,
-                    outcome = outcome,
-                    sessionId = current.activeSessionId,
-                    nowMs = nowMs,
-                    recentPlaysA = recentPlaysA,
-                    recentPlaysB = recentPlaysB,
-                    overplayThreshold = threshold,
-                    overplayLossShieldPct = shieldPct,
-                    recentFormA = recentFormA,
-                    recentFormB = recentFormB,
-                )
+        val eval = EloMath.evaluateMatchup(
+            trackA = freshA,
+            trackB = freshB,
+            outcome = outcome,
+            sessionId = current.activeSessionId,
+            nowMs = nowMs,
+            recentPlaysA = recentPlaysA,
+            recentPlaysB = recentPlaysB,
+            overplayThreshold = threshold,
+            overplayLossShieldPct = shieldPct,
+            recentFormA = recentFormA,
+            recentFormB = recentFormB,
+        )
 
-                val existingSessionDone = current.activeSessionId?.let {
-                    container.rankerDao.getSessionById(it)?.comparisonsDone ?: 0
-                }
-                val newSessionDone = existingSessionDone?.plus(1)
+        val previousComparisonsDone = if (isSessionBurst && current.activeSessionId != null) {
+            activeSessionComparisonsDone
+        } else {
+            null
+        }
+        val newSessionDone = previousComparisonsDone?.plus(1)
+        if (newSessionDone != null) {
+            activeSessionComparisonsDone = newSessionDone
+        }
 
-                val insertedLogId = container.rankerDao.applyComparison(
-                    updatedTrackA = eval.updatedTrackA,
-                    updatedTrackB = eval.updatedTrackB,
-                    log = eval.log,
-                    sessionId = current.activeSessionId,
-                    sessionComparisonsDone = newSessionDone,
-                    markSessionCompleted = completedSession,
-                )
-                Quadruple(freshA, freshB, eval, existingSessionDone to insertedLogId)
+        val undoRecord = UndoRecord(
+            logId = 0L,
+            previousTrackA = freshA,
+            previousTrackB = freshB,
+            previousLogsA = prevLogsA,
+            previousLogsB = prevLogsB,
+            matchup = matchup.copy(trackA = freshA, trackB = freshB),
+            sessionId = current.activeSessionId,
+            previousComparisonsDone = previousComparisonsDone,
+            previousQueueIndex = current.queueIndex,
+            deltaA = eval.deltaA,
+            deltaB = eval.deltaB,
+        )
+        undoStack.addLast(undoRecord)
+        if (undoStack.size > 20) undoStack.removeFirst()
+
+        // Update cached in-memory tracks, form logs, cooldowns & recency immediately
+        recentTrackLogsCache[freshA.trackId] = (listOf(eval.log) + prevLogsA)
+            .take(com.example.domain.TrackFormCalculator.RECENT_FORM_WINDOW)
+        recentTrackLogsCache[freshB.trackId] = (listOf(eval.log) + prevLogsB)
+            .take(com.example.domain.TrackFormCalculator.RECENT_FORM_WINDOW)
+
+        if (isSessionBurst) {
+            burstTrackById[freshA.trackId] = eval.updatedTrackA
+            burstTrackById[freshB.trackId] = eval.updatedTrackB
+        } else {
+            if (freshA.trackId in quickPoolById) quickPoolById[freshA.trackId] = eval.updatedTrackA
+            if (freshB.trackId in quickPoolById) quickPoolById[freshB.trackId] = eval.updatedTrackB
+            quickCooldownKeys.add(matchup.pairKey)
+            quickTrackHistoryNewestFirst.addFirst(freshA.trackId to freshB.trackId)
+            while (quickTrackHistoryNewestFirst.size > 500) {
+                quickTrackHistoryNewestFirst.removeLast()
             }
+        }
 
-            val (freshA, freshB, eval, sessionPair) = dbResult
-            val (existingSessionDone, insertedLogId) = sessionPair
+        runMovers[freshA.trackId] = freshA.title to ((runMovers[freshA.trackId]?.second ?: 0.0) + eval.deltaA)
+        runMovers[freshB.trackId] = freshB.title to ((runMovers[freshB.trackId]?.second ?: 0.0) + eval.deltaB)
 
-            undoStack.addLast(
-                UndoRecord(
-                    logId = insertedLogId,
-                    previousTrackA = freshA,
-                    previousTrackB = freshB,
-                    matchup = matchup.copy(trackA = freshA, trackB = freshB),
-                    sessionId = current.activeSessionId,
-                    previousComparisonsDone = existingSessionDone,
-                    previousQueueIndex = current.queueIndex,
-                    deltaA = eval.deltaA,
-                    deltaB = eval.deltaB,
-                ),
+        val feedback = LastVoteFeedback(
+            trackATitle = freshA.title,
+            deltaA = eval.deltaA,
+            trackBTitle = freshB.title,
+            deltaB = eval.deltaB,
+            isTie = outcome == ComparisonOutcome.TIE,
+            trackALossShielded = eval.trackALossShielded,
+            trackBLossShielded = eval.trackBLossShielded,
+        )
+
+        // Persist asynchronously in strict FIFO order so the next card renders with zero wait
+        val sessionIdForDb = current.activeSessionId
+        enqueueDbWrite {
+            val insertedLogId = container.rankerDao.applyComparison(
+                updatedTrackA = eval.updatedTrackA,
+                updatedTrackB = eval.updatedTrackB,
+                log = eval.log,
+                sessionId = sessionIdForDb,
+                sessionComparisonsDone = newSessionDone,
+                markSessionCompleted = completedSession,
             )
-            if (undoStack.size > 20) undoStack.removeFirst()
+            undoRecord.logId = insertedLogId
+        }
 
-            // Keep in-memory Quick Compare pool, pair cooldown & per-track recency history in sync
-            if (current.mode == ActiveRankingMode.QUICK_COMPARE) {
-                if (freshA.trackId in quickPoolById) quickPoolById[freshA.trackId] = eval.updatedTrackA
-                if (freshB.trackId in quickPoolById) quickPoolById[freshB.trackId] = eval.updatedTrackB
-                quickCooldownKeys.add(matchup.pairKey)
-                quickTrackHistoryNewestFirst.addFirst(freshA.trackId to freshB.trackId)
-                while (quickTrackHistoryNewestFirst.size > 500) {
-                    quickTrackHistoryNewestFirst.removeLast()
-                }
-            }
-
-            runMovers[freshA.trackId] = freshA.title to ((runMovers[freshA.trackId]?.second ?: 0.0) + eval.deltaA)
-            runMovers[freshB.trackId] = freshB.title to ((runMovers[freshB.trackId]?.second ?: 0.0) + eval.deltaB)
-
-            val feedback = LastVoteFeedback(
-                trackATitle = freshA.title,
-                deltaA = eval.deltaA,
-                trackBTitle = freshB.title,
-                deltaB = eval.deltaB,
-                isTie = outcome == ComparisonOutcome.TIE,
-                trackALossShielded = eval.trackALossShielded,
-                trackBLossShielded = eval.trackBLossShielded,
-            )
-
-            if (isSessionBurst) {
-                if (completedSession) {
-                    current.activeSessionId?.let { sid ->
+        if (isSessionBurst) {
+            if (completedSession) {
+                val sid = current.activeSessionId
+                if (sid != null) {
+                    viewModelScope.launch {
                         container.sessionProgressStore.clearBurstProgress(sid)
                     }
-                    val top = runMovers.values.maxByOrNull { abs(it.second) }
-                    val sessionTrackCount = current.activeSessionId?.let { sid ->
-                        withContext(Dispatchers.IO) {
-                            container.rankerDao.getPlayEventsForSession(sid).map { it.trackId }.distinct().size
-                        }
-                    } ?: 0
-                    arenaState.value = current.copy(
-                        currentMatchup = null,
-                        trackARecentPlays = 0,
-                        trackBRecentPlays = 0,
-                        queueIndex = nextQueueIdx,
-                        comparisonsInRun = nextComparisonsInRun,
-                        canUndo = undoStack.isNotEmpty(),
-                        lastVoteFeedback = feedback,
-                        completionSummary = ArenaCompletionSummary(
-                            modeLabel = "Listening Session Ranked",
-                            comparisonsDone = nextComparisonsInRun,
-                            topMoverTitle = top?.first,
-                            topMoverDelta = top?.second,
-                            canOrderSessionList = sessionTrackCount >= 2,
-                            sessionTrackCount = sessionTrackCount,
-                        ),
-                    )
-                } else {
-                    current.activeSessionId?.let { sid ->
+                }
+                val top = runMovers.values.maxByOrNull { abs(it.second) }
+                val sessionTrackCount = activeSessionTrackCount
+                arenaState.value = current.copy(
+                    currentMatchup = null,
+                    trackARecentPlays = 0,
+                    trackBRecentPlays = 0,
+                    queueIndex = nextQueueIdx,
+                    comparisonsInRun = nextComparisonsInRun,
+                    canUndo = undoStack.isNotEmpty(),
+                    lastVoteFeedback = feedback,
+                    completionSummary = ArenaCompletionSummary(
+                        modeLabel = "Listening Session Ranked",
+                        comparisonsDone = nextComparisonsInRun,
+                        topMoverTitle = top?.first,
+                        topMoverDelta = top?.second,
+                        canOrderSessionList = sessionTrackCount >= 2,
+                        sessionTrackCount = sessionTrackCount,
+                    ),
+                )
+            } else {
+                val sid = current.activeSessionId
+                val queueSnapshot = current.sessionQueue
+                val moversSnapshot = runMovers.mapValues { it.value.second }
+                if (sid != null) {
+                    viewModelScope.launch {
                         container.sessionProgressStore.saveBurstProgress(
                             sessionId = sid,
-                            queue = current.sessionQueue,
+                            queue = queueSnapshot,
                             queueIndex = nextQueueIdx,
                             comparisonsInRun = nextComparisonsInRun,
-                            runMoversDeltaByTrackId = runMovers.mapValues { it.value.second },
+                            runMoversDeltaByTrackId = moversSnapshot,
                         )
                     }
-                    val hydratedNext = hydrateMatchup(current.sessionQueue[nextQueueIdx])
-                    arenaState.value = current.copy(
-                        currentMatchup = hydratedNext,
-                        trackARecentPlays = activeRecentPlaysByTrack[hydratedNext.trackA.trackId] ?: 0,
-                        trackBRecentPlays = activeRecentPlaysByTrack[hydratedNext.trackB.trackId] ?: 0,
-                        queueIndex = nextQueueIdx,
-                        comparisonsInRun = nextComparisonsInRun,
-                        canUndo = undoStack.isNotEmpty(),
-                        lastVoteFeedback = feedback,
-                    )
                 }
-            } else {
-                // Quick Compare — compute next 70/20/10 matchup from cached in-memory pool on Dispatchers.Default
-                val poolSnapshot = quickPoolById.values.toList()
-                val cooldownSnapshot = quickCooldownKeys.toSet()
-                val seenSnapshot = quickSeenPairKeys.toSet()
-                val recentPlaysSnapshot = activeRecentPlaysByTrack
-                val trackRecencySnapshot = PairwiseMatchmaker.buildTrackRecencyMapFromHistory(
-                    quickTrackHistoryNewestFirst.toList(),
+                val hydratedNext = hydrateMatchupFromMap(queueSnapshot[nextQueueIdx], burstTrackById)
+                val preloadWindow = queueSnapshot.subList(
+                    nextQueueIdx,
+                    minOf(nextQueueIdx + 1 + MatchupLookaheadQueue.DEFAULT_BUFFER_SIZE, queueSnapshot.size),
                 )
-                val nextQuick = withContext(Dispatchers.Default) {
-                    PairwiseMatchmaker.pickNextQuickCompareFromPool(
-                        pool = poolSnapshot,
-                        cooldownPairKeys = cooldownSnapshot,
-                        sessionSeenPairKeys = seenSnapshot,
-                        slotIndex = current.quickCompareRollIndex,
-                        recentPlaysByTrack = recentPlaysSnapshot,
-                        overplayThreshold = threshold,
-                        sameTierOnly = current.quickCompareScope.sameTierOnly,
-                        trackRecency = trackRecencySnapshot,
-                    )
-                }?.let { raw ->
-                    val hydrated = hydrateMatchup(raw)
-                    if (hydrated.trackA.trackId in quickPoolById) quickPoolById[hydrated.trackA.trackId] = hydrated.trackA
-                    if (hydrated.trackB.trackId in quickPoolById) quickPoolById[hydrated.trackB.trackId] = hydrated.trackB
-                    hydrated
-                }
-                if (nextQuick != null) {
-                    quickSeenPairKeys.add(nextQuick.pairKey)
-                }
+                preloadMatchupsMediaAndLogs(preloadWindow, generation = quickArenaGeneration)
                 arenaState.value = current.copy(
-                    currentMatchup = nextQuick,
-                    trackARecentPlays = nextQuick?.let { recentPlaysSnapshot[it.trackA.trackId] ?: 0 } ?: 0,
-                    trackBRecentPlays = nextQuick?.let { recentPlaysSnapshot[it.trackB.trackId] ?: 0 } ?: 0,
+                    currentMatchup = hydratedNext,
+                    trackARecentPlays = activeRecentPlaysByTrack[hydratedNext.trackA.trackId] ?: 0,
+                    trackBRecentPlays = activeRecentPlaysByTrack[hydratedNext.trackB.trackId] ?: 0,
+                    queueIndex = nextQueueIdx,
                     comparisonsInRun = nextComparisonsInRun,
-                    quickCompareRollIndex = current.quickCompareRollIndex + 1,
                     canUndo = undoStack.isNotEmpty(),
                     lastVoteFeedback = feedback,
                 )
             }
+        } else {
+            // Quick Compare — pop immediately from preloaded lookahead queue so card swap is instant
+            quickLookahead.transformAll { hydrateMatchupFromMap(it, quickPoolById) }
+            val nextQuick = quickLookahead.advance()
+            val recentPlaysSnapshot = activeRecentPlaysByTrack
+            arenaState.value = current.copy(
+                currentMatchup = nextQuick,
+                trackARecentPlays = nextQuick?.let { recentPlaysSnapshot[it.trackA.trackId] ?: 0 } ?: 0,
+                trackBRecentPlays = nextQuick?.let { recentPlaysSnapshot[it.trackB.trackId] ?: 0 } ?: 0,
+                comparisonsInRun = nextComparisonsInRun,
+                quickCompareRollIndex = current.quickCompareRollIndex + 1,
+                canUndo = undoStack.isNotEmpty(),
+                lastVoteFeedback = feedback,
+            )
+            if (nextQuick != null) {
+                preloadMatchupsMediaAndLogs(listOf(nextQuick) + quickLookahead.peekUpcoming(), generation = quickArenaGeneration)
+            }
+            scheduleQuickLookaheadRefill()
         }
     }
 
     fun skipCurrentMatchup() {
         val current = arenaState.value
-        if (current.currentMatchup == null || current.completionSummary != null) return
+        val skippedMatchup = current.currentMatchup ?: return
+        if (current.completionSummary != null) return
 
-        viewModelScope.launch {
-            if (current.mode == ActiveRankingMode.SESSION_BURST) {
-                val nextIdx = current.queueIndex + 1
-                if (nextIdx >= current.sessionQueue.size) {
-                    val sid = current.activeSessionId
-                    if (sid != null && current.comparisonsInRun > 0) {
-                        withContext(Dispatchers.IO) {
-                            val existing = container.rankerDao.getSessionById(sid)
-                            container.rankerDao.updateSessionProgress(
-                                sessionId = sid,
-                                status = RankingSessionEntity.STATUS_COMPLETED,
-                                comparisonsDone = existing?.comparisonsDone ?: current.comparisonsInRun,
-                            )
-                            container.rankerDao.markSessionEventsRanked(sid)
-                        }
+        if (current.mode == ActiveRankingMode.SESSION_BURST) {
+            val nextIdx = current.queueIndex + 1
+            if (nextIdx >= current.sessionQueue.size) {
+                val sid = current.activeSessionId
+                if (sid != null && current.comparisonsInRun > 0) {
+                    val doneSnapshot = activeSessionComparisonsDone.coerceAtLeast(current.comparisonsInRun)
+                    enqueueDbWrite {
+                        val existing = container.rankerDao.getSessionById(sid)
+                        container.rankerDao.updateSessionProgress(
+                            sessionId = sid,
+                            status = RankingSessionEntity.STATUS_COMPLETED,
+                            comparisonsDone = existing?.comparisonsDone ?: doneSnapshot,
+                        )
+                        container.rankerDao.markSessionEventsRanked(sid)
                     }
-                    if (sid != null) {
+                }
+                if (sid != null) {
+                    viewModelScope.launch {
                         container.sessionProgressStore.clearBurstProgress(sid)
                     }
-                    val top = runMovers.values.maxByOrNull { abs(it.second) }
-                    arenaState.value = current.copy(
-                        currentMatchup = null,
-                        trackARecentPlays = 0,
-                        trackBRecentPlays = 0,
-                        queueIndex = nextIdx,
-                        completionSummary = ArenaCompletionSummary(
-                            modeLabel = "Listening Session Complete",
-                            comparisonsDone = current.comparisonsInRun,
-                            topMoverTitle = top?.first,
-                            topMoverDelta = top?.second,
-                        ),
-                    )
-                } else {
-                    current.activeSessionId?.let { sid ->
+                }
+                val top = runMovers.values.maxByOrNull { abs(it.second) }
+                arenaState.value = current.copy(
+                    currentMatchup = null,
+                    trackARecentPlays = 0,
+                    trackBRecentPlays = 0,
+                    queueIndex = nextIdx,
+                    completionSummary = ArenaCompletionSummary(
+                        modeLabel = "Listening Session Complete",
+                        comparisonsDone = current.comparisonsInRun,
+                        topMoverTitle = top?.first,
+                        topMoverDelta = top?.second,
+                    ),
+                )
+            } else {
+                val sid = current.activeSessionId
+                val queueSnapshot = current.sessionQueue
+                val moversSnapshot = runMovers.mapValues { it.value.second }
+                if (sid != null) {
+                    viewModelScope.launch {
                         container.sessionProgressStore.saveBurstProgress(
                             sessionId = sid,
-                            queue = current.sessionQueue,
+                            queue = queueSnapshot,
                             queueIndex = nextIdx,
                             comparisonsInRun = current.comparisonsInRun,
-                            runMoversDeltaByTrackId = runMovers.mapValues { it.value.second },
+                            runMoversDeltaByTrackId = moversSnapshot,
                         )
                     }
-                    val hydratedNext = hydrateMatchup(current.sessionQueue[nextIdx])
-                    arenaState.value = current.copy(
-                        currentMatchup = hydratedNext,
-                        trackARecentPlays = activeRecentPlaysByTrack[hydratedNext.trackA.trackId] ?: 0,
-                        trackBRecentPlays = activeRecentPlaysByTrack[hydratedNext.trackB.trackId] ?: 0,
-                        queueIndex = nextIdx,
-                    )
                 }
-            } else if (current.mode == ActiveRankingMode.QUICK_COMPARE) {
-                current.currentMatchup?.let { skipped ->
-                    quickTrackHistoryNewestFirst.addFirst(skipped.trackA.trackId to skipped.trackB.trackId)
-                    while (quickTrackHistoryNewestFirst.size > 500) {
-                        quickTrackHistoryNewestFirst.removeLast()
-                    }
-                }
-                val poolSnapshot = quickPoolById.values.toList()
-                val cooldownSnapshot = quickCooldownKeys.toSet()
-                val seenSnapshot = quickSeenPairKeys.toSet()
-                val recentPlaysSnapshot = activeRecentPlaysByTrack
-                val threshold = activeOverplayThreshold
-                val trackRecencySnapshot = PairwiseMatchmaker.buildTrackRecencyMapFromHistory(
-                    quickTrackHistoryNewestFirst.toList(),
+                val hydratedNext = hydrateMatchupFromMap(queueSnapshot[nextIdx], burstTrackById)
+                val preloadWindow = queueSnapshot.subList(
+                    nextIdx,
+                    minOf(nextIdx + 1 + MatchupLookaheadQueue.DEFAULT_BUFFER_SIZE, queueSnapshot.size),
                 )
-                val nextQuick = withContext(Dispatchers.Default) {
-                    PairwiseMatchmaker.pickNextQuickCompareFromPool(
-                        pool = poolSnapshot,
-                        cooldownPairKeys = cooldownSnapshot,
-                        sessionSeenPairKeys = seenSnapshot,
-                        slotIndex = current.quickCompareRollIndex,
-                        recentPlaysByTrack = recentPlaysSnapshot,
-                        overplayThreshold = threshold,
-                        sameTierOnly = current.quickCompareScope.sameTierOnly,
-                        trackRecency = trackRecencySnapshot,
-                    )
-                }?.let { raw ->
-                    val hydrated = hydrateMatchup(raw)
-                    if (hydrated.trackA.trackId in quickPoolById) quickPoolById[hydrated.trackA.trackId] = hydrated.trackA
-                    if (hydrated.trackB.trackId in quickPoolById) quickPoolById[hydrated.trackB.trackId] = hydrated.trackB
-                    hydrated
-                }
-                if (nextQuick != null) {
-                    quickSeenPairKeys.add(nextQuick.pairKey)
-                }
+                preloadMatchupsMediaAndLogs(preloadWindow, generation = quickArenaGeneration)
                 arenaState.value = current.copy(
-                    currentMatchup = nextQuick,
-                    trackARecentPlays = nextQuick?.let { recentPlaysSnapshot[it.trackA.trackId] ?: 0 } ?: 0,
-                    trackBRecentPlays = nextQuick?.let { recentPlaysSnapshot[it.trackB.trackId] ?: 0 } ?: 0,
-                    quickCompareRollIndex = current.quickCompareRollIndex + 1,
+                    currentMatchup = hydratedNext,
+                    trackARecentPlays = activeRecentPlaysByTrack[hydratedNext.trackA.trackId] ?: 0,
+                    trackBRecentPlays = activeRecentPlaysByTrack[hydratedNext.trackB.trackId] ?: 0,
+                    queueIndex = nextIdx,
                 )
             }
+        } else if (current.mode == ActiveRankingMode.QUICK_COMPARE) {
+            quickTrackHistoryNewestFirst.addFirst(skippedMatchup.trackA.trackId to skippedMatchup.trackB.trackId)
+            while (quickTrackHistoryNewestFirst.size > 500) {
+                quickTrackHistoryNewestFirst.removeLast()
+            }
+            quickLookahead.transformAll { hydrateMatchupFromMap(it, quickPoolById) }
+            val nextQuick = quickLookahead.advance()
+            val recentPlaysSnapshot = activeRecentPlaysByTrack
+            arenaState.value = current.copy(
+                currentMatchup = nextQuick,
+                trackARecentPlays = nextQuick?.let { recentPlaysSnapshot[it.trackA.trackId] ?: 0 } ?: 0,
+                trackBRecentPlays = nextQuick?.let { recentPlaysSnapshot[it.trackB.trackId] ?: 0 } ?: 0,
+                quickCompareRollIndex = current.quickCompareRollIndex + 1,
+            )
+            if (nextQuick != null) {
+                preloadMatchupsMediaAndLogs(listOf(nextQuick) + quickLookahead.peekUpcoming(), generation = quickArenaGeneration)
+            }
+            scheduleQuickLookaheadRefill()
         }
     }
 
@@ -1552,71 +1635,98 @@ class SessionsViewModel(
         val current = arenaState.value
         container.leaderboardRefreshTracker.recordExternalAction()
 
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                container.rankerDao.undoComparison(
-                    restoredTrackA = last.previousTrackA,
-                    restoredTrackB = last.previousTrackB,
-                    logId = last.logId,
-                    sessionId = last.sessionId,
-                    revertedComparisonsDone = last.previousComparisonsDone,
-                )
-            }
+        // Restore cached form logs & in-memory Elo immediately
+        recentTrackLogsCache[last.previousTrackA.trackId] = last.previousLogsA
+        recentTrackLogsCache[last.previousTrackB.trackId] = last.previousLogsB
 
-            if (current.mode == ActiveRankingMode.QUICK_COMPARE) {
-                if (last.previousTrackA.trackId in quickPoolById) {
-                    quickPoolById[last.previousTrackA.trackId] = last.previousTrackA
-                }
-                if (last.previousTrackB.trackId in quickPoolById) {
-                    quickPoolById[last.previousTrackB.trackId] = last.previousTrackB
-                }
-                quickCooldownKeys.remove(last.matchup.pairKey)
-                val latestHistory = quickTrackHistoryNewestFirst.firstOrNull()
-                if (latestHistory != null &&
-                    PairwiseMatchmaker.canonicalPairKey(latestHistory.first, latestHistory.second) == last.matchup.pairKey
-                ) {
-                    quickTrackHistoryNewestFirst.removeFirst()
-                }
+        if (current.mode == ActiveRankingMode.QUICK_COMPARE) {
+            if (last.previousTrackA.trackId in quickPoolById) {
+                quickPoolById[last.previousTrackA.trackId] = last.previousTrackA
             }
+            if (last.previousTrackB.trackId in quickPoolById) {
+                quickPoolById[last.previousTrackB.trackId] = last.previousTrackB
+            }
+            quickCooldownKeys.remove(last.matchup.pairKey)
+            val latestHistory = quickTrackHistoryNewestFirst.firstOrNull()
+            if (latestHistory != null &&
+                PairwiseMatchmaker.canonicalPairKey(latestHistory.first, latestHistory.second) == last.matchup.pairKey
+            ) {
+                quickTrackHistoryNewestFirst.removeFirst()
+            }
+            // Push the displaced current card back to the front of the lookahead queue so
+            // re-selecting on the undone card advances to the exact same next matchup.
+            quickLookahead.undoTo(last.matchup)
+            quickLookahead.transformAll { hydrateMatchupFromMap(it, quickPoolById) }
+        } else if (current.mode == ActiveRankingMode.SESSION_BURST) {
+            burstTrackById[last.previousTrackA.trackId] = last.previousTrackA
+            burstTrackById[last.previousTrackB.trackId] = last.previousTrackB
+            if (last.previousComparisonsDone != null) {
+                activeSessionComparisonsDone = last.previousComparisonsDone
+            }
+        }
 
-            val updatedDeltaA = (runMovers[last.previousTrackA.trackId]?.second ?: 0.0) - last.deltaA
-            if (abs(updatedDeltaA) < 1e-6) {
-                runMovers.remove(last.previousTrackA.trackId)
-            } else {
-                runMovers[last.previousTrackA.trackId] = last.previousTrackA.title to updatedDeltaA
-            }
-            val updatedDeltaB = (runMovers[last.previousTrackB.trackId]?.second ?: 0.0) - last.deltaB
-            if (abs(updatedDeltaB) < 1e-6) {
-                runMovers.remove(last.previousTrackB.trackId)
-            } else {
-                runMovers[last.previousTrackB.trackId] = last.previousTrackB.title to updatedDeltaB
-            }
+        val updatedDeltaA = (runMovers[last.previousTrackA.trackId]?.second ?: 0.0) - last.deltaA
+        if (abs(updatedDeltaA) < 1e-6) {
+            runMovers.remove(last.previousTrackA.trackId)
+        } else {
+            runMovers[last.previousTrackA.trackId] = last.previousTrackA.title to updatedDeltaA
+        }
+        val updatedDeltaB = (runMovers[last.previousTrackB.trackId]?.second ?: 0.0) - last.deltaB
+        if (abs(updatedDeltaB) < 1e-6) {
+            runMovers.remove(last.previousTrackB.trackId)
+        } else {
+            runMovers[last.previousTrackB.trackId] = last.previousTrackB.title to updatedDeltaB
+        }
 
-            val revertedComparisonsInRun = (current.comparisonsInRun - 1).coerceAtLeast(0)
-            if (current.mode == ActiveRankingMode.SESSION_BURST && last.sessionId != null) {
+        val revertedComparisonsInRun = (current.comparisonsInRun - 1).coerceAtLeast(0)
+        if (current.mode == ActiveRankingMode.SESSION_BURST && last.sessionId != null) {
+            val sid = last.sessionId
+            val queueSnapshot = current.sessionQueue
+            val moversSnapshot = runMovers.mapValues { it.value.second }
+            viewModelScope.launch {
                 container.sessionProgressStore.saveBurstProgress(
-                    sessionId = last.sessionId,
-                    queue = current.sessionQueue,
+                    sessionId = sid,
+                    queue = queueSnapshot,
                     queueIndex = last.previousQueueIndex,
                     comparisonsInRun = revertedComparisonsInRun,
-                    runMoversDeltaByTrackId = runMovers.mapValues { it.value.second },
+                    runMoversDeltaByTrackId = moversSnapshot,
                 )
             }
+        }
 
-            arenaState.value = current.copy(
-                currentMatchup = last.matchup,
-                trackARecentPlays = activeRecentPlaysByTrack[last.matchup.trackA.trackId] ?: 0,
-                trackBRecentPlays = activeRecentPlaysByTrack[last.matchup.trackB.trackId] ?: 0,
-                queueIndex = last.previousQueueIndex,
-                comparisonsInRun = revertedComparisonsInRun,
-                canUndo = undoStack.isNotEmpty(),
-                lastVoteFeedback = null,
-                completionSummary = null,
+        arenaState.value = current.copy(
+            currentMatchup = last.matchup,
+            trackARecentPlays = activeRecentPlaysByTrack[last.matchup.trackA.trackId] ?: 0,
+            trackBRecentPlays = activeRecentPlaysByTrack[last.matchup.trackB.trackId] ?: 0,
+            queueIndex = last.previousQueueIndex,
+            comparisonsInRun = revertedComparisonsInRun,
+            canUndo = undoStack.isNotEmpty(),
+            lastVoteFeedback = null,
+            completionSummary = null,
+        )
+
+        // Strict FIFO channel guarantees the earlier applyComparison populated last.logId first
+        enqueueDbWrite {
+            container.rankerDao.undoComparison(
+                restoredTrackA = last.previousTrackA,
+                restoredTrackB = last.previousTrackB,
+                logId = last.logId,
+                sessionId = last.sessionId,
+                revertedComparisonsDone = last.previousComparisonsDone,
             )
         }
     }
 
     fun exitArena() {
+        quickArenaGeneration += 1L
+        quickRefillJob?.cancel()
+        quickRefillJob = null
+        quickLookahead.clear()
+        recentTrackLogsCache.clear()
+        burstTrackById.clear()
+        nextQuickPreloadSlot = 0
+        activeSessionComparisonsDone = 0
+        activeSessionTrackCount = 0
         undoStack.clear()
         quickSeenPairKeys.clear()
         runMovers.clear()
@@ -1629,6 +1739,151 @@ class SessionsViewModel(
         lastReorderUndoRecord = null
         unlockActiveRankingSession()
         arenaState.value = ArenaState()
+    }
+
+    private fun scheduleQuickLookaheadRefill() {
+        val current = arenaState.value
+        if (current.mode != ActiveRankingMode.QUICK_COMPARE) return
+        val needsCurrent = current.currentMatchup == null
+        val needed = (quickLookahead.targetBufferSize - quickLookahead.bufferedCount) +
+            if (needsCurrent) 1 else 0
+        if (needed <= 0) return
+
+        val gen = quickArenaGeneration
+        val scope = current.quickCompareScope
+        val poolSnapshot = quickPoolById.values.toList()
+        val cooldownSnapshot = quickCooldownKeys.toSet()
+        val seenSnapshot = quickSeenPairKeys.toSet()
+        val recentPlaysSnapshot = activeRecentPlaysByTrack
+        val threshold = activeOverplayThreshold
+        val startSlot = nextQuickPreloadSlot
+        // Include already-queued matchups at the front of recency history so newly generated
+        // lookahead cards don't immediately repeat a track already sitting in the buffer.
+        val combinedHistory = ArrayDeque<Pair<String, String>>()
+        quickLookahead.snapshotAll().asReversed().forEach { queued ->
+            combinedHistory.addLast(queued.trackA.trackId to queued.trackB.trackId)
+        }
+        quickTrackHistoryNewestFirst.forEach { combinedHistory.addLast(it) }
+        val historyList = combinedHistory.toList()
+
+        quickRefillJob?.cancel()
+        quickRefillJob = viewModelScope.launch {
+            val generated = withContext(Dispatchers.Default) {
+                generateQuickCompareBatch(
+                    pool = poolSnapshot,
+                    cooldownPairKeys = cooldownSnapshot,
+                    initialSeenPairKeys = seenSnapshot,
+                    initialTrackHistoryNewestFirst = historyList,
+                    startSlotIndex = startSlot,
+                    count = needed,
+                    recentPlaysByTrack = recentPlaysSnapshot,
+                    overplayThreshold = threshold,
+                    sameTierOnly = scope.sameTierOnly,
+                )
+            }
+            if (gen != quickArenaGeneration || arenaState.value.mode != ActiveRankingMode.QUICK_COMPARE) {
+                return@launch
+            }
+            if (generated.isEmpty()) return@launch
+            val hydrated = generated.map { hydrateMatchupFromMap(it, quickPoolById) }
+            hydrated.forEach { quickSeenPairKeys.add(it.pairKey) }
+            nextQuickPreloadSlot += hydrated.size
+            quickLookahead.enqueueUpcoming(hydrated)
+            preloadMatchupsMediaAndLogs(hydrated, generation = gen)
+
+            if (arenaState.value.currentMatchup == null) {
+                val nextQuick = quickLookahead.advance()
+                if (nextQuick != null) {
+                    arenaState.value = arenaState.value.copy(
+                        currentMatchup = nextQuick,
+                        trackARecentPlays = activeRecentPlaysByTrack[nextQuick.trackA.trackId] ?: 0,
+                        trackBRecentPlays = activeRecentPlaysByTrack[nextQuick.trackB.trackId] ?: 0,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun generateQuickCompareBatch(
+        pool: List<TrackEloEntity>,
+        cooldownPairKeys: Set<String>,
+        initialSeenPairKeys: Set<String>,
+        initialTrackHistoryNewestFirst: List<Pair<String, String>>,
+        startSlotIndex: Int,
+        count: Int,
+        recentPlaysByTrack: Map<String, Int>,
+        overplayThreshold: Int,
+        sameTierOnly: Boolean,
+    ): List<PairwiseMatchup> {
+        if (pool.size < 2 || count <= 0) return emptyList()
+        val seen = initialSeenPairKeys.toMutableSet()
+        val history = ArrayDeque(initialTrackHistoryNewestFirst)
+        val result = ArrayList<PairwiseMatchup>(count)
+        for (offset in 0 until count) {
+            val recencyMap = PairwiseMatchmaker.buildTrackRecencyMapFromHistory(history.toList())
+            val pick = PairwiseMatchmaker.pickNextQuickCompareFromPool(
+                pool = pool,
+                cooldownPairKeys = cooldownPairKeys,
+                sessionSeenPairKeys = seen,
+                slotIndex = startSlotIndex + offset,
+                recentPlaysByTrack = recentPlaysByTrack,
+                overplayThreshold = overplayThreshold,
+                sameTierOnly = sameTierOnly,
+                trackRecency = recencyMap,
+            ) ?: break
+            result.add(pick)
+            seen.add(pick.pairKey)
+            history.addFirst(pick.trackA.trackId to pick.trackB.trackId)
+            while (history.size > 500) {
+                history.removeLast()
+            }
+        }
+        return result
+    }
+
+    private fun preloadMatchupsMediaAndLogs(
+        matchups: List<PairwiseMatchup>,
+        generation: Long,
+    ) {
+        if (matchups.isEmpty()) return
+        val urls = matchups.flatMap { listOf(it.trackA.albumArtUrl, it.trackB.albumArtUrl) }
+        container.artworkPreloader.preloadUrls(urls)
+
+        val missingIds = matchups
+            .flatMap { listOf(it.trackA.trackId, it.trackB.trackId) }
+            .distinct()
+            .filter { it !in recentTrackLogsCache }
+        if (missingIds.isEmpty()) return
+
+        viewModelScope.launch {
+            val fetched = withContext(Dispatchers.IO) {
+                missingIds.associateWith { trackId ->
+                    container.rankerDao.getRecentComparisonLogsForTrack(
+                        trackId = trackId,
+                        limit = com.example.domain.TrackFormCalculator.RECENT_FORM_WINDOW,
+                    )
+                }
+            }
+            if (generation != quickArenaGeneration) return@launch
+            for ((trackId, logs) in fetched) {
+                if (trackId !in recentTrackLogsCache) {
+                    recentTrackLogsCache[trackId] = logs
+                }
+            }
+        }
+    }
+
+    private fun hydrateMatchupFromMap(
+        raw: PairwiseMatchup,
+        map: Map<String, TrackEloEntity>,
+    ): PairwiseMatchup {
+        val freshA = map[raw.trackA.trackId] ?: raw.trackA
+        val freshB = map[raw.trackB.trackId] ?: raw.trackB
+        return if (freshA === raw.trackA && freshB === raw.trackB) {
+            raw
+        } else {
+            raw.copy(trackA = freshA, trackB = freshB)
+        }
     }
 
     private fun lockActiveRankingSession(sessionId: String) {
@@ -1657,13 +1912,6 @@ class SessionsViewModel(
         activeOverplayThreshold = tuning.overplayThresholdPlays
         activeLossShieldPct = tuning.overplayLossShieldPct
     }
-
-    private suspend fun hydrateMatchup(raw: PairwiseMatchup): PairwiseMatchup =
-        withContext(Dispatchers.IO) {
-            val freshA = container.rankerDao.getTrackById(raw.trackA.trackId) ?: raw.trackA
-            val freshB = container.rankerDao.getTrackById(raw.trackB.trackId) ?: raw.trackB
-            raw.copy(trackA = freshA, trackB = freshB)
-        }
 
     private suspend fun resolveTierDisplayLabels(
         settings: AppSettings,

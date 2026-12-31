@@ -121,6 +121,9 @@ class AppContainer(context: Context) {
             moshi = moshi,
         )
 
+    val artworkPreloader: com.example.ui.components.ArtworkPreloader =
+        com.example.ui.components.ArtworkPreloader(appContext)
+
     val apiClient: SpotifyApiClient = SpotifyApiClient(
         okHttpClient = okHttpClient,
         moshi = moshi,

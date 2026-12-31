@@ -87,14 +87,16 @@ fun SessionsScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val songArena by viewModel.activeArenaState.collectAsStateWithLifecycle()
     val favoriteState by favoriteEntitiesViewModel.uiState.collectAsStateWithLifecycle()
+    val favoriteArena by favoriteEntitiesViewModel.activeArenaState.collectAsStateWithLifecycle()
     val studio = LocalStudioColors.current
     var selectedCategory by remember { mutableStateOf(RankingCategoryTab.SONGS) }
 
-    // Switch into Album/Artist Pairwise Arena when active
-    if (favoriteState.arena.activeType != null) {
+    // Switch into Album/Artist Pairwise Arena when active (observed directly for zero-latency card swaps)
+    if (favoriteArena.activeType != null) {
         EntityPairwiseArenaView(
-            arena = favoriteState.arena,
+            arena = favoriteArena,
             onVote = { favoriteEntitiesViewModel.recordEntityVote(it) },
             onSkip = { favoriteEntitiesViewModel.skipEntityMatchup() },
             onUndo = { favoriteEntitiesViewModel.undoLastEntityVote() },
@@ -105,10 +107,10 @@ fun SessionsScreen(
     }
 
     // Switch cleanly into the Pairwise Arena or Ordered List Ranker when active
-    when (state.arena.mode) {
+    when (songArena.mode) {
         ActiveRankingMode.QUICK_COMPARE, ActiveRankingMode.SESSION_BURST -> {
             PairwiseArenaView(
-                arena = state.arena,
+                arena = songArena,
                 tierDisplayLabels = state.tierDisplayLabels,
                 tierCounts = state.tierCounts,
                 tierCount = state.settings.tierCount,
@@ -129,7 +131,7 @@ fun SessionsScreen(
         }
         ActiveRankingMode.SESSION_REORDER -> {
             SessionReorderView(
-                arena = state.arena,
+                arena = songArena,
                 onCommitDragMove = { snapshot, from, to ->
                     viewModel.commitReorderDraftMove(snapshot, from, to)
                 },

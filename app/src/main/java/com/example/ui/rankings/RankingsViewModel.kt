@@ -1005,6 +1005,7 @@ class RankingsViewModel(
                 return@launch
             }
             binarySearchRankState.value = BinarySearchRankUiState(session = session)
+            preloadBinarySearchTrackArtwork(session)
             subView.value = RankingsSubView.BINARY_SEARCH_RANK
         }
     }
@@ -1023,6 +1024,7 @@ class RankingsViewModel(
                 historyStack = nextHistory,
                 errorMessage = null,
             )
+            preloadBinarySearchTrackArtwork(nextSession)
             return
         }
 
@@ -1078,6 +1080,33 @@ class RankingsViewModel(
             historyStack = current.historyStack + activeSession,
             errorMessage = null,
         )
+        preloadBinarySearchTrackArtwork(nextSession)
+    }
+
+    private fun preloadBinarySearchTrackArtwork(session: BinarySearchSessionState) {
+        val urls = mutableListOf<String?>()
+        urls.add(session.target.albumArtUrl)
+        session.currentChallenger?.let { urls.add(it.albumArtUrl) }
+        if (!session.isComplete) {
+            val branches = listOf(
+                BinarySearchRankEngine.applyVote(session, BinarySearchVote.PREFER_TARGET),
+                BinarySearchRankEngine.applyVote(session, BinarySearchVote.PREFER_CHALLENGER),
+            )
+            for (b1 in branches) {
+                b1.currentChallenger?.let { urls.add(it.albumArtUrl) }
+                if (!b1.isComplete) {
+                    BinarySearchRankEngine.applyVote(b1, BinarySearchVote.PREFER_TARGET)
+                        .currentChallenger?.let { urls.add(it.albumArtUrl) }
+                    BinarySearchRankEngine.applyVote(b1, BinarySearchVote.PREFER_CHALLENGER)
+                        .currentChallenger?.let { urls.add(it.albumArtUrl) }
+                }
+            }
+            if (session.canSkipChallenger) {
+                BinarySearchRankEngine.skipCurrentChallenger(session)
+                    .currentChallenger?.let { urls.add(it.albumArtUrl) }
+            }
+        }
+        container.artworkPreloader.preloadUrls(urls)
     }
 
     fun undoBinarySearchStep() {
@@ -1089,6 +1118,7 @@ class RankingsViewModel(
             historyStack = current.historyStack.dropLast(1),
             errorMessage = null,
         )
+        preloadBinarySearchTrackArtwork(prev)
     }
 
     fun undoCompletedBinarySearch() {

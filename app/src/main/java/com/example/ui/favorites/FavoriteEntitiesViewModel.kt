@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
 import com.example.data.auth.SpotifyAuthState
+import com.example.data.db.EntityComparisonLogEntity
 import com.example.data.db.FavoriteEntityElo
 import com.example.data.db.FavoriteEntityType
 import com.example.data.db.TrackEloEntity
@@ -27,21 +28,30 @@ import com.example.domain.FavoriteReorderExecutionResult
 import com.example.domain.FavoriteReorderPlan
 import com.example.domain.FavoriteSeedSummary
 import com.example.domain.FavoriteSuggestionAction
+import com.example.domain.MatchupLookaheadQueue
 import com.example.domain.PairwiseMatchmaker
 import com.example.domain.RepresentativeTrackPick
 import com.example.domain.Tier1ReorderProgress
 import com.example.domain.TrackFormCalculator
 import com.example.domain.TrackRecentForm
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -84,10 +94,12 @@ data class EntityVoteFeedback(
     val isTie: Boolean,
 )
 
-private data class EntityUndoRecord(
-    val logId: Long,
+private class EntityUndoRecord(
+    @Volatile var logId: Long = 0L,
     val previousA: FavoriteEntityElo,
     val previousB: FavoriteEntityElo,
+    val previousLogsA: List<EntityComparisonLogEntity>,
+    val previousLogsB: List<EntityComparisonLogEntity>,
     val matchup: EntityMatchup,
 )
 
@@ -251,23 +263,16 @@ data class FavoriteEntitiesUiState(
     }
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class FavoriteEntitiesViewModel(
     private val container: AppContainer,
 ) : ViewModel() {
-
-    init {
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                val config = container.settingsStore.current().favoriteEntitiesConfig
-                container.favoriteEntitySeedingEngine.repairLegacyEntitiesAndRefreshFromLibrary(config)
-            }
-        }
-    }
 
     private val noticeIdGen = AtomicLong(0L)
     private val albumCompareScope = MutableStateFlow(EntityCompareScope.ALL_ELIGIBLE)
     private val artistCompareScope = MutableStateFlow(EntityCompareScope.ALL_ELIGIBLE)
     private val arenaState = MutableStateFlow(EntityArenaState())
+    val activeArenaState: StateFlow<EntityArenaState> = arenaState.asStateFlow()
     private val leaderboardFilter = MutableStateFlow(EntityLeaderboardFilter.ALL)
     private val leaderboardSortMode = MutableStateFlow(EntityLeaderboardSortMode.PURE_ELO)
     private val _leaderboardSearch = MutableStateFlow("")
@@ -295,13 +300,120 @@ class FavoriteEntitiesViewModel(
     private val seenPairKeys = mutableSetOf<String>()
     private val poolByKey = LinkedHashMap<String, FavoriteEntityElo>()
     private val cooldownKeys = mutableSetOf<String>()
+    private val arenaLookahead = MatchupLookaheadQueue<EntityMatchup>(MatchupLookaheadQueue.DEFAULT_BUFFER_SIZE)
+    private val recentEntityLogsCache = HashMap<String, List<EntityComparisonLogEntity>>()
+    private val dbWriteChannel = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+    private val pendingDbWrites = AtomicInteger(0)
+    private var nextPreloadSlotIndex: Int = 0
+    private var arenaGeneration: Long = 0L
+    private var refillJob: Job? = null
 
-    private data class DbBundle(
+    @Volatile private var cachedAlbumTopSongs: Map<String, List<String>> = emptyMap()
+    @Volatile private var cachedArtistTopSongs: Map<String, List<String>> = emptyMap()
+    @Volatile private var cachedAlbumMetrics: Map<String, EntityScoreMetrics> = emptyMap()
+    @Volatile private var cachedArtistMetrics: Map<String, EntityScoreMetrics> = emptyMap()
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val config = container.settingsStore.current().favoriteEntitiesConfig
+                container.favoriteEntitySeedingEngine.repairLegacyEntitiesAndRefreshFromLibrary(config)
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            for (writeOp in dbWriteChannel) {
+                runCatching { writeOp() }
+            }
+        }
+        // Live-sync active arena cards when an album/artist's Elo is edited externally (e.g., on Leaderboard)
+        viewModelScope.launch {
+            arenaState
+                .map { it.activeType }
+                .distinctUntilChanged()
+                .flatMapLatest { type ->
+                    if (type == null) {
+                        flowOf(emptyList())
+                    } else {
+                        container.rankerDao.observeFavoriteEntities(type.dbValue)
+                    }
+                }
+                .collect { freshEntities ->
+                    if (freshEntities.isNotEmpty()) {
+                        syncFreshEntitiesIntoActiveArena(freshEntities)
+                    }
+                }
+        }
+    }
+
+    private fun enqueueDbWrite(op: suspend () -> Unit) {
+        pendingDbWrites.incrementAndGet()
+        dbWriteChannel.trySend {
+            try {
+                op()
+            } finally {
+                pendingDbWrites.decrementAndGet()
+            }
+        }
+    }
+
+    private fun syncFreshEntitiesIntoActiveArena(freshEntities: List<FavoriteEntityElo>) {
+        if (pendingDbWrites.get() > 0) return
+        val current = arenaState.value
+        val activeType = current.activeType ?: return
+        val freshByKey = freshEntities.associateBy { it.entityKey }
+        for ((key, fresh) in freshByKey) {
+            if (key in poolByKey) {
+                poolByKey[key] = fresh
+            }
+        }
+        if (arenaLookahead.current != null || arenaLookahead.bufferedCount > 0) {
+            arenaLookahead.transformAll { m ->
+                val freshA = freshByKey[m.entityA.entityKey] ?: m.entityA
+                val freshB = freshByKey[m.entityB.entityKey] ?: m.entityB
+                if (freshA != m.entityA || freshB != m.entityB) {
+                    m.copy(entityA = freshA, entityB = freshB)
+                } else {
+                    m
+                }
+            }
+        }
+        val currentMatch = current.currentMatchup ?: return
+        val freshA = freshByKey[currentMatch.entityA.entityKey] ?: currentMatch.entityA
+        val freshB = freshByKey[currentMatch.entityB.entityKey] ?: currentMatch.entityB
+        if (freshA != currentMatch.entityA || freshB != currentMatch.entityB) {
+            val updatedMatchup = currentMatch.copy(entityA = freshA, entityB = freshB)
+            arenaState.value = buildEntityArenaState(
+                activeType = activeType,
+                scope = current.scope,
+                matchup = updatedMatchup,
+                comparisonsInRun = current.comparisonsInRun,
+                rollIndex = current.rollIndex,
+                canUndo = current.canUndo,
+                lastFeedback = current.lastFeedback,
+            )
+        }
+    }
+
+    private data class TrackTopSongsCache(
+        val tracks: List<TrackEloEntity>,
+        val albumTopSongsByKey: Map<String, List<String>>,
+        val artistTopSongsByKey: Map<String, List<String>>,
+    )
+
+    private data class DerivedDbState(
         val auth: SpotifyAuthState,
         val settings: AppSettings,
-        val tracks: List<TrackEloEntity>,
+        val seededSongCount: Int,
         val albums: List<FavoriteEntityElo>,
         val artists: List<FavoriteEntityElo>,
+        val albumComps: Int,
+        val artistComps: Int,
+        val albumTopSongsByKey: Map<String, List<String>>,
+        val artistTopSongsByKey: Map<String, List<String>>,
+        val albumMetricsByKey: Map<String, EntityScoreMetrics>,
+        val artistMetricsByKey: Map<String, EntityScoreMetrics>,
+        val albumSuggestions: List<FavoriteEntitySuggestion>,
+        val artistSuggestions: List<FavoriteEntitySuggestion>,
     )
 
     private data class CountsAndStaged(
@@ -335,15 +447,32 @@ class FavoriteEntitiesViewModel(
         val notice: EntityNotice?,
     )
 
-    private val dbFlow = combine(
-        container.authManager.authState,
-        container.settingsStore.settingsFlow,
-        container.rankerDao.observeAllTracks(),
-        container.rankerDao.observeFavoriteEntities(FavoriteEntityType.ALBUM.dbValue),
-        container.rankerDao.observeFavoriteEntities(FavoriteEntityType.ARTIST.dbValue),
-    ) { auth, settings, tracks, albums, artists ->
-        DbBundle(auth, settings, tracks, albums, artists)
-    }
+    // Computed ONLY when track_elo changes — never recomputed while voting on albums or artists
+    private val trackTopSongsFlow = container.rankerDao.observeAllTracks()
+        .map { tracks ->
+            val tracksByElo = tracks.sortedByDescending { it.elo }
+            val albumTopMap = HashMap<String, MutableList<String>>()
+            val artistTopMap = HashMap<String, MutableList<String>>()
+            for (track in tracksByElo) {
+                FavoriteEntityNormalizer.canonicalAlbumKeyForTrack(track)?.let { aKey ->
+                    val list = albumTopMap.getOrPut(aKey) { mutableListOf() }
+                    if (list.size < 3) list.add(track.title)
+                }
+                for (artistName in FavoriteEntityNormalizer.extractCreditedArtists(track)) {
+                    val artKey = FavoriteEntityNormalizer.canonicalArtistKey(artistName)
+                    val list = artistTopMap.getOrPut(artKey) { mutableListOf() }
+                    if (list.size < 3) list.add(track.title)
+                }
+            }
+            cachedAlbumTopSongs = albumTopMap
+            cachedArtistTopSongs = artistTopMap
+            TrackTopSongsCache(
+                tracks = tracks,
+                albumTopSongsByKey = albumTopMap,
+                artistTopSongsByKey = artistTopMap,
+            )
+        }
+        .flowOn(Dispatchers.Default)
 
     private val countsFlow = combine(
         container.rankerDao.observeEntityComparisonCount(FavoriteEntityType.ALBUM.dbValue),
@@ -357,6 +486,66 @@ class FavoriteEntitiesViewModel(
             .toSet()
         CountsAndStaged(albumComps, artistComps, stagedAdds)
     }
+
+    private val authAndSettingsFlow = combine(
+        container.authManager.authState,
+        container.settingsStore.settingsFlow,
+    ) { auth, settings -> auth to settings }
+
+    // Metrics & suggestions recompute only when DB tables or staged actions change — never on arena taps
+    private val derivedDbFlow = combine(
+        authAndSettingsFlow,
+        trackTopSongsFlow,
+        container.rankerDao.observeFavoriteEntities(FavoriteEntityType.ALBUM.dbValue),
+        container.rankerDao.observeFavoriteEntities(FavoriteEntityType.ARTIST.dbValue),
+        countsFlow,
+    ) { (auth, settings), trackCache, albums, artists, counts ->
+        val albumMetricsMap = EntityScoreCalculator.computeLiveAlbumMetricsByKey(
+            libraryTracks = trackCache.tracks,
+            albums = albums,
+        )
+        val artistMetricsMap = EntityScoreCalculator.computeLiveArtistMetricsByKey(
+            libraryTracks = trackCache.tracks,
+            artists = artists,
+        )
+        cachedAlbumMetrics = albumMetricsMap
+        cachedArtistMetrics = artistMetricsMap
+
+        val allEntitiesAcrossBoth = albums + artists
+        val favConfig = settings.favoriteEntitiesConfig
+        val albumSuggestions = FavoriteEntitySyncEngine.evaluateSuggestions(
+            entityType = FavoriteEntityType.ALBUM,
+            entitiesOfType = albums,
+            allFavoriteEntitiesAcrossBothTypes = allEntitiesAcrossBoth,
+            libraryTracks = trackCache.tracks,
+            config = favConfig,
+            stagedAddTrackIds = counts.stagedAddIds,
+        )
+        val artistSuggestions = FavoriteEntitySyncEngine.evaluateSuggestions(
+            entityType = FavoriteEntityType.ARTIST,
+            entitiesOfType = artists,
+            allFavoriteEntitiesAcrossBothTypes = allEntitiesAcrossBoth,
+            libraryTracks = trackCache.tracks,
+            config = favConfig,
+            stagedAddTrackIds = counts.stagedAddIds,
+        )
+
+        DerivedDbState(
+            auth = auth,
+            settings = settings,
+            seededSongCount = trackCache.tracks.size,
+            albums = albums,
+            artists = artists,
+            albumComps = counts.albumComps,
+            artistComps = counts.artistComps,
+            albumTopSongsByKey = trackCache.albumTopSongsByKey,
+            artistTopSongsByKey = trackCache.artistTopSongsByKey,
+            albumMetricsByKey = albumMetricsMap,
+            artistMetricsByKey = artistMetricsMap,
+            albumSuggestions = albumSuggestions,
+            artistSuggestions = artistSuggestions,
+        )
+    }.flowOn(Dispatchers.Default)
 
     private val filterAndSortFlow = combine(
         leaderboardFilter,
@@ -400,106 +589,29 @@ class FavoriteEntitiesViewModel(
     }
 
     val uiState: StateFlow<FavoriteEntitiesUiState> = combine(
-        dbFlow,
-        countsFlow,
+        derivedDbFlow,
         uiControlsFlow,
         secondaryFlow,
         statusAndBinaryFlow,
-    ) { db, counts, ctrl, sec, (st, bin) ->
-        val tracksByElo = db.tracks.sortedByDescending { it.elo }
-
-        val albumTopMap = HashMap<String, MutableList<String>>()
-        val artistTopMap = HashMap<String, MutableList<String>>()
-        for (track in tracksByElo) {
-            FavoriteEntityNormalizer.canonicalAlbumKeyForTrack(track)?.let { aKey ->
-                val list = albumTopMap.getOrPut(aKey) { mutableListOf() }
-                if (list.size < 3) list.add(track.title)
-            }
-            for (artistName in FavoriteEntityNormalizer.extractCreditedArtists(track)) {
-                val artKey = FavoriteEntityNormalizer.canonicalArtistKey(artistName)
-                val list = artistTopMap.getOrPut(artKey) { mutableListOf() }
-                if (list.size < 3) list.add(track.title)
-            }
-        }
-
-        val albumMetricsMap = EntityScoreCalculator.computeLiveAlbumMetricsByKey(
-            libraryTracks = db.tracks,
-            albums = db.albums,
-        )
-        val artistMetricsMap = EntityScoreCalculator.computeLiveArtistMetricsByKey(
-            libraryTracks = db.tracks,
-            artists = db.artists,
-        )
-        val enrichedArena = ctrl.arena.let { arena ->
-            val matchup = arena.currentMatchup
-            if (matchup == null || arena.activeType == null) {
-                arena
-            } else {
-                val activeEntities = if (arena.activeType == FavoriteEntityType.ALBUM) {
-                    db.albums
-                } else {
-                    db.artists
-                }
-                val activeEntitiesByKey = activeEntities.associateBy { it.entityKey }
-                val freshA = activeEntitiesByKey[matchup.entityA.entityKey] ?: matchup.entityA
-                val freshB = activeEntitiesByKey[matchup.entityB.entityKey] ?: matchup.entityB
-                val activeMetricsMap = if (arena.activeType == FavoriteEntityType.ALBUM) {
-                    albumMetricsMap
-                } else {
-                    artistMetricsMap
-                }
-                val activeTopMap = if (arena.activeType == FavoriteEntityType.ALBUM) {
-                    albumTopMap
-                } else {
-                    artistTopMap
-                }
-                arena.copy(
-                    currentMatchup = matchup.copy(entityA = freshA, entityB = freshB),
-                    topSongsA = activeTopMap[freshA.entityKey].orEmpty(),
-                    topSongsB = activeTopMap[freshB.entityKey].orEmpty(),
-                    metricsA = activeMetricsMap[freshA.entityKey],
-                    metricsB = activeMetricsMap[freshB.entityKey],
-                )
-            }
-        }
-
-        val allEntitiesAcrossBoth = db.albums + db.artists
-        val favConfig = db.settings.favoriteEntitiesConfig
-        val albumSuggestions = FavoriteEntitySyncEngine.evaluateSuggestions(
-            entityType = FavoriteEntityType.ALBUM,
-            entitiesOfType = db.albums,
-            allFavoriteEntitiesAcrossBothTypes = allEntitiesAcrossBoth,
-            libraryTracks = db.tracks,
-            config = favConfig,
-            stagedAddTrackIds = counts.stagedAddIds,
-        )
-        val artistSuggestions = FavoriteEntitySyncEngine.evaluateSuggestions(
-            entityType = FavoriteEntityType.ARTIST,
-            entitiesOfType = db.artists,
-            allFavoriteEntitiesAcrossBothTypes = allEntitiesAcrossBoth,
-            libraryTracks = db.tracks,
-            config = favConfig,
-            stagedAddTrackIds = counts.stagedAddIds,
-        )
-
+    ) { db, ctrl, sec, (st, bin) ->
         FavoriteEntitiesUiState(
             authState = db.auth,
             settings = db.settings,
-            seededSongCount = db.tracks.size,
+            seededSongCount = db.seededSongCount,
             albums = db.albums,
             artists = db.artists,
-            albumComparisonsCount = counts.albumComps + db.settings.prunedAlbumComparisonsCount,
-            artistComparisonsCount = counts.artistComps + db.settings.prunedArtistComparisonsCount,
-            albumTopSongsByKey = albumTopMap,
-            artistTopSongsByKey = artistTopMap,
-            albumMetricsByKey = albumMetricsMap,
-            artistMetricsByKey = artistMetricsMap,
-            albumSuggestions = albumSuggestions,
-            artistSuggestions = artistSuggestions,
+            albumComparisonsCount = db.albumComps + db.settings.prunedAlbumComparisonsCount,
+            artistComparisonsCount = db.artistComps + db.settings.prunedArtistComparisonsCount,
+            albumTopSongsByKey = db.albumTopSongsByKey,
+            artistTopSongsByKey = db.artistTopSongsByKey,
+            albumMetricsByKey = db.albumMetricsByKey,
+            artistMetricsByKey = db.artistMetricsByKey,
+            albumSuggestions = db.albumSuggestions,
+            artistSuggestions = db.artistSuggestions,
             dismissedSuggestionKeys = sec.dismissed,
             albumCompareScope = ctrl.albumScope,
             artistCompareScope = ctrl.artistScope,
-            arena = enrichedArena,
+            arena = ctrl.arena,
             leaderboardFilter = ctrl.filter,
             leaderboardSortMode = ctrl.sortMode,
             leaderboardSearch = _leaderboardSearch.value,
@@ -602,6 +714,8 @@ class FavoriteEntitiesViewModel(
         preserveRunCount: Boolean = false,
     ) {
         selectCompareScope(type, scope)
+        val generation = ++arenaGeneration
+        refillJob?.cancel()
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 val entities = container.rankerDao.getFavoriteEntitiesOnce(type.dbValue)
@@ -611,6 +725,7 @@ class FavoriteEntitiesViewModel(
                 )
                 entities to logs
             }
+            if (generation != arenaGeneration) return@launch
             val (entities, recentLogs) = loaded
             val eligibleCount = when (scope) {
                 EntityCompareScope.IN_PLAYLIST_ONLY -> entities.count { it.inPlaylist }
@@ -641,33 +756,50 @@ class FavoriteEntitiesViewModel(
             entities.forEach { poolByKey[it.entityKey] = it }
             cooldownKeys.clear()
             cooldownKeys.addAll(FavoriteEntityMatchmaker.buildCooldownSet(recentLogs))
+            recentEntityLogsCache.clear()
+            arenaLookahead.clear()
 
-            val first = withContext(Dispatchers.Default) {
-                FavoriteEntityMatchmaker.pickNextMatchup(
-                    allEntities = poolByKey.values.toList(),
-                    scope = scope,
-                    cooldownPairKeys = cooldownKeys.toSet(),
-                    sessionSeenPairKeys = seenPairKeys.toSet(),
-                    slotIndex = 0,
-                )
+            val initialBatch = withContext(Dispatchers.Default) {
+                val poolList = poolByKey.values.toList()
+                val localSeen = HashSet<String>()
+                val batch = ArrayList<EntityMatchup>(MatchupLookaheadQueue.DEFAULT_BUFFER_SIZE + 1)
+                var slot = 0
+                repeat(MatchupLookaheadQueue.DEFAULT_BUFFER_SIZE + 1) {
+                    val picked = FavoriteEntityMatchmaker.pickNextMatchup(
+                        allEntities = poolList,
+                        scope = scope,
+                        cooldownPairKeys = cooldownKeys.toSet(),
+                        sessionSeenPairKeys = localSeen,
+                        slotIndex = slot,
+                    )
+                    slot++
+                    if (picked != null && localSeen.add(picked.pairKey)) {
+                        batch.add(picked)
+                    }
+                }
+                batch to slot
             }
+            if (generation != arenaGeneration) return@launch
+            val (batch, nextSlot) = initialBatch
+            val first = batch.firstOrNull()
             if (first == null) {
                 emitNotice("Could not build a matchup for ${type.pluralLabel}.", isError = true)
                 return@launch
             }
-            seenPairKeys.add(first.pairKey)
+            val upcoming = batch.drop(1)
+            batch.forEach { seenPairKeys.add(it.pairKey) }
+            nextPreloadSlotIndex = nextSlot
+            arenaLookahead.reset(firstMatchup = first, initialUpcoming = upcoming)
 
-            val topMap = if (type == FavoriteEntityType.ALBUM) {
-                uiState.value.albumTopSongsByKey
-            } else {
-                uiState.value.artistTopSongsByKey
-            }
-            arenaState.value = EntityArenaState(
+            // Preload artwork immediately for current + all buffered upcoming cards
+            preloadEntityMatchupArtwork(batch)
+            // Warm recent form logs for the first matchup + upcoming buffer in the background
+            prefetchEntityLogsAsync(batch, generation)
+
+            arenaState.value = buildEntityArenaState(
                 activeType = type,
                 scope = scope,
-                currentMatchup = first,
-                topSongsA = topMap[first.entityA.entityKey].orEmpty(),
-                topSongsB = topMap[first.entityB.entityKey].orEmpty(),
+                matchup = first,
                 comparisonsInRun = if (preserveRunCount) arenaState.value.comparisonsInRun else 0,
                 rollIndex = 1,
                 canUndo = undoStack.isNotEmpty(),
@@ -685,89 +817,96 @@ class FavoriteEntitiesViewModel(
         val current = arenaState.value
         val activeType = current.activeType ?: return
         val matchup = current.currentMatchup ?: return
+        val generation = arenaGeneration
         container.leaderboardRefreshTracker.recordExternalAction()
 
-        viewModelScope.launch {
-            val dbPair = withContext(Dispatchers.IO) {
-                val nowMs = System.currentTimeMillis()
-                val freshA = container.rankerDao.getFavoriteEntityByKey(matchup.entityA.entityKey) ?: matchup.entityA
-                val freshB = container.rankerDao.getFavoriteEntityByKey(matchup.entityB.entityKey) ?: matchup.entityB
-                val logsA = container.rankerDao.getEntityComparisonLogsForKey(freshA.entityKey)
-                val logsB = container.rankerDao.getEntityComparisonLogsForKey(freshB.entityKey)
-                val formA = TrackFormCalculator.fromEntityLogs(freshA, logsA, nowMs = nowMs)
-                val formB = TrackFormCalculator.fromEntityLogs(freshB, logsB, nowMs = nowMs)
-                val eval = FavoriteEntityMatchmaker.evaluateMatchup(
-                    entityA = freshA,
-                    entityB = freshB,
-                    outcome = outcome,
-                    nowMs = nowMs,
-                    recentFormA = formA,
-                    recentFormB = formB,
-                )
-                val logId = container.rankerDao.applyEntityComparison(
-                    updatedA = eval.updatedA,
-                    updatedB = eval.updatedB,
-                    log = eval.log,
-                )
-                // If an Album ranking changed, dynamically refresh artist artwork to reflect new top album!
-                if (activeType == FavoriteEntityType.ALBUM) {
-                    container.favoriteEntitySeedingEngine.refreshArtistArtworksFromAlbums()
-                }
-                val refreshedPool = container.rankerDao.getFavoriteEntitiesOnce(activeType.dbValue)
-                Pair(Triple(freshA to freshB, eval, logId), refreshedPool)
-            }
+        val nowMs = System.currentTimeMillis()
+        val freshA = poolByKey[matchup.entityA.entityKey] ?: matchup.entityA
+        val freshB = poolByKey[matchup.entityB.entityKey] ?: matchup.entityB
+        val logsA = recentEntityLogsCache[freshA.entityKey].orEmpty()
+        val logsB = recentEntityLogsCache[freshB.entityKey].orEmpty()
+        val formA = TrackFormCalculator.fromEntityLogs(freshA, logsA, nowMs = nowMs)
+        val formB = TrackFormCalculator.fromEntityLogs(freshB, logsB, nowMs = nowMs)
+        val eval = FavoriteEntityMatchmaker.evaluateMatchup(
+            entityA = freshA,
+            entityB = freshB,
+            outcome = outcome,
+            nowMs = nowMs,
+            recentFormA = formA,
+            recentFormB = formB,
+        )
 
-            val (voteTriple, refreshedPool) = dbPair
-            val (freshPair, eval, logId) = voteTriple
-            val (freshA, freshB) = freshPair
+        val undoRecord = EntityUndoRecord(
+            previousA = freshA,
+            previousB = freshB,
+            previousLogsA = logsA,
+            previousLogsB = logsB,
+            matchup = matchup.copy(entityA = freshA, entityB = freshB),
+        )
+        undoStack.addLast(undoRecord)
+        if (undoStack.size > 20) undoStack.removeFirst()
 
-            undoStack.addLast(
-                EntityUndoRecord(
-                    logId = logId,
-                    previousA = freshA,
-                    previousB = freshB,
-                    matchup = matchup.copy(entityA = freshA, entityB = freshB),
-                ),
+        poolByKey[freshA.entityKey] = eval.updatedA
+        poolByKey[freshB.entityKey] = eval.updatedB
+        cooldownKeys.add(matchup.pairKey)
+        recentEntityLogsCache[freshA.entityKey] = (listOf(eval.log) + logsA).take(TrackFormCalculator.RECENT_FORM_WINDOW)
+        recentEntityLogsCache[freshB.entityKey] = (listOf(eval.log) + logsB).take(TrackFormCalculator.RECENT_FORM_WINDOW)
+
+        // Refresh buffered upcoming matchups with any updated Elo in memory and advance immediately
+        arenaLookahead.transformAll(::hydrateEntityMatchupFromPool)
+        val nextMatch = arenaLookahead.advance()?.let(::hydrateEntityMatchupFromPool)
+        val feedback = EntityVoteFeedback(
+            nameA = freshA.displayName,
+            deltaA = eval.deltaA,
+            nameB = freshB.displayName,
+            deltaB = eval.deltaB,
+            isTie = outcome == ComparisonOutcome.TIE,
+        )
+
+        // Persist vote strictly FIFO in the background without blocking the next card
+        enqueueDbWrite {
+            val logId = container.rankerDao.applyEntityComparison(
+                updatedA = eval.updatedA,
+                updatedB = eval.updatedB,
+                log = eval.log,
             )
-            if (undoStack.size > 20) undoStack.removeFirst()
-
-            poolByKey.clear()
-            refreshedPool.forEach { poolByKey[it.entityKey] = it }
-            poolByKey[freshA.entityKey] = eval.updatedA
-            poolByKey[freshB.entityKey] = eval.updatedB
-            cooldownKeys.add(matchup.pairKey)
-
-            val nextMatch = withContext(Dispatchers.Default) {
-                FavoriteEntityMatchmaker.pickNextMatchup(
-                    allEntities = poolByKey.values.toList(),
-                    scope = current.scope,
-                    cooldownPairKeys = cooldownKeys.toSet(),
-                    sessionSeenPairKeys = seenPairKeys.toSet(),
-                    slotIndex = current.rollIndex,
-                )
+            undoRecord.logId = logId
+            if (activeType == FavoriteEntityType.ALBUM) {
+                container.favoriteEntitySeedingEngine.refreshArtistArtworksFromAlbums()
             }
-            if (nextMatch != null) seenPairKeys.add(nextMatch.pairKey)
+        }
 
-            val topMap = if (activeType == FavoriteEntityType.ALBUM) {
-                uiState.value.albumTopSongsByKey
-            } else {
-                uiState.value.artistTopSongsByKey
-            }
-            arenaState.value = current.copy(
-                currentMatchup = nextMatch,
-                topSongsA = nextMatch?.let { topMap[it.entityA.entityKey].orEmpty() }.orEmpty(),
-                topSongsB = nextMatch?.let { topMap[it.entityB.entityKey].orEmpty() }.orEmpty(),
+        if (nextMatch != null) {
+            arenaState.value = buildEntityArenaState(
+                activeType = activeType,
+                scope = current.scope,
+                matchup = nextMatch,
                 comparisonsInRun = current.comparisonsInRun + 1,
                 rollIndex = current.rollIndex + 1,
                 canUndo = undoStack.isNotEmpty(),
-                lastFeedback = EntityVoteFeedback(
-                    nameA = freshA.displayName,
-                    deltaA = eval.deltaA,
-                    nameB = freshB.displayName,
-                    deltaB = eval.deltaB,
-                    isTie = outcome == ComparisonOutcome.TIE,
-                ),
+                lastFeedback = feedback,
             )
+            scheduleEntityLookaheadRefill(activeType, current.scope, generation)
+        } else {
+            // Buffer momentarily empty (very fast tapping): generate fallback off main thread
+            viewModelScope.launch {
+                val fallback = pickSingleFallbackEntityMatchup(current.scope, generation)
+                if (generation != arenaGeneration) return@launch
+                if (fallback != null) {
+                    arenaLookahead.reset(firstMatchup = fallback)
+                    preloadEntityMatchupArtwork(listOf(fallback))
+                }
+                arenaState.value = buildEntityArenaState(
+                    activeType = activeType,
+                    scope = current.scope,
+                    matchup = fallback,
+                    comparisonsInRun = current.comparisonsInRun + 1,
+                    rollIndex = current.rollIndex + 1,
+                    canUndo = undoStack.isNotEmpty(),
+                    lastFeedback = feedback,
+                )
+                scheduleEntityLookaheadRefill(activeType, current.scope, generation)
+            }
         }
     }
 
@@ -775,35 +914,39 @@ class FavoriteEntitiesViewModel(
         val current = arenaState.value
         val activeType = current.activeType ?: return
         if (current.currentMatchup == null) return
+        val generation = arenaGeneration
 
-        viewModelScope.launch {
-            val refreshedPool = withContext(Dispatchers.IO) {
-                container.rankerDao.getFavoriteEntitiesOnce(activeType.dbValue)
-            }
-            poolByKey.clear()
-            refreshedPool.forEach { poolByKey[it.entityKey] = it }
-
-            val nextMatch = withContext(Dispatchers.Default) {
-                FavoriteEntityMatchmaker.pickNextMatchup(
-                    allEntities = poolByKey.values.toList(),
-                    scope = current.scope,
-                    cooldownPairKeys = cooldownKeys.toSet(),
-                    sessionSeenPairKeys = seenPairKeys.toSet(),
-                    slotIndex = current.rollIndex,
-                )
-            }
-            if (nextMatch != null) seenPairKeys.add(nextMatch.pairKey)
-            val topMap = if (activeType == FavoriteEntityType.ALBUM) {
-                uiState.value.albumTopSongsByKey
-            } else {
-                uiState.value.artistTopSongsByKey
-            }
-            arenaState.value = current.copy(
-                currentMatchup = nextMatch,
-                topSongsA = nextMatch?.let { topMap[it.entityA.entityKey].orEmpty() }.orEmpty(),
-                topSongsB = nextMatch?.let { topMap[it.entityB.entityKey].orEmpty() }.orEmpty(),
+        val nextMatch = arenaLookahead.advance()?.let(::hydrateEntityMatchupFromPool)
+        if (nextMatch != null) {
+            arenaState.value = buildEntityArenaState(
+                activeType = activeType,
+                scope = current.scope,
+                matchup = nextMatch,
+                comparisonsInRun = current.comparisonsInRun,
                 rollIndex = current.rollIndex + 1,
+                canUndo = current.canUndo,
+                lastFeedback = current.lastFeedback,
             )
+            scheduleEntityLookaheadRefill(activeType, current.scope, generation)
+        } else {
+            viewModelScope.launch {
+                val fallback = pickSingleFallbackEntityMatchup(current.scope, generation)
+                if (generation != arenaGeneration) return@launch
+                if (fallback != null) {
+                    arenaLookahead.reset(firstMatchup = fallback)
+                    preloadEntityMatchupArtwork(listOf(fallback))
+                }
+                arenaState.value = buildEntityArenaState(
+                    activeType = activeType,
+                    scope = current.scope,
+                    matchup = fallback,
+                    comparisonsInRun = current.comparisonsInRun,
+                    rollIndex = current.rollIndex + 1,
+                    canUndo = current.canUndo,
+                    lastFeedback = current.lastFeedback,
+                )
+                scheduleEntityLookaheadRefill(activeType, current.scope, generation)
+            }
         }
     }
 
@@ -813,43 +956,217 @@ class FavoriteEntitiesViewModel(
         val activeType = current.activeType ?: return
         container.leaderboardRefreshTracker.recordExternalAction()
 
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
+        poolByKey[last.previousA.entityKey] = last.previousA
+        poolByKey[last.previousB.entityKey] = last.previousB
+        cooldownKeys.remove(last.matchup.pairKey)
+        recentEntityLogsCache[last.previousA.entityKey] = last.previousLogsA
+        recentEntityLogsCache[last.previousB.entityKey] = last.previousLogsB
+
+        // Push the current card back onto the front of the lookahead queue so re-voting
+        // presents the exact same next matchup the user would have seen
+        arenaLookahead.undoTo(last.matchup)
+        arenaLookahead.transformAll(::hydrateEntityMatchupFromPool)
+
+        arenaState.value = buildEntityArenaState(
+            activeType = activeType,
+            scope = current.scope,
+            matchup = last.matchup,
+            comparisonsInRun = (current.comparisonsInRun - 1).coerceAtLeast(0),
+            rollIndex = (current.rollIndex - 1).coerceAtLeast(1),
+            canUndo = undoStack.isNotEmpty(),
+            lastFeedback = null,
+        )
+
+        enqueueDbWrite {
+            val persistedId = last.logId
+            if (persistedId > 0L) {
                 container.rankerDao.undoEntityComparison(
                     restoredA = last.previousA,
                     restoredB = last.previousB,
-                    logId = last.logId,
+                    logId = persistedId,
                 )
                 if (activeType == FavoriteEntityType.ALBUM) {
                     container.favoriteEntitySeedingEngine.refreshArtistArtworksFromAlbums()
                 }
             }
-            poolByKey[last.previousA.entityKey] = last.previousA
-            poolByKey[last.previousB.entityKey] = last.previousB
-            cooldownKeys.remove(last.matchup.pairKey)
-
-            val topMap = if (activeType == FavoriteEntityType.ALBUM) {
-                uiState.value.albumTopSongsByKey
-            } else {
-                uiState.value.artistTopSongsByKey
-            }
-            arenaState.value = current.copy(
-                currentMatchup = last.matchup,
-                topSongsA = topMap[last.matchup.entityA.entityKey].orEmpty(),
-                topSongsB = topMap[last.matchup.entityB.entityKey].orEmpty(),
-                comparisonsInRun = (current.comparisonsInRun - 1).coerceAtLeast(0),
-                canUndo = undoStack.isNotEmpty(),
-                lastFeedback = null,
-            )
         }
     }
 
     fun exitArena() {
+        arenaGeneration++
+        refillJob?.cancel()
+        refillJob = null
         undoStack.clear()
         seenPairKeys.clear()
         poolByKey.clear()
         cooldownKeys.clear()
+        recentEntityLogsCache.clear()
+        arenaLookahead.clear()
+        nextPreloadSlotIndex = 0
         arenaState.value = EntityArenaState()
+    }
+
+    private fun hydrateEntityMatchupFromPool(matchup: EntityMatchup): EntityMatchup {
+        val freshA = poolByKey[matchup.entityA.entityKey] ?: matchup.entityA
+        val freshB = poolByKey[matchup.entityB.entityKey] ?: matchup.entityB
+        return if (freshA != matchup.entityA || freshB != matchup.entityB) {
+            matchup.copy(entityA = freshA, entityB = freshB)
+        } else {
+            matchup
+        }
+    }
+
+    private fun buildEntityArenaState(
+        activeType: FavoriteEntityType,
+        scope: EntityCompareScope,
+        matchup: EntityMatchup?,
+        comparisonsInRun: Int,
+        rollIndex: Int,
+        canUndo: Boolean,
+        lastFeedback: EntityVoteFeedback?,
+    ): EntityArenaState {
+        val topMap = if (activeType == FavoriteEntityType.ALBUM) cachedAlbumTopSongs else cachedArtistTopSongs
+        val metricsMap = if (activeType == FavoriteEntityType.ALBUM) cachedAlbumMetrics else cachedArtistMetrics
+        return EntityArenaState(
+            activeType = activeType,
+            scope = scope,
+            currentMatchup = matchup,
+            topSongsA = matchup?.let { topMap[it.entityA.entityKey].orEmpty() }.orEmpty(),
+            topSongsB = matchup?.let { topMap[it.entityB.entityKey].orEmpty() }.orEmpty(),
+            metricsA = matchup?.let { metricsMap[it.entityA.entityKey] },
+            metricsB = matchup?.let { metricsMap[it.entityB.entityKey] },
+            comparisonsInRun = comparisonsInRun,
+            rollIndex = rollIndex,
+            canUndo = canUndo,
+            lastFeedback = lastFeedback,
+        )
+    }
+
+    private fun scheduleEntityLookaheadRefill(
+        type: FavoriteEntityType,
+        scope: EntityCompareScope,
+        generation: Long,
+    ) {
+        if (!arenaLookahead.needsRefill) return
+        if (refillJob?.isActive == true) return
+        refillJob = viewModelScope.launch {
+            while (generation == arenaGeneration && arenaLookahead.needsRefill) {
+                val deficit = (arenaLookahead.targetBufferSize - arenaLookahead.bufferedCount).coerceAtLeast(1)
+                val poolSnapshot = poolByKey.values.toList()
+                val cooldownSnapshot = cooldownKeys.toSet()
+                val seenSnapshot = HashSet(seenPairKeys)
+                val startSlot = nextPreloadSlotIndex
+
+                val generated = withContext(Dispatchers.Default) {
+                    val picks = ArrayList<EntityMatchup>(deficit)
+                    var slot = startSlot
+                    repeat(deficit) {
+                        val picked = FavoriteEntityMatchmaker.pickNextMatchup(
+                            allEntities = poolSnapshot,
+                            scope = scope,
+                            cooldownPairKeys = cooldownSnapshot,
+                            sessionSeenPairKeys = seenSnapshot,
+                            slotIndex = slot,
+                        )
+                        slot++
+                        if (picked != null && seenSnapshot.add(picked.pairKey)) {
+                            picks.add(picked)
+                        }
+                    }
+                    picks to slot
+                }
+                if (generation != arenaGeneration) return@launch
+                val (picks, updatedSlot) = generated
+                nextPreloadSlotIndex = updatedSlot
+                if (picks.isEmpty()) break
+                val accepted = ArrayList<EntityMatchup>(picks.size)
+                for (pick in picks) {
+                    if (seenPairKeys.add(pick.pairKey)) {
+                        val hydrated = hydrateEntityMatchupFromPool(pick)
+                        arenaLookahead.enqueueUpcoming(hydrated)
+                        accepted.add(hydrated)
+                    }
+                }
+                if (accepted.isNotEmpty()) {
+                    preloadEntityMatchupArtwork(accepted)
+                    prefetchEntityLogsAsync(accepted, generation)
+                }
+                if (accepted.isEmpty()) break
+            }
+        }
+    }
+
+    private suspend fun pickSingleFallbackEntityMatchup(
+        scope: EntityCompareScope,
+        generation: Long,
+    ): EntityMatchup? {
+        val poolSnapshot = poolByKey.values.toList()
+        val cooldownSnapshot = cooldownKeys.toSet()
+        val seenSnapshot = seenPairKeys.toSet()
+        val slot = nextPreloadSlotIndex++
+        val picked = withContext(Dispatchers.Default) {
+            FavoriteEntityMatchmaker.pickNextMatchup(
+                allEntities = poolSnapshot,
+                scope = scope,
+                cooldownPairKeys = cooldownSnapshot,
+                sessionSeenPairKeys = seenSnapshot,
+                slotIndex = slot,
+            )
+        } ?: return null
+        if (generation != arenaGeneration) return null
+        seenPairKeys.add(picked.pairKey)
+        return hydrateEntityMatchupFromPool(picked)
+    }
+
+    private fun preloadEntityMatchupArtwork(matchups: List<EntityMatchup>) {
+        val urls = matchups.flatMap { listOf(it.entityA.artworkUrl, it.entityB.artworkUrl) }
+        container.artworkPreloader.preloadUrls(urls)
+    }
+
+    private fun prefetchEntityLogsAsync(
+        matchups: List<EntityMatchup>,
+        generation: Long,
+    ) {
+        val missingKeys = matchups
+            .flatMap { listOf(it.entityA.entityKey, it.entityB.entityKey) }
+            .distinct()
+            .filter { it !in recentEntityLogsCache }
+        if (missingKeys.isEmpty()) return
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                missingKeys.associateWith { key ->
+                    container.rankerDao.getEntityComparisonLogsForKey(key)
+                }
+            }
+            if (generation != arenaGeneration) return@launch
+            for ((key, logs) in loaded) {
+                recentEntityLogsCache.putIfAbsent(key, logs)
+            }
+        }
+    }
+
+    private fun preloadBinarySearchEntityArtwork(session: EntityBinarySearchSessionState) {
+        val urls = LinkedHashSet<String?>()
+        urls.add(session.target.artworkUrl)
+        urls.add(session.currentChallenger?.artworkUrl)
+        if (!session.isComplete) {
+            val branchBetter = EntityBinarySearchRankEngine.applyVote(session, BinarySearchVote.PREFER_TARGET)
+            val branchWorse = EntityBinarySearchRankEngine.applyVote(session, BinarySearchVote.PREFER_CHALLENGER)
+            urls.add(branchBetter.currentChallenger?.artworkUrl)
+            urls.add(branchWorse.currentChallenger?.artworkUrl)
+            if (!branchBetter.isComplete) {
+                urls.add(EntityBinarySearchRankEngine.applyVote(branchBetter, BinarySearchVote.PREFER_TARGET).currentChallenger?.artworkUrl)
+                urls.add(EntityBinarySearchRankEngine.applyVote(branchBetter, BinarySearchVote.PREFER_CHALLENGER).currentChallenger?.artworkUrl)
+            }
+            if (!branchWorse.isComplete) {
+                urls.add(EntityBinarySearchRankEngine.applyVote(branchWorse, BinarySearchVote.PREFER_TARGET).currentChallenger?.artworkUrl)
+                urls.add(EntityBinarySearchRankEngine.applyVote(branchWorse, BinarySearchVote.PREFER_CHALLENGER).currentChallenger?.artworkUrl)
+            }
+            if (session.canSkipChallenger) {
+                urls.add(EntityBinarySearchRankEngine.skipCurrentChallenger(session).currentChallenger?.artworkUrl)
+            }
+        }
+        container.artworkPreloader.preloadUrls(urls)
     }
 
     // ---- Leaderboard Filtering & Drag-to-Rank ----
@@ -1010,6 +1327,7 @@ class FavoriteEntitiesViewModel(
                 emitNotice("Need at least 2 seeded ${target.type.pluralLabel.lowercase()} to rank.")
                 return@launch
             }
+            preloadBinarySearchEntityArtwork(session)
             binarySearchRankState.value = EntityBinarySearchRankUiState(session = session)
             leaderboardSubView.value = FavoriteLeaderboardSubView.BINARY_SEARCH_RANK
         }
@@ -1024,6 +1342,7 @@ class FavoriteEntitiesViewModel(
         val nextHistory = current.historyStack + activeSession
 
         if (!nextSession.isComplete) {
+            preloadBinarySearchEntityArtwork(nextSession)
             binarySearchRankState.value = current.copy(
                 session = nextSession,
                 historyStack = nextHistory,
