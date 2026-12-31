@@ -145,7 +145,7 @@ fun SessionReorderView(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
+                    .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -154,6 +154,8 @@ fun SessionReorderView(
                         text = if (isPostCard) "Order Session List" else "Order Session Tracks",
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     val anchorCount = arena.reorderAnchorTrackIds.size
                     val sessionSongCount = (arena.reorderTracks.size - anchorCount).coerceAtLeast(0)
@@ -178,6 +180,8 @@ fun SessionReorderView(
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 IconButton(
@@ -307,12 +311,12 @@ fun SessionReorderView(
                     shape = MaterialTheme.shapes.small,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -402,8 +406,6 @@ fun SessionReorderView(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(4.dp))
-
                 // Draggable Track List (gesture hosted on parent Box so scrolling off-screen never drops cards)
                 Box(
                     modifier = Modifier
@@ -428,8 +430,8 @@ fun SessionReorderView(
                             .background(MaterialTheme.colorScheme.background)
                             .clipToBounds()
                             .testTag("session_reorder_list"),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         itemsIndexed(
                             items = displayTracks,
@@ -475,7 +477,7 @@ fun SessionReorderView(
                 // Sticky Inset-Aware Bottom Action Bar
                 Surface(
                     color = MaterialTheme.colorScheme.background,
-                    tonalElevation = 2.dp,
+                    tonalElevation = 0.dp,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
@@ -487,7 +489,7 @@ fun SessionReorderView(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -587,7 +589,7 @@ private fun DraggableSessionTrackCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 2.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                .padding(start = 2.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // 48dp Drag Handle visual target (touch handled by parent Box gesture host)

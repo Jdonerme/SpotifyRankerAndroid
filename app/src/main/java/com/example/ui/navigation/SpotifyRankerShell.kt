@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -83,6 +84,7 @@ import com.example.ui.rankings.RankingsScreen
 import com.example.ui.rankings.RankingsViewModel
 import com.example.ui.rankings.SuggestionsScreen
 import com.example.ui.rankings.SuggestionsSection
+import com.example.ui.sessions.ActiveRankingMode
 import com.example.ui.sessions.SessionsScreen
 import com.example.ui.sessions.SessionsViewModel
 import com.example.ui.settings.DriveBackupGuardrailDialog
@@ -146,6 +148,14 @@ fun SpotifyRankerShell(
     val settingsUiState by settingsViewModel.uiState.collectAsStateWithLifecycle()
     val apiStatusState by container.spotifyApiStatusTracker.state.collectAsStateWithLifecycle()
     val authState by container.authManager.authState.collectAsStateWithLifecycle()
+    val isSessionReorderEditorActive by remember(sessionsViewModel) {
+        sessionsViewModel.activeArenaState
+            .map { it.mode == ActiveRankingMode.SESSION_REORDER && it.completionSummary == null }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = false)
+    val hideBottomNavForFocusedEditor =
+        currentDestination?.hierarchy?.any { it.route == AppTab.SESSIONS.route } == true &&
+            isSessionReorderEditorActive
 
     // In-App User Guide, Contextual (?) Help Sheet, and First-Launch Onboarding overlay states
     var selectedLeaderboardCategory by rememberSaveable { mutableStateOf(RankingCategoryTab.SONGS) }
@@ -293,7 +303,7 @@ fun SpotifyRankerShell(
             containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets.safeDrawing,
             bottomBar = {
-                if (!useRail) {
+                if (!useRail && !hideBottomNavForFocusedEditor) {
                     NavigationBar(
                         containerColor = MaterialTheme.colorScheme.surface,
                         tonalElevation = 0.dp,
@@ -335,7 +345,8 @@ fun SpotifyRankerShell(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding),
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding),
             ) {
                 if (useRail) {
                     NavigationRail(
