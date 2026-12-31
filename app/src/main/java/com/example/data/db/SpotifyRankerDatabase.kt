@@ -16,8 +16,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PlaylistSnapshotEntity::class,
         FavoriteEntityElo::class,
         EntityComparisonLogEntity::class,
+        CalibrationMatchupSnapshotEntity::class,
+        CalibrationConvergenceSnapshotEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = false,
 )
 abstract class SpotifyRankerDatabase : RoomDatabase() {
@@ -166,6 +168,76 @@ abstract class SpotifyRankerDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `calibration_matchup_snapshot` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `domain` TEXT NOT NULL,
+                        `interactionMode` TEXT NOT NULL,
+                        `linkedLogId` INTEGER,
+                        `entityAKey` TEXT NOT NULL,
+                        `entityBKey` TEXT NOT NULL,
+                        `entityALabel` TEXT NOT NULL,
+                        `entityBLabel` TEXT NOT NULL,
+                        `outcome` TEXT NOT NULL,
+                        `scoreA` REAL,
+                        `scoreB` REAL,
+                        `eloA` REAL NOT NULL,
+                        `eloB` REAL NOT NULL,
+                        `predictedWinProbByScore` REAL,
+                        `predictedWinProbByElo` REAL NOT NULL,
+                        `kFactor` REAL NOT NULL,
+                        `eloDeltaA` REAL NOT NULL,
+                        `eloDeltaB` REAL NOT NULL,
+                        `decisionLatencyMs` INTEGER,
+                        `formulaVersion` TEXT NOT NULL,
+                        `featureSchemaVersion` INTEGER NOT NULL,
+                        `sideAFeaturesJson` TEXT NOT NULL,
+                        `sideBFeaturesJson` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_calibration_matchup_snapshot_domain_createdAt` ON `calibration_matchup_snapshot` (`domain`, `createdAt`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_calibration_matchup_snapshot_domain_linkedLogId` ON `calibration_matchup_snapshot` (`domain`, `linkedLogId`)",
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `calibration_convergence_snapshot` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `triggerReason` TEXT NOT NULL,
+                        `formulaVersion` TEXT NOT NULL,
+                        `totalTracks` INTEGER NOT NULL,
+                        `calibratedTracksPct` REAL NOT NULL,
+                        `medianSongRd` REAL NOT NULL,
+                        `tier1MedianRd` REAL,
+                        `medianAlbumRd` REAL,
+                        `medianArtistRd` REAL,
+                        `meanAbsSongDeltaLast25` REAL,
+                        `upsetRateLast50` REAL,
+                        `top50RankChurnSincePrev` INTEGER,
+                        `artistScoreVsEloSpearman` REAL,
+                        `albumScoreVsEloSpearman` REAL,
+                        `totalSongComparisons` INTEGER NOT NULL,
+                        `totalAlbumComparisons` INTEGER NOT NULL,
+                        `totalArtistComparisons` INTEGER NOT NULL,
+                        `top50TrackIdsJson` TEXT NOT NULL,
+                        `bottleneckJson` TEXT NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_calibration_convergence_snapshot_createdAt` ON `calibration_convergence_snapshot` (`createdAt`)",
+                )
+            }
+        }
+
         fun create(context: Context): SpotifyRankerDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
@@ -181,6 +253,7 @@ abstract class SpotifyRankerDatabase : RoomDatabase() {
                     MIGRATION_6_7,
                     MIGRATION_7_8,
                     MIGRATION_8_9,
+                    MIGRATION_9_10,
                 )
                 .build()
     }

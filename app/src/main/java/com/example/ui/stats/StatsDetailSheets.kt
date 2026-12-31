@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.AlertDialog
@@ -505,6 +506,7 @@ fun MetadataEnrichDialog(
     untaggedCount: Int,
     totalCount: Int,
     onStart: (includeMusicBrainz: Boolean, forceRefreshUnlocked: Boolean) -> Unit,
+    onClearAutoTagged: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val studio = LocalStudioColors.current
@@ -524,7 +526,7 @@ fun MetadataEnrichDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "Cross-references Deezer (by album ISRC) and iTunes Search to tag genres and release years without burning Spotify API quota. Manually edited songs are always locked and preserved.",
+                    text = "Cross-references Deezer (by album ISRC) and iTunes Search in your device's language to tag genres and release years. Manually edited songs are always locked and preserved.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -576,10 +578,28 @@ fun MetadataEnrichDialog(
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = "Re-scan all unlocked songs (keeps manual edits)",
+                            text = "Replace all auto-tagged genres (keeps manual edits)",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
+                    }
+
+                    OutlinedButton(
+                        onClick = onClearAutoTagged,
+                        border = BorderStroke(1.dp, studio.rose.copy(alpha = 0.5f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.rose),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("enrich_clear_auto_genres_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Clear Auto-Tagged Genres")
                     }
                 }
             }

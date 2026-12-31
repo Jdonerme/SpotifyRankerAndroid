@@ -55,6 +55,10 @@ data class AppSettings(
     val prunedSongComparisonsCount: Int = 0,
     val prunedAlbumComparisonsCount: Int = 0,
     val prunedArtistComparisonsCount: Int = 0,
+    val calibrationRecordingEnabled: Boolean = false,
+    val includeCalibrationInBackups: Boolean = false,
+    val lastConvergenceSnapshotAtMs: Long? = null,
+    val comparisonsSinceConvergenceSnapshot: Int = 0,
 ) {
     /** Selecting 1 playlist tier automatically operates in Single-Playlist Mode. */
     val isSinglePlaylistMode: Boolean
@@ -248,6 +252,10 @@ class AppSettingsStore(
         val PRUNED_SONG_COMPARISONS_COUNT = intPreferencesKey("pruned_song_comparisons_count")
         val PRUNED_ALBUM_COMPARISONS_COUNT = intPreferencesKey("pruned_album_comparisons_count")
         val PRUNED_ARTIST_COMPARISONS_COUNT = intPreferencesKey("pruned_artist_comparisons_count")
+        val CALIBRATION_RECORDING_ENABLED = booleanPreferencesKey("calibration_recording_enabled")
+        val INCLUDE_CALIBRATION_IN_BACKUPS = booleanPreferencesKey("include_calibration_in_backups")
+        val LAST_CONVERGENCE_SNAPSHOT_AT_MS = longPreferencesKey("last_convergence_snapshot_at_ms")
+        val COMPARISONS_SINCE_CONVERGENCE_SNAPSHOT = intPreferencesKey("comparisons_since_convergence_snapshot")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -382,6 +390,11 @@ class AppSettingsStore(
             prunedSongComparisonsCount = (prefs[Keys.PRUNED_SONG_COMPARISONS_COUNT] ?: 0).coerceAtLeast(0),
             prunedAlbumComparisonsCount = (prefs[Keys.PRUNED_ALBUM_COMPARISONS_COUNT] ?: 0).coerceAtLeast(0),
             prunedArtistComparisonsCount = (prefs[Keys.PRUNED_ARTIST_COMPARISONS_COUNT] ?: 0).coerceAtLeast(0),
+            calibrationRecordingEnabled = prefs[Keys.CALIBRATION_RECORDING_ENABLED] ?: false,
+            includeCalibrationInBackups = prefs[Keys.INCLUDE_CALIBRATION_IN_BACKUPS] ?: false,
+            lastConvergenceSnapshotAtMs = prefs[Keys.LAST_CONVERGENCE_SNAPSHOT_AT_MS],
+            comparisonsSinceConvergenceSnapshot = (prefs[Keys.COMPARISONS_SINCE_CONVERGENCE_SNAPSHOT] ?: 0)
+                .coerceAtLeast(0),
         )
     }
 
@@ -713,6 +726,36 @@ class AppSettingsStore(
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.PRUNED_ALBUM_COMPARISONS_COUNT] = 0
             prefs[Keys.PRUNED_ARTIST_COMPARISONS_COUNT] = 0
+        }
+    }
+
+    suspend fun setCalibrationRecordingEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.CALIBRATION_RECORDING_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setIncludeCalibrationInBackups(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.INCLUDE_CALIBRATION_IN_BACKUPS] = enabled
+        }
+    }
+
+    suspend fun incrementComparisonsSinceConvergenceSnapshot(delta: Int = 1): Int {
+        if (delta <= 0) return current().comparisonsSinceConvergenceSnapshot
+        var updated = 0
+        context.settingsDataStore.edit { prefs ->
+            val cur = (prefs[Keys.COMPARISONS_SINCE_CONVERGENCE_SNAPSHOT] ?: 0).coerceAtLeast(0)
+            updated = cur + delta
+            prefs[Keys.COMPARISONS_SINCE_CONVERGENCE_SNAPSHOT] = updated
+        }
+        return updated
+    }
+
+    suspend fun markConvergenceSnapshotTaken(nowMs: Long) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.LAST_CONVERGENCE_SNAPSHOT_AT_MS] = nowMs
+            prefs[Keys.COMPARISONS_SINCE_CONVERGENCE_SNAPSHOT] = 0
         }
     }
 }

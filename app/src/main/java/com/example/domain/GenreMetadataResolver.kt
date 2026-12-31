@@ -106,6 +106,24 @@ class GenreMetadataResolver(
         }
     }
 
+    suspend fun clearAutoTaggedGenres(): Int = withContext(Dispatchers.IO) {
+        activeJob?.cancel()
+        activeJob = null
+        deezerAlbumGenresCache.clear()
+        artistMusicBrainzCache.clear()
+        val cleared = rankerDao.clearAutoTaggedGenres()
+        _state.value = MetadataEnrichmentState(
+            isRunning = false,
+            statusMessage = if (cleared > 0) {
+                "Cleared auto-tagged genres on $cleared song${if (cleared == 1) "" else "s"} (manual edits kept)."
+            } else {
+                "No auto-tagged genres to clear."
+            },
+            isError = false,
+        )
+        cleared
+    }
+
     suspend fun saveManualGenres(
         trackId: String,
         genres: List<String>,
@@ -163,6 +181,12 @@ class GenreMetadataResolver(
             return
         }
 
+        if (forceRefreshUnlocked) {
+            deezerAlbumGenresCache.clear()
+            artistMusicBrainzCache.clear()
+        }
+
+        val locale = deviceLocale()
         val allTracks = runCatching { rankerDao.getAllTracksOnce() }.getOrDefault(emptyList())
         val eligible = allTracks.filter { track ->
             val needsGenres = !track.genresManualOverride &&
@@ -212,20 +236,31 @@ class GenreMetadataResolver(
             for (group in bucketList) {
                 if (!scope.isActive) break
                 val rep = group.firstOrNull { !it.isrc.isNullOrBlank() } ?: group.first()
-                val lookup = resolveBucketMetadata(rep, includeMusicBrainz = includeMusicBrainz)
+                val lookup = resolveBucketMetadata(
+                    rep = rep,
+                    includeMusicBrainz = includeMusicBrainz,
+                    locale = locale,
+                )
                 val nowMs = System.currentTimeMillis()
 
                 for (track in group) {
                     val existingGenres = track.parsedGenres()
-                    val mergedGenres = if (track.genresManualOverride) {
-                        existingGenres
-                    } else if (lookup.genres.isNotEmpty()) {
-                        normalizeGenreList(lookup.genres + existingGenres, allowCustom = false)
-                    } else {
-                        existingGenres
+                    val mergedGenres = when {
+                        track.genresManualOverride -> existingGenres
+                        forceRefreshUnlocked -> normalizeGenreList(
+                            rawGenres = lookup.genres,
+                            allowCustom = false,
+                            locale = locale,
+                        )
+                        lookup.genres.isNotEmpty() -> normalizeGenreList(
+                            rawGenres = lookup.genres + existingGenres,
+                            allowCustom = false,
+                            locale = locale,
+                        )
+                        else -> existingGenres
                     }
                     val nextYear = track.releaseYear ?: lookup.releaseYear
-                    if (!track.genresManualOverride && mergedGenres.size > existingGenres.size) {
+                    if (!track.genresManualOverride && mergedGenres.isNotEmpty() && (forceRefreshUnlocked || mergedGenres != existingGenres)) {
                         taggedTracks++
                     }
                     if (track.releaseYear == null && nextYear != null) {
@@ -290,6 +325,7 @@ class GenreMetadataResolver(
     private suspend fun resolveBucketMetadata(
         rep: TrackEloEntity,
         includeMusicBrainz: Boolean,
+        locale: Locale,
     ): BucketMetadataResult {
         val collectedGenres = LinkedHashSet<String>()
         var year: Int? = rep.releaseYear
@@ -298,7 +334,7 @@ class GenreMetadataResolver(
         val cleanIsrc = rep.isrc?.trim()?.uppercase(Locale.US)?.takeIf { it.length in 10..15 }
         var deezerAlbumId: Long? = null
         if (cleanIsrc != null) {
-            val trackJson = fetchJson("https://api.deezer.com/track/isrc:${urlEncode(cleanIsrc)}")
+            val trackJson = fetchJson("https://api.deezer.com/track/isrc:${urlEncode(cleanIsrc)}", locale = locale)
             if (trackJson != null) {
                 if (year == null) {
                     year = TrackEloEntity.parseReleaseYear(trackJson.optString("release_date"))
@@ -315,7 +351,7 @@ class GenreMetadataResolver(
                 .ifBlank { rep.title.trim() }
             if (primaryArtist.isNotBlank() && baseTitle.isNotBlank()) {
                 val query = urlEncode("artist:\"$primaryArtist\" track:\"$baseTitle\"")
-                val searchJson = fetchJson("https://api.deezer.com/search?q=$query&limit=3")
+                val searchJson = fetchJson("https://api.deezer.com/search?q=$query&limit=3", locale = locale)
                 val data = searchJson?.optJSONArray("data")
                 if (data != null && data.length() > 0) {
                     val first = data.optJSONObject(0)
@@ -329,12 +365,12 @@ class GenreMetadataResolver(
             if (cached != null) {
                 collectedGenres.addAll(cached)
             } else {
-                val albumJson = fetchJson("https://api.deezer.com/album/$deezerAlbumId")
+                val albumJson = fetchJson("https://api.deezer.com/album/$deezerAlbumId", locale = locale)
                 if (albumJson != null) {
                     if (year == null) {
                         year = TrackEloEntity.parseReleaseYear(albumJson.optString("release_date"))
                     }
-                    val parsed = parseDeezerAlbumGenres(albumJson)
+                    val parsed = parseDeezerAlbumGenres(albumJson, locale = locale)
                     deezerAlbumGenresCache[deezerAlbumId] = parsed
                     collectedGenres.addAll(parsed)
                 }
@@ -343,7 +379,7 @@ class GenreMetadataResolver(
 
         // 2. iTunes Search cross-reference whenever Deezer found no usable genre or no year
         if (collectedGenres.isEmpty() || year == null) {
-            val itunes = fetchItunesMetadata(rep)
+            val itunes = fetchItunesMetadata(rep, locale = locale)
             if (itunes != null) {
                 collectedGenres.addAll(itunes.genres)
                 if (year == null) year = itunes.releaseYear
@@ -363,7 +399,7 @@ class GenreMetadataResolver(
                 if (cachedMb != null) {
                     collectedGenres.addAll(cachedMb)
                 } else {
-                    val mbGenres = fetchMusicBrainzArtistGenres(primaryArtist)
+                    val mbGenres = fetchMusicBrainzArtistGenres(primaryArtist, locale = locale)
                     artistMusicBrainzCache[artistKey] = mbGenres
                     collectedGenres.addAll(mbGenres)
                 }
@@ -371,25 +407,38 @@ class GenreMetadataResolver(
         }
 
         return BucketMetadataResult(
-            genres = normalizeGenreList(collectedGenres, allowCustom = false),
+            genres = normalizeGenreList(collectedGenres, allowCustom = false, locale = locale),
             releaseYear = year,
         )
     }
 
-    private fun parseDeezerAlbumGenres(albumJson: JSONObject): List<String> {
+    private fun parseDeezerAlbumGenres(albumJson: JSONObject, locale: Locale): List<String> {
         val raw = mutableListOf<String>()
         val genresObj = albumJson.optJSONObject("genres")
         val arr = genresObj?.optJSONArray("data")
+        val preferCanonicalEnglish = locale.language.equals("en", ignoreCase = true)
         if (arr != null) {
             for (i in 0 until arr.length()) {
-                val name = arr.optJSONObject(i)?.optString("name")?.trim().orEmpty()
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optInt("id", -1)
+                if (id in DEEZER_IGNORED_GENRE_IDS) continue
+                // Deezer edge servers can still localize genre names by caller IP even when
+                // Accept-Language is provided; map language-independent genre IDs on English devices.
+                if (preferCanonicalEnglish) {
+                    val english = mapDeezerGenreIdToEnglish(id)
+                    if (english != null) {
+                        raw.add(english)
+                        continue
+                    }
+                }
+                val name = obj.optString("name").trim()
                 if (name.isNotEmpty()) raw.add(name)
             }
         }
-        return normalizeGenreList(raw, allowCustom = false)
+        return normalizeGenreList(raw, allowCustom = false, locale = locale)
     }
 
-    private suspend fun fetchItunesMetadata(track: TrackEloEntity): BucketMetadataResult? {
+    private suspend fun fetchItunesMetadata(track: TrackEloEntity, locale: Locale): BucketMetadataResult? {
         val primaryArtist = VersionDuplicateDetector.normalizePrimaryArtist(track.artist)
             .ifBlank { track.artist.trim() }
         val baseTitle = VersionDuplicateDetector.normalizeBaseTitle(track.title)
@@ -403,8 +452,12 @@ class GenreMetadataResolver(
         lastItunesCallMs = System.currentTimeMillis()
 
         val term = urlEncode("$primaryArtist $baseTitle")
-        val json = fetchJson("https://itunes.apple.com/search?term=$term&media=music&entity=song&limit=5")
-            ?: return null
+        val (country, lang) = buildItunesLocaleParams(locale)
+        val langQuery = if (lang != null) "&lang=$lang" else ""
+        val json = fetchJson(
+            url = "https://itunes.apple.com/search?term=$term&media=music&entity=song&limit=5&country=$country$langQuery",
+            locale = locale,
+        ) ?: return null
         val results = json.optJSONArray("results") ?: return null
         if (results.length() == 0) return null
 
@@ -421,11 +474,11 @@ class GenreMetadataResolver(
         val picked = best ?: results.optJSONObject(0) ?: return null
         val genre = picked.optString("primaryGenreName").trim()
         val year = TrackEloEntity.parseReleaseYear(picked.optString("releaseDate"))
-        val normalized = normalizeGenreList(listOf(genre), allowCustom = false)
+        val normalized = normalizeGenreList(listOf(genre), allowCustom = false, locale = locale)
         return BucketMetadataResult(genres = normalized, releaseYear = year)
     }
 
-    private suspend fun fetchMusicBrainzArtistGenres(artistName: String): List<String> {
+    private suspend fun fetchMusicBrainzArtistGenres(artistName: String, locale: Locale): List<String> {
         val now = System.currentTimeMillis()
         val waitMs = (lastMusicBrainzCallMs + MUSICBRAINZ_MIN_INTERVAL_MS) - now
         if (waitMs > 0L) delay(waitMs)
@@ -435,6 +488,7 @@ class GenreMetadataResolver(
         val json = fetchJson(
             url = "https://musicbrainz.org/ws/2/artist/?query=$query&fmt=json&limit=2",
             userAgent = MUSICBRAINZ_USER_AGENT,
+            locale = locale,
         ) ?: return emptyList()
 
         val artists = json.optJSONArray("artists") ?: return emptyList()
@@ -455,15 +509,19 @@ class GenreMetadataResolver(
             .sortedByDescending { it.second }
             .map { it.first }
             .take(5)
-        return normalizeGenreList(topNames, allowCustom = false).take(3)
+        return normalizeGenreList(topNames, allowCustom = false, locale = locale).take(3)
     }
 
     private fun fetchJson(
         url: String,
         userAgent: String? = null,
+        locale: Locale = deviceLocale(),
     ): JSONObject? {
         return runCatching {
-            val builder = Request.Builder().url(url).get()
+            val builder = Request.Builder()
+                .url(url)
+                .header("Accept-Language", buildAcceptLanguageHeader(locale))
+                .get()
             if (!userAgent.isNullOrBlank()) {
                 builder.header("User-Agent", userAgent)
             }
@@ -474,6 +532,10 @@ class GenreMetadataResolver(
             }
         }.getOrNull()
     }
+
+    private fun deviceLocale(): Locale = runCatching {
+        appContext.resources.configuration.locales.takeIf { !it.isEmpty }?.get(0)
+    }.getOrNull() ?: Locale.getDefault()
 
     private fun urlEncode(value: String): String =
         URLEncoder.encode(value, StandardCharsets.UTF_8.name())
@@ -588,23 +650,109 @@ class GenreMetadataResolver(
             "emo" to "Emo",
         )
 
-        fun normalizeGenreName(raw: String?, allowCustom: Boolean = false): String? {
+        private val DEEZER_IGNORED_GENRE_IDS = setOf(0, 457, 459)
+
+        private val DEEZER_ENGLISH_GENRE_ID_MAP = mapOf(
+            2 to "African",
+            12 to "Arabic",
+            16 to "Asian",
+            52 to "French Chanson",
+            75 to "Brazilian",
+            81 to "Indian",
+            84 to "Country",
+            85 to "Alternative",
+            95 to "Kids",
+            98 to "Classical",
+            106 to "Electronic",
+            113 to "Dance / Club",
+            116 to "Hip-Hop / Rap",
+            129 to "Jazz",
+            132 to "Pop",
+            144 to "Reggae",
+            152 to "Rock",
+            153 to "Blues",
+            165 to "R&B / Soul",
+            169 to "R&B / Soul",
+            173 to "Soundtrack",
+            186 to "Christian",
+            197 to "Latin",
+            464 to "Metal",
+            466 to "Folk",
+        )
+
+        private val ENGLISH_ITUNES_COUNTRIES = setOf("US", "GB", "CA", "AU", "NZ", "IE")
+
+        private val DEFAULT_COUNTRY_BY_LANGUAGE = mapOf(
+            "en" to "US",
+            "ja" to "JP",
+            "de" to "DE",
+            "fr" to "FR",
+            "es" to "ES",
+            "it" to "IT",
+            "pt" to "BR",
+            "ko" to "KR",
+            "tr" to "TR",
+            "nl" to "NL",
+            "sv" to "SE",
+            "pl" to "PL",
+        )
+
+        fun mapDeezerGenreIdToEnglish(genreId: Int): String? = DEEZER_ENGLISH_GENRE_ID_MAP[genreId]
+
+        fun buildAcceptLanguageHeader(locale: Locale): String {
+            val lang = locale.language.lowercase(Locale.US).ifBlank { "en" }
+            val country = locale.country.uppercase(Locale.US)
+            return if (lang == "en" && country.isNotBlank() && country !in ENGLISH_ITUNES_COUNTRIES) {
+                "en-US,en;q=0.9"
+            } else if (country.length == 2) {
+                "$lang-$country,$lang;q=0.9"
+            } else {
+                lang
+            }
+        }
+
+        fun buildItunesLocaleParams(locale: Locale): Pair<String, String?> {
+            val lang = locale.language.lowercase(Locale.US).ifBlank { "en" }
+            val country = locale.country.uppercase(Locale.US)
+            return when (lang) {
+                "en" -> {
+                    val safeCountry = if (country in ENGLISH_ITUNES_COUNTRIES) country else "US"
+                    safeCountry to "en_us"
+                }
+                "ja" -> {
+                    val safeCountry = if (country.length == 2) country else "JP"
+                    safeCountry to "ja_jp"
+                }
+                else -> {
+                    val safeCountry = country.takeIf { it.length == 2 }
+                        ?: DEFAULT_COUNTRY_BY_LANGUAGE[lang]
+                        ?: "US"
+                    safeCountry to null
+                }
+            }
+        }
+
+        fun normalizeGenreName(
+            raw: String?,
+            allowCustom: Boolean = false,
+            locale: Locale = Locale.US,
+        ): String? {
             val cleaned = raw
                 ?.trim()
                 ?.replace(Regex("\\s+"), " ")
                 .orEmpty()
             if (cleaned.length < 2 || cleaned.length > 36) return null
-            val lower = cleaned.lowercase(Locale.US)
-            if (!allowCustom && lower in IGNORED_RAW_GENRES) return null
-            CANONICAL_GENRE_MAP[lower]?.let { return it }
+            val lowerAscii = cleaned.lowercase(Locale.US)
+            if (!allowCustom && lowerAscii in IGNORED_RAW_GENRES) return null
+            CANONICAL_GENRE_MAP[lowerAscii]?.let { return it }
             // Avoid noisy non-genre numeric/decade community tags from MusicBrainz unless custom
-            if (!allowCustom && lower.matches(Regex("^\\d{4}s?$"))) return null
+            if (!allowCustom && lowerAscii.matches(Regex("^\\d{4}s?$"))) return null
             return cleaned.split(' ').joinToString(" ") { word ->
                 if (word.any { it.isUpperCase() } && word.length <= 4) {
                     word
                 } else {
                     word.replaceFirstChar { ch ->
-                        if (ch.isLowerCase()) ch.titlecase(Locale.US) else ch.toString()
+                        if (ch.isLowerCase()) ch.titlecase(locale) else ch.toString()
                     }
                 }
             }
@@ -613,11 +761,12 @@ class GenreMetadataResolver(
         fun normalizeGenreList(
             rawGenres: Iterable<String?>,
             allowCustom: Boolean = false,
+            locale: Locale = Locale.US,
         ): List<String> {
             val seen = LinkedHashMap<String, String>()
             for (raw in rawGenres) {
-                val normalized = normalizeGenreName(raw, allowCustom = allowCustom) ?: continue
-                val key = normalized.lowercase(Locale.US)
+                val normalized = normalizeGenreName(raw, allowCustom = allowCustom, locale = locale) ?: continue
+                val key = normalized.lowercase(locale)
                 if (key !in seen) {
                     seen[key] = normalized
                 }

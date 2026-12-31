@@ -383,6 +383,10 @@ fun StatsScreen(
                     forceRefreshUnlocked = forceRefresh,
                 )
             },
+            onClearAutoTagged = {
+                showEnrichDialog = false
+                viewModel.clearAutoTaggedGenres()
+            },
             onDismiss = { showEnrichDialog = false },
         )
     }

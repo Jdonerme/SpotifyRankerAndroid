@@ -825,10 +825,17 @@ class RankingsViewModel(
             dragLeaderboardState.value = current.copy(isCommitting = true)
             try {
                 val insertedLogIds = withContext(Dispatchers.IO) {
-                    container.rankerDao.applyDragReorder(
+                    val ids = container.rankerDao.applyDragReorder(
                         updatedTracks = payload.updatedTracks,
                         logs = payload.logs,
                     )
+                    container.calibrationRecorder.recordSongBatch(
+                        previousTracksById = payload.previousTracks.associateBy { it.trackId },
+                        logs = payload.logs,
+                        insertedLogIds = ids,
+                        interactionMode = com.example.data.db.CalibrationMatchupSnapshotEntity.MODE_DRAG_REORDER,
+                    )
+                    ids
                 }
                 val undoSnapshot = DragUndoSnapshot(
                     movedTrackId = payload.primaryMovedTrackId,
@@ -930,6 +937,10 @@ class RankingsViewModel(
                     container.rankerDao.undoDragReorder(
                         previousTracks = snapshot.previousTracks,
                         insertedLogIds = snapshot.insertedLogIds,
+                    )
+                    container.calibrationRecorder.deleteByLinkedLogIds(
+                        domain = com.example.data.db.CalibrationMatchupSnapshotEntity.DOMAIN_SONG,
+                        logIds = snapshot.insertedLogIds,
                     )
                 }
                 dragLeaderboardState.value = dragLeaderboardState.value.copy(
@@ -1050,10 +1061,31 @@ class RankingsViewModel(
             try {
                 val result = BinarySearchRankEngine.finalizePlacement(nextSession)
                 val insertedLogIds = withContext(Dispatchers.IO) {
-                    container.rankerDao.applyDragReorder(
+                    val ids = container.rankerDao.applyDragReorder(
                         updatedTracks = result.updatedTracks,
                         logs = result.logs,
                     )
+                    val anchorLogId = ids.firstOrNull()
+                    val nowMs = System.currentTimeMillis()
+                    for (step in nextSession.steps) {
+                        val stepOutcome = if (step.vote == BinarySearchVote.PREFER_TARGET) {
+                            com.example.domain.ComparisonOutcome.WINNER_A
+                        } else {
+                            com.example.domain.ComparisonOutcome.WINNER_B
+                        }
+                        container.calibrationRecorder.recordSongMatchup(
+                            trackA = nextSession.target,
+                            trackB = step.opponent,
+                            outcome = stepOutcome,
+                            interactionMode = com.example.data.db.CalibrationMatchupSnapshotEntity.MODE_BINARY_SEARCH,
+                            kFactor = 0.0,
+                            eloDeltaA = result.deltaElo,
+                            eloDeltaB = 0.0,
+                            linkedLogId = anchorLogId,
+                            nowMs = nowMs,
+                        )
+                    }
+                    ids
                 }
                 val undoSnapshot = DragUndoSnapshot(
                     movedTrackId = result.targetAfter.trackId,
@@ -1157,6 +1189,10 @@ class RankingsViewModel(
                     container.rankerDao.undoDragReorder(
                         previousTracks = snap.previousTracks,
                         insertedLogIds = snap.insertedLogIds,
+                    )
+                    container.calibrationRecorder.deleteByLinkedLogIds(
+                        domain = com.example.data.db.CalibrationMatchupSnapshotEntity.DOMAIN_SONG,
+                        logIds = snap.insertedLogIds,
                     )
                 }
                 binarySearchRankState.value = BinarySearchRankUiState()

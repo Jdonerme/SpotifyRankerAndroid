@@ -237,6 +237,19 @@ class AppContainer(context: Context) {
         moshi = moshi,
     )
 
+    val calibrationRecorder: com.example.domain.CalibrationRecorder = com.example.domain.CalibrationRecorder(
+        rankerDao = rankerDao,
+        settingsStore = settingsStore,
+        moshi = moshi,
+    )
+
+    val calibrationExportManager: com.example.domain.CalibrationExportManager =
+        com.example.domain.CalibrationExportManager(
+            rankerDao = rankerDao,
+            settingsStore = settingsStore,
+            moshi = moshi,
+        )
+
     val listeningHistorySyncer: ListeningHistorySyncer = ListeningHistorySyncer(
         apiClient = apiClient,
         mockDataProvider = mockDataProvider,

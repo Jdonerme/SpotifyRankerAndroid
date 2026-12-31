@@ -390,4 +390,26 @@ class StatsAnalyticsAndPeakTest {
         assertEquals("t1_down", w90.fallers.first().track.trackId)
         assertEquals(-28.0, w90.fallers.first().netDeltaElo, 0.01)
     }
+
+    @Test
+    fun genreMetadataResolver_respectsDeviceLocaleAndMapsDeezerIdsForEnglish() {
+        val enUs = java.util.Locale.US
+        val enTr = java.util.Locale.Builder().setLanguage("en").setRegion("TR").build()
+        val deDe = java.util.Locale.GERMANY
+        val jaJp = java.util.Locale.JAPAN
+
+        assertEquals("en-US,en;q=0.9", GenreMetadataResolver.buildAcceptLanguageHeader(enUs))
+        assertEquals("en-US,en;q=0.9", GenreMetadataResolver.buildAcceptLanguageHeader(enTr))
+        assertEquals("de-DE,de;q=0.9", GenreMetadataResolver.buildAcceptLanguageHeader(deDe))
+
+        assertEquals("US" to "en_us", GenreMetadataResolver.buildItunesLocaleParams(enUs))
+        assertEquals("US" to "en_us", GenreMetadataResolver.buildItunesLocaleParams(enTr))
+        assertEquals("DE" to null, GenreMetadataResolver.buildItunesLocaleParams(deDe))
+        assertEquals("JP" to "ja_jp", GenreMetadataResolver.buildItunesLocaleParams(jaJp))
+
+        assertEquals("Alternative", GenreMetadataResolver.mapDeezerGenreIdToEnglish(85))
+        assertEquals("Electronic", GenreMetadataResolver.mapDeezerGenreIdToEnglish(106))
+        assertEquals("Hip-Hop / Rap", GenreMetadataResolver.mapDeezerGenreIdToEnglish(116))
+        assertEquals("Soundtrack", GenreMetadataResolver.mapDeezerGenreIdToEnglish(173))
+    }
 }

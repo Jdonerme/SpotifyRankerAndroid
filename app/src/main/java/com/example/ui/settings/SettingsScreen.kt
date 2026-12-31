@@ -3,6 +3,7 @@ package com.example.ui.settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -303,11 +304,21 @@ fun SettingsScreen(
         }
     }
 
+    var showClearCalibrationConfirm by remember { mutableStateOf(false) }
+
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/gzip"),
     ) { uri ->
         if (uri != null) {
             viewModel.exportDatabaseToUri(context.contentResolver, uri)
+        }
+    }
+
+    val calibrationExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/gzip"),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportCalibrationToUri(context.contentResolver, uri)
         }
     }
 
@@ -411,6 +422,9 @@ fun SettingsScreen(
                             append("Play Events: ${preview.playEventCount}\n")
                             append("Ranking Sessions: ${preview.sessionCount}\n")
                             append("Comparison Logs: ${preview.comparisonCount}\n")
+                            if (preview.calibrationRowCount > 0) {
+                                append("Calibration Telemetry Rows: ${preview.calibrationRowCount}\n")
+                            }
                             append("Exported: ${formatTimestamp(preview.exportedAtMs)}")
                         },
                         style = MonoTabularStyle.copy(
@@ -435,6 +449,46 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { viewModel.cancelImportPreview() }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (showClearCalibrationConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearCalibrationConfirm = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Clear Calibration Data?", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Text(
+                    text = "Deletes all ${state.calibrationCounts.totalMatchups} recorded matchup snapshots and ${state.calibrationCounts.convergenceCount} convergence snapshots. Your song, album, and artist rankings will not be affected.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearCalibrationConfirm = false
+                        viewModel.clearCalibrationData()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = studio.rose,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("settings_confirm_clear_calibration_button"),
+                ) {
+                    Text("Clear Data")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showClearCalibrationConfirm = false },
+                    modifier = Modifier.height(48.dp),
+                ) {
                     Text("Cancel")
                 }
             },
@@ -2267,6 +2321,144 @@ fun SettingsScreen(
                             Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Import Backup", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    HorizontalDivider(color = studio.border)
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Quiet opt-in Calibration & Tuning Telemetry sub-section
+                    Surface(
+                        color = studio.surfaceElevated,
+                        border = BorderStroke(1.dp, studio.border),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Calibration & Tuning Data",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = "Quietly logs pre-pick Artist, Album & Song feature snapshots plus periodic convergence checks.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Switch(
+                                    checked = state.settings.calibrationRecordingEnabled,
+                                    onCheckedChange = { viewModel.setCalibrationRecordingEnabled(it) },
+                                    colors = SwitchDefaults.colors(checkedTrackColor = studio.emerald),
+                                    modifier = Modifier.testTag("settings_calibration_recording_switch"),
+                                )
+                            }
+
+                            AnimatedVisibility(
+                                visible = state.settings.calibrationRecordingEnabled || state.calibrationCounts.totalRows > 0,
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    val c = state.calibrationCounts
+                                    Text(
+                                        text = "${c.artistCount} Artists · ${c.albumCount} Albums · ${c.songCount} Songs · ${c.convergenceCount} Snapshots",
+                                        style = MonoTabularStyle.copy(
+                                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                        ),
+                                        color = studio.muted,
+                                        modifier = Modifier.testTag("settings_calibration_counts_text"),
+                                    )
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Include in Regular Backups",
+                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Text(
+                                                text = "Embeds calibration rows inside local & Drive backups.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Switch(
+                                            checked = state.settings.includeCalibrationInBackups,
+                                            onCheckedChange = { viewModel.setIncludeCalibrationInBackups(it) },
+                                            colors = SwitchDefaults.colors(checkedTrackColor = studio.emerald),
+                                            modifier = Modifier.testTag("settings_calibration_in_backups_switch"),
+                                        )
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+                                                calibrationExportLauncher.launch(
+                                                    "spotify-ranker-calibration-$stamp.json.gz",
+                                                )
+                                            },
+                                            enabled = !state.isBusy,
+                                            border = BorderStroke(1.dp, studio.emerald.copy(alpha = 0.55f)),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.emerald),
+                                            contentPadding = PaddingValues(horizontal = 10.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("export_calibration_button"),
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Upload,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "Export Dataset",
+                                                style = MaterialTheme.typography.labelMedium,
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { showClearCalibrationConfirm = true },
+                                            enabled = !state.isBusy && c.totalRows > 0,
+                                            border = BorderStroke(1.dp, studio.rose.copy(alpha = 0.5f)),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.rose),
+                                            contentPadding = PaddingValues(horizontal = 10.dp),
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .testTag("clear_calibration_button"),
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.DeleteSweep,
+                                                contentDescription = "Clear calibration data",
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Clear", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

@@ -245,3 +245,93 @@ data class EntityComparisonLogEntity(
     val kFactor: Double,
     val createdAt: Long,
 )
+
+@JsonClass(generateAdapter = true)
+@Entity(
+    tableName = "calibration_matchup_snapshot",
+    indices = [
+        Index(value = ["domain", "createdAt"]),
+        Index(value = ["domain", "linkedLogId"]),
+    ],
+)
+data class CalibrationMatchupSnapshotEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val domain: String,
+    val interactionMode: String,
+    val linkedLogId: Long? = null,
+    val entityAKey: String,
+    val entityBKey: String,
+    val entityALabel: String,
+    val entityBLabel: String,
+    val outcome: String,
+    val scoreA: Double? = null,
+    val scoreB: Double? = null,
+    val eloA: Double,
+    val eloB: Double,
+    val predictedWinProbByScore: Double? = null,
+    val predictedWinProbByElo: Double,
+    val kFactor: Double,
+    val eloDeltaA: Double,
+    val eloDeltaB: Double,
+    val decisionLatencyMs: Long? = null,
+    val formulaVersion: String,
+    val featureSchemaVersion: Int = CURRENT_FEATURE_SCHEMA_VERSION,
+    val sideAFeaturesJson: String,
+    val sideBFeaturesJson: String,
+    val createdAt: Long,
+) {
+    companion object {
+        const val DOMAIN_ARTIST = "ARTIST"
+        const val DOMAIN_ALBUM = "ALBUM"
+        const val DOMAIN_SONG = "SONG"
+
+        const val MODE_QUICK_COMPARE = "QUICK_COMPARE"
+        const val MODE_BINARY_SEARCH = "BINARY_SEARCH"
+        const val MODE_SESSION_RANK = "SESSION_RANK"
+        const val MODE_DRAG_REORDER = "DRAG_REORDER"
+
+        const val OUTCOME_A_WIN = "A_WIN"
+        const val OUTCOME_B_WIN = "B_WIN"
+        const val OUTCOME_TIE = "TIE"
+
+        const val CURRENT_FEATURE_SCHEMA_VERSION = 1
+        const val CURRENT_FORMULA_VERSION = "artist_v2|album_v2|elo_v3"
+    }
+}
+
+@JsonClass(generateAdapter = true)
+@Entity(
+    tableName = "calibration_convergence_snapshot",
+    indices = [
+        Index(value = ["createdAt"]),
+    ],
+)
+data class CalibrationConvergenceSnapshotEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val createdAt: Long,
+    val triggerReason: String,
+    val formulaVersion: String,
+    val totalTracks: Int,
+    val calibratedTracksPct: Double,
+    val medianSongRd: Double,
+    val tier1MedianRd: Double? = null,
+    val medianAlbumRd: Double? = null,
+    val medianArtistRd: Double? = null,
+    val meanAbsSongDeltaLast25: Double? = null,
+    val upsetRateLast50: Double? = null,
+    val top50RankChurnSincePrev: Int? = null,
+    val artistScoreVsEloSpearman: Double? = null,
+    val albumScoreVsEloSpearman: Double? = null,
+    val totalSongComparisons: Int,
+    val totalAlbumComparisons: Int,
+    val totalArtistComparisons: Int,
+    val top50TrackIdsJson: String,
+    val bottleneckJson: String,
+) {
+    companion object {
+        const val TRIGGER_PERIODIC_25 = "PERIODIC_25"
+        const val TRIGGER_DAILY_24H = "DAILY_24H"
+        const val TRIGGER_MANUAL_EXPORT = "MANUAL_EXPORT"
+    }
+}
+

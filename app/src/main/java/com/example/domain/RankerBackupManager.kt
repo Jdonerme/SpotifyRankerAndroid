@@ -2,6 +2,8 @@ package com.example.domain
 
 import android.content.ContentResolver
 import android.net.Uri
+import com.example.data.db.CalibrationConvergenceSnapshotEntity
+import com.example.data.db.CalibrationMatchupSnapshotEntity
 import com.example.data.db.ComparisonLogEntity
 import com.example.data.db.EntityComparisonLogEntity
 import com.example.data.db.FavoriteEntityElo
@@ -60,6 +62,8 @@ data class RankerBackupPayload(
     val prunedSongComparisonsCount: Int = 0,
     val prunedAlbumComparisonsCount: Int = 0,
     val prunedArtistComparisonsCount: Int = 0,
+    val calibrationMatchupSnapshots: List<CalibrationMatchupSnapshotEntity> = emptyList(),
+    val calibrationConvergenceSnapshots: List<CalibrationConvergenceSnapshotEntity> = emptyList(),
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 1
@@ -74,6 +78,7 @@ data class BackupPreview(
     val comparisonCount: Int,
     val snapshotCount: Int,
     val favoriteEntityCount: Int = 0,
+    val calibrationRowCount: Int = 0,
     val exportedAtMs: Long,
 )
 
@@ -139,6 +144,18 @@ class RankerBackupManager(
                 prunedArtistsTotal = settings.prunedArtistComparisonsCount
             }
 
+            val includeCalibration = settings.includeCalibrationInBackups
+            val calibrationMatchups = if (includeCalibration) {
+                rankerDao.getAllCalibrationMatchupsOnce()
+            } else {
+                emptyList()
+            }
+            val calibrationConvergence = if (includeCalibration) {
+                rankerDao.getAllConvergenceSnapshotsOnce()
+            } else {
+                emptyList()
+            }
+
             RankerBackupPayload(
                 schemaVersion = RankerBackupPayload.CURRENT_SCHEMA_VERSION,
                 exportedAtMs = nowMs,
@@ -166,6 +183,8 @@ class RankerBackupManager(
                 prunedSongComparisonsCount = prunedSongsTotal,
                 prunedAlbumComparisonsCount = prunedAlbumsTotal,
                 prunedArtistComparisonsCount = prunedArtistsTotal,
+                calibrationMatchupSnapshots = calibrationMatchups,
+                calibrationConvergenceSnapshots = calibrationConvergence,
             )
         }
 
@@ -216,6 +235,8 @@ class RankerBackupManager(
             playlistSnapshots = payload.playlistSnapshots,
             favoriteEntities = payload.favoriteEntities,
             entityComparisonLogs = payload.entityComparisonLogs,
+            calibrationMatchupSnapshots = payload.calibrationMatchupSnapshots,
+            calibrationConvergenceSnapshots = payload.calibrationConvergenceSnapshots,
         )
         val resolvedTierCount = payload.tierCount
             ?: if (payload.appMode == AppSettings.APP_MODE_SINGLE_PLAYLIST) 1 else AppSettings.DEFAULT_TIER_COUNT
@@ -368,6 +389,7 @@ class RankerBackupManager(
                 comparisonCount = payload.comparisonLogs.size + payload.prunedSongComparisonsCount.coerceAtLeast(0),
                 snapshotCount = payload.playlistSnapshots.size,
                 favoriteEntityCount = payload.favoriteEntities.size,
+                calibrationRowCount = payload.calibrationMatchupSnapshots.size + payload.calibrationConvergenceSnapshots.size,
                 exportedAtMs = payload.exportedAtMs,
             )
         }

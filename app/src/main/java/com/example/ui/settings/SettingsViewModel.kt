@@ -83,6 +83,7 @@ data class SettingsUiState(
     val driveState: DriveBackupUiState = DriveBackupUiState(),
     val offlineLoggerState: OfflineNotificationLoggerState = OfflineNotificationLoggerState(),
     val artworkCacheState: ArtworkCacheState = ArtworkCacheState(),
+    val calibrationCounts: com.example.data.db.CalibrationCountsRow = com.example.data.db.CalibrationCountsRow(),
 ) {
     val statusMessage: String?
         get() = statusFeedback?.message
@@ -201,6 +202,7 @@ class SettingsViewModel(
         val triggeringRuleId: String?,
         val ruleProgress: ModifierRuleProgress?,
         val artworkCache: ArtworkCacheState,
+        val calibrationCounts: com.example.data.db.CalibrationCountsRow,
     )
 
     private val coreFlow = combine(
@@ -218,12 +220,14 @@ class SettingsViewModel(
         triggeringModifierRuleId,
         modifierRuleProgress,
         container.artworkPreloader.cacheState,
-    ) { busy, triggeringId, progress, artworkCache ->
+        container.rankerDao.observeCalibrationCounts(),
+    ) { busy, triggeringId, progress, artworkCache, calCounts ->
         ActivityState(
             isBusy = busy,
             triggeringRuleId = triggeringId,
             ruleProgress = progress,
             artworkCache = artworkCache,
+            calibrationCounts = calCounts,
         )
     }
 
@@ -247,6 +251,7 @@ class SettingsViewModel(
             driveState = drive,
             offlineLoggerState = core.offlineLogger,
             artworkCacheState = activity.artworkCache,
+            calibrationCounts = activity.calibrationCounts,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -816,6 +821,71 @@ class SettingsViewModel(
                 )
             } catch (err: Exception) {
                 emitStatus(err.message ?: "Database restore failed.", isError = true)
+            } finally {
+                isBusy.value = false
+            }
+        }
+    }
+
+    fun setCalibrationRecordingEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsStore.setCalibrationRecordingEnabled(enabled)
+            emitStatus(
+                if (enabled) {
+                    "Calibration telemetry recording enabled (runs quietly in background)."
+                } else {
+                    "Calibration telemetry recording paused."
+                },
+            )
+        }
+    }
+
+    fun setIncludeCalibrationInBackups(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsStore.setIncludeCalibrationInBackups(enabled)
+            emitStatus(
+                if (enabled) {
+                    "Calibration telemetry will be included in local & Drive backups."
+                } else {
+                    "Calibration telemetry excluded from regular backups."
+                },
+            )
+        }
+    }
+
+    fun exportCalibrationToUri(contentResolver: ContentResolver, uri: Uri) {
+        if (isBusy.value) return
+        viewModelScope.launch {
+            isBusy.value = true
+            try {
+                val summary = container.calibrationExportManager.exportToUri(contentResolver, uri)
+                val kb = (summary.compressedBytes / 1024.0).coerceAtLeast(0.1)
+                val sizeLabel = if (kb >= 1024.0) {
+                    String.format(java.util.Locale.US, "%.2f MB", kb / 1024.0)
+                } else {
+                    String.format(java.util.Locale.US, "%.1f KB", kb)
+                }
+                emitStatus(
+                    "Exported calibration dataset (${summary.artistMatchups} artists, ${summary.albumMatchups} albums, " +
+                        "${summary.songMatchups} songs, ${summary.liveEntityRows} live entities · $sizeLabel).",
+                )
+            } catch (err: Exception) {
+                emitStatus(err.message ?: "Calibration export failed.", isError = true)
+            } finally {
+                isBusy.value = false
+            }
+        }
+    }
+
+    fun clearCalibrationData() {
+        if (isBusy.value) return
+        viewModelScope.launch {
+            isBusy.value = true
+            try {
+                container.calibrationRecorder.clearAllData()
+                emitStatus("Cleared recorded calibration & convergence data (rankings untouched).")
+            } catch (err: Exception) {
+                emitStatus(err.message ?: "Failed to clear calibration data.", isError = true)
             } finally {
                 isBusy.value = false
             }

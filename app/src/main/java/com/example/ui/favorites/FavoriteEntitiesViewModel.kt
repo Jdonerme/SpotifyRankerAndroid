@@ -907,6 +907,19 @@ class FavoriteEntitiesViewModel(
                 log = eval.log,
             )
             undoRecord.logId = logId
+            container.calibrationRecorder.recordEntityMatchup(
+                entityA = freshA,
+                entityB = freshB,
+                outcome = outcome,
+                interactionMode = com.example.data.db.CalibrationMatchupSnapshotEntity.MODE_QUICK_COMPARE,
+                kFactor = eval.log.kFactor,
+                eloDeltaA = eval.deltaA,
+                eloDeltaB = eval.deltaB,
+                linkedLogId = logId,
+                recentLogsA = logsA,
+                recentLogsB = logsB,
+                nowMs = nowMs,
+            )
             if (activeType == FavoriteEntityType.ALBUM) {
                 container.favoriteEntitySeedingEngine.refreshArtistArtworksFromAlbums()
             }
@@ -1021,6 +1034,12 @@ class FavoriteEntitiesViewModel(
                     restoredB = last.previousB,
                     logId = persistedId,
                 )
+                val domain = if (activeType == FavoriteEntityType.ARTIST) {
+                    com.example.data.db.CalibrationMatchupSnapshotEntity.DOMAIN_ARTIST
+                } else {
+                    com.example.data.db.CalibrationMatchupSnapshotEntity.DOMAIN_ALBUM
+                }
+                container.calibrationRecorder.deleteByLinkedLogIds(domain, listOf(persistedId))
                 if (activeType == FavoriteEntityType.ALBUM) {
                     container.favoriteEntitySeedingEngine.refreshArtistArtworksFromAlbums()
                 }
@@ -1260,6 +1279,11 @@ class FavoriteEntitiesViewModel(
                         updatedEntities = result.updatedEntities,
                         logs = result.logs,
                     )
+                    container.calibrationRecorder.recordEntityDragBatch(
+                        previousByKey = result.previousEntities.associateBy { it.entityKey },
+                        logs = result.logs,
+                        insertedLogIds = ids,
+                    )
                     if (type == FavoriteEntityType.ALBUM) {
                         container.favoriteEntitySeedingEngine.refreshArtistArtworksFromAlbums()
                     }
@@ -1323,6 +1347,12 @@ class FavoriteEntitiesViewModel(
                         previousEntities = snap.previousEntities,
                         insertedLogIds = snap.insertedLogIds,
                     )
+                    val domain = if (snap.entityType == FavoriteEntityType.ARTIST) {
+                        com.example.data.db.CalibrationMatchupSnapshotEntity.DOMAIN_ARTIST
+                    } else {
+                        com.example.data.db.CalibrationMatchupSnapshotEntity.DOMAIN_ALBUM
+                    }
+                    container.calibrationRecorder.deleteByLinkedLogIds(domain, snap.insertedLogIds)
                     if (snap.entityType == FavoriteEntityType.ALBUM) {
                         container.favoriteEntitySeedingEngine.refreshArtistArtworksFromAlbums()
                     }
@@ -1401,6 +1431,26 @@ class FavoriteEntitiesViewModel(
                         updatedEntities = result.updatedEntities,
                         logs = result.logs,
                     )
+                    val anchorLogId = ids.firstOrNull()
+                    val nowMs = System.currentTimeMillis()
+                    for (step in nextSession.steps) {
+                        val stepOutcome = if (step.vote == BinarySearchVote.PREFER_TARGET) {
+                            ComparisonOutcome.WINNER_A
+                        } else {
+                            ComparisonOutcome.WINNER_B
+                        }
+                        container.calibrationRecorder.recordEntityMatchup(
+                            entityA = nextSession.target,
+                            entityB = step.opponent,
+                            outcome = stepOutcome,
+                            interactionMode = com.example.data.db.CalibrationMatchupSnapshotEntity.MODE_BINARY_SEARCH,
+                            kFactor = 0.0,
+                            eloDeltaA = result.deltaElo,
+                            eloDeltaB = 0.0,
+                            linkedLogId = anchorLogId,
+                            nowMs = nowMs,
+                        )
+                    }
                     if (result.targetAfter.type == FavoriteEntityType.ALBUM) {
                         container.favoriteEntitySeedingEngine.refreshArtistArtworksFromAlbums()
                     }
@@ -1465,6 +1515,12 @@ class FavoriteEntitiesViewModel(
                         previousEntities = snap.previousEntities,
                         insertedLogIds = snap.insertedLogIds,
                     )
+                    val domain = if (snap.entityType == FavoriteEntityType.ARTIST) {
+                        com.example.data.db.CalibrationMatchupSnapshotEntity.DOMAIN_ARTIST
+                    } else {
+                        com.example.data.db.CalibrationMatchupSnapshotEntity.DOMAIN_ALBUM
+                    }
+                    container.calibrationRecorder.deleteByLinkedLogIds(domain, snap.insertedLogIds)
                     if (snap.entityType == FavoriteEntityType.ALBUM) {
                         container.favoriteEntitySeedingEngine.refreshArtistArtworksFromAlbums()
                     }

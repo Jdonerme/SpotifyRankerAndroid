@@ -30,6 +30,19 @@ data class TrackPlayTimestampRow(
     val playedAt: Long,
 )
 
+data class CalibrationCountsRow(
+    val artistCount: Int = 0,
+    val albumCount: Int = 0,
+    val songCount: Int = 0,
+    val convergenceCount: Int = 0,
+) {
+    val totalMatchups: Int
+        get() = artistCount + albumCount + songCount
+
+    val totalRows: Int
+        get() = totalMatchups + convergenceCount
+}
+
 @Dao
 interface RankerDao {
     @Query(
@@ -151,6 +164,12 @@ interface RankerDao {
             updateTracksManualGenresChunk(chunk, genresSerialized, manualOverride, enrichedAt)
         }
     }
+
+    @Query(
+        "UPDATE track_elo SET genresSerialized = NULL, genreEnrichedAt = NULL " +
+            "WHERE genresManualOverride = 0",
+    )
+    suspend fun clearAutoTaggedGenres(): Int
 
     @Query("SELECT COUNT(*) FROM play_event WHERE trackId = :trackId AND playedAt >= :sinceMs")
     suspend fun countRecentPlays(trackId: String, sinceMs: Long): Int
@@ -673,6 +692,8 @@ interface RankerDao {
         playlistSnapshots: List<PlaylistSnapshotEntity> = emptyList(),
         favoriteEntities: List<FavoriteEntityElo> = emptyList(),
         entityComparisonLogs: List<EntityComparisonLogEntity> = emptyList(),
+        calibrationMatchupSnapshots: List<CalibrationMatchupSnapshotEntity> = emptyList(),
+        calibrationConvergenceSnapshots: List<CalibrationConvergenceSnapshotEntity> = emptyList(),
     ) {
         clearTracks()
         clearPlayEvents()
@@ -681,6 +702,8 @@ interface RankerDao {
         clearSnapshots()
         clearAllFavoriteEntities()
         clearAllEntityComparisonLogs()
+        clearCalibrationMatchups()
+        clearConvergenceSnapshots()
         if (tracks.isNotEmpty()) upsertTracks(tracks)
         if (playEvents.isNotEmpty()) insertPlayEvents(playEvents)
         if (sessions.isNotEmpty()) insertSessions(sessions)
@@ -688,6 +711,16 @@ interface RankerDao {
         if (playlistSnapshots.isNotEmpty()) upsertSnapshots(playlistSnapshots)
         if (favoriteEntities.isNotEmpty()) upsertFavoriteEntities(favoriteEntities)
         if (entityComparisonLogs.isNotEmpty()) insertEntityComparisonLogs(entityComparisonLogs)
+        if (calibrationMatchupSnapshots.isNotEmpty()) {
+            for (chunk in calibrationMatchupSnapshots.chunked(500)) {
+                insertCalibrationMatchups(chunk)
+            }
+        }
+        if (calibrationConvergenceSnapshots.isNotEmpty()) {
+            for (chunk in calibrationConvergenceSnapshots.chunked(250)) {
+                insertConvergenceSnapshots(chunk)
+            }
+        }
     }
 
     @Transaction
@@ -896,5 +929,94 @@ interface RankerDao {
     ) {
         if (previousEntities.isNotEmpty()) upsertFavoriteEntities(previousEntities)
         if (insertedLogIds.isNotEmpty()) deleteEntityComparisonLogsByIds(insertedLogIds)
+    }
+
+    // ---- Calibration & Convergence Telemetry (v10) ----
+
+    @Query(
+        """
+        SELECT
+            (SELECT COUNT(*) FROM calibration_matchup_snapshot WHERE domain = 'ARTIST') AS artistCount,
+            (SELECT COUNT(*) FROM calibration_matchup_snapshot WHERE domain = 'ALBUM') AS albumCount,
+            (SELECT COUNT(*) FROM calibration_matchup_snapshot WHERE domain = 'SONG') AS songCount,
+            (SELECT COUNT(*) FROM calibration_convergence_snapshot) AS convergenceCount
+        """
+    )
+    fun observeCalibrationCounts(): Flow<CalibrationCountsRow>
+
+    @Query("SELECT COUNT(*) FROM calibration_matchup_snapshot")
+    suspend fun getCalibrationMatchupCountOnce(): Int
+
+    @Query("SELECT * FROM calibration_matchup_snapshot ORDER BY createdAt ASC, id ASC")
+    suspend fun getAllCalibrationMatchupsOnce(): List<CalibrationMatchupSnapshotEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCalibrationMatchup(snapshot: CalibrationMatchupSnapshotEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCalibrationMatchups(snapshots: List<CalibrationMatchupSnapshotEntity>)
+
+    @Query("DELETE FROM calibration_matchup_snapshot WHERE domain = :domain AND linkedLogId IN (:logIds)")
+    suspend fun deleteCalibrationMatchupsByLinkedLogIds(domain: String, logIds: List<Long>)
+
+    @Query(
+        """
+        DELETE FROM calibration_matchup_snapshot
+        WHERE id IN (
+            SELECT id FROM calibration_matchup_snapshot
+            WHERE domain = 'SONG'
+            ORDER BY createdAt ASC, id ASC
+            LIMIT :limit
+        )
+        """
+    )
+    suspend fun trimOldestSongCalibrationMatchups(limit: Int): Int
+
+    @Query(
+        """
+        DELETE FROM calibration_matchup_snapshot
+        WHERE id IN (
+            SELECT id FROM calibration_matchup_snapshot
+            ORDER BY createdAt ASC, id ASC
+            LIMIT :limit
+        )
+        """
+    )
+    suspend fun trimOldestCalibrationMatchups(limit: Int): Int
+
+    @Query("DELETE FROM calibration_matchup_snapshot")
+    suspend fun clearCalibrationMatchups()
+
+    @Query("SELECT * FROM calibration_convergence_snapshot ORDER BY createdAt ASC, id ASC")
+    suspend fun getAllConvergenceSnapshotsOnce(): List<CalibrationConvergenceSnapshotEntity>
+
+    @Query("SELECT * FROM calibration_convergence_snapshot ORDER BY createdAt DESC, id DESC LIMIT 1")
+    suspend fun getLatestConvergenceSnapshot(): CalibrationConvergenceSnapshotEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertConvergenceSnapshot(snapshot: CalibrationConvergenceSnapshotEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertConvergenceSnapshots(snapshots: List<CalibrationConvergenceSnapshotEntity>)
+
+    @Query(
+        """
+        DELETE FROM calibration_convergence_snapshot
+        WHERE id NOT IN (
+            SELECT id FROM calibration_convergence_snapshot
+            ORDER BY createdAt DESC, id DESC
+            LIMIT :keepCount
+        )
+        """
+    )
+    suspend fun trimOldestConvergenceSnapshots(keepCount: Int)
+
+    @Query("DELETE FROM calibration_convergence_snapshot")
+    suspend fun clearConvergenceSnapshots()
+
+    @Transaction
+    suspend fun clearAllCalibrationData() {
+        clearCalibrationMatchups()
+        clearConvergenceSnapshots()
     }
 }

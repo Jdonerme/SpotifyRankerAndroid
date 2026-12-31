@@ -110,6 +110,19 @@ class StatsViewModel(
         container.genreMetadataResolver.cancelEnrichment()
     }
 
+    fun clearAutoTaggedGenres() {
+        viewModelScope.launch {
+            val cleared = runCatching {
+                container.genreMetadataResolver.clearAutoTaggedGenres()
+            }.getOrDefault(0)
+            _statusBanner.value = if (cleared > 0) {
+                "Cleared auto-tagged genres on $cleared song${if (cleared == 1) "" else "s"} (manual edits kept)."
+            } else {
+                "No auto-tagged genres to clear."
+            }
+        }
+    }
+
     fun saveManualGenres(
         trackId: String,
         genres: List<String>,

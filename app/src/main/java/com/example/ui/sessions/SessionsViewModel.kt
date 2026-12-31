@@ -1133,13 +1133,20 @@ class SessionsViewModel(
 
                 val newComparisonsDone = existingDone + result.logs.size
                 val insertedIds = withContext(Dispatchers.IO) {
-                    container.rankerDao.applySessionReorderCommit(
+                    val ids = container.rankerDao.applySessionReorderCommit(
                         updatedTracks = result.updatedTracks,
                         logs = result.logs,
                         sessionId = sessionId,
                         comparisonsDone = newComparisonsDone,
                         orderedTrackIds = nonAnchorOrderedIds,
                     )
+                    container.calibrationRecorder.recordSongBatch(
+                        previousTracksById = result.previousTracks.associateBy { it.trackId },
+                        logs = result.logs,
+                        insertedLogIds = ids,
+                        interactionMode = com.example.data.db.CalibrationMatchupSnapshotEntity.MODE_SESSION_RANK,
+                    )
+                    ids
                 }
                 container.sessionProgressStore.clearReorderDraft(sessionId)
 
@@ -1205,6 +1212,12 @@ class SessionsViewModel(
                         comparisonsDone = result.logs.size,
                         orderedTrackIds = nonAnchorOrderedIds,
                     )
+                    container.calibrationRecorder.recordSongBatch(
+                        previousTracksById = current.reorderTracks.associateBy { it.trackId },
+                        logs = result.logs,
+                        interactionMode = com.example.data.db.CalibrationMatchupSnapshotEntity.MODE_SESSION_RANK,
+                        nowMs = nowMs,
+                    )
                 }
                 container.sessionProgressStore.clearSession(sessionId)
 
@@ -1236,6 +1249,10 @@ class SessionsViewModel(
                     sessionId = record.sessionId,
                     previousComparisonsDone = record.previousComparisonsDone,
                     previousOrderedTrackIds = record.previousOrderedTrackIds,
+                )
+                container.calibrationRecorder.deleteByLinkedLogIds(
+                    domain = com.example.data.db.CalibrationMatchupSnapshotEntity.DOMAIN_SONG,
+                    logIds = record.insertedLogIds,
                 )
             }
             lastReorderUndoRecord = null
@@ -1463,6 +1480,11 @@ class SessionsViewModel(
 
         // Persist asynchronously in strict FIFO order so the next card renders with zero wait
         val sessionIdForDb = current.activeSessionId
+        val interactionModeForCal = if (isSessionBurst) {
+            com.example.data.db.CalibrationMatchupSnapshotEntity.MODE_SESSION_RANK
+        } else {
+            com.example.data.db.CalibrationMatchupSnapshotEntity.MODE_QUICK_COMPARE
+        }
         enqueueDbWrite {
             val insertedLogId = container.rankerDao.applyComparison(
                 updatedTrackA = eval.updatedTrackA,
@@ -1473,6 +1495,19 @@ class SessionsViewModel(
                 markSessionCompleted = completedSession,
             )
             undoRecord.logId = insertedLogId
+            container.calibrationRecorder.recordSongMatchup(
+                trackA = freshA,
+                trackB = freshB,
+                outcome = outcome,
+                interactionMode = interactionModeForCal,
+                kFactor = eval.log.kFactor,
+                eloDeltaA = eval.deltaA,
+                eloDeltaB = eval.deltaB,
+                linkedLogId = insertedLogId,
+                formA = recentFormA,
+                formB = recentFormB,
+                nowMs = nowMs,
+            )
         }
 
         if (isSessionBurst) {
@@ -1727,6 +1762,10 @@ class SessionsViewModel(
                 logId = last.logId,
                 sessionId = last.sessionId,
                 revertedComparisonsDone = last.previousComparisonsDone,
+            )
+            container.calibrationRecorder.deleteByLinkedLogIds(
+                domain = com.example.data.db.CalibrationMatchupSnapshotEntity.DOMAIN_SONG,
+                logIds = listOf(last.logId),
             )
         }
     }
