@@ -230,4 +230,104 @@ class LeaderboardDragControllerTest {
             ),
         )
     }
+
+    @Test
+    fun computeAutoScrollSpeedPx_leaderboardMaxBoostScalesFasterWhileStayingGentleAtEdge() {
+        val defaultMaxDown = LeaderboardDragController.computeAutoScrollSpeedPx(
+            pointerViewportY = 850f,
+            viewportHeightPx = 800f,
+            edgeZonePx = 100f,
+            cardCenterY = 760f,
+            cardHeightPx = 80f,
+        )
+        val leaderboardMaxDown = LeaderboardDragController.computeAutoScrollSpeedPx(
+            pointerViewportY = 850f,
+            viewportHeightPx = 800f,
+            edgeZonePx = 100f,
+            cardCenterY = 760f,
+            cardHeightPx = 80f,
+            maxScrollBoostPx = LeaderboardDragController.LEADERBOARD_MAX_SCROLL_BOOST_PX,
+        )
+        assertTrue(
+            "Expected leaderboard max drag speed ($leaderboardMaxDown) to be >2.5x default ($defaultMaxDown)",
+            leaderboardMaxDown > defaultMaxDown * 2.5f,
+        )
+
+        val leaderboardMildEdge = LeaderboardDragController.computeAutoScrollSpeedPx(
+            pointerViewportY = 78f,
+            viewportHeightPx = 800f,
+            edgeZonePx = 100f,
+            cardCenterY = 120f,
+            cardHeightPx = 80f,
+            maxScrollBoostPx = LeaderboardDragController.LEADERBOARD_MAX_SCROLL_BOOST_PX,
+        )
+        assertTrue(
+            "Expected outer edge speed to remain gentle for precision nudges, got $leaderboardMildEdge",
+            leaderboardMildEdge < 0f && leaderboardMildEdge > -5f,
+        )
+    }
+
+    @Test
+    fun computeDraggableVerticalBounds_boundsOverlayToSongBoxAndPreventsHeaderOverscroll() {
+        // Case 1: Non-draggable header controls sit above Song #1 (first song starts at Y=340)
+        val withHeadersVisible = LeaderboardDragController.computeDraggableVerticalBounds(
+            viewportHeightPx = 900f,
+            cardHeightPx = 100f,
+            beforeContentPaddingPx = 24f,
+            afterContentPaddingPx = 24f,
+            firstItemTopY = 340f,
+            lastItemBottomY = null,
+            canScrollBackward = true, // LazyColumn still has header items above Song #1
+            canScrollForward = true,
+        )
+        assertEquals(340f, withHeadersVisible.minTopY, 0.01f)
+        assertTrue("Upward auto-scroll must stop when Song #1 is already below top padding", !withHeadersVisible.canAutoScrollUp)
+        assertEquals(0f, withHeadersVisible.maxRemainingUpScrollPx ?: -1f, 0.01f)
+        assertTrue("Downward auto-scroll remains enabled while more songs exist below", withHeadersVisible.canAutoScrollDown)
+
+        // Overlay clamped to song box cannot float upward over headers
+        assertEquals(
+            340f,
+            LeaderboardDragController.computeOverlayTopY(
+                pointerViewportY = 100f,
+                grabOffsetY = 40f,
+                viewportHeightPx = 900f,
+                cardHeightPx = 100f,
+                minTopY = withHeadersVisible.minTopY,
+                maxTopY = withHeadersVisible.maxTopY,
+            ),
+            0.01f,
+        )
+
+        // Case 2: Song #1 is partially clipped above viewport top (-30px); auto-scroll allows exact remaining distance to stop at padding (24px)
+        val firstPartiallyClipped = LeaderboardDragController.computeDraggableVerticalBounds(
+            viewportHeightPx = 900f,
+            cardHeightPx = 100f,
+            beforeContentPaddingPx = 24f,
+            afterContentPaddingPx = 24f,
+            firstItemTopY = -30f,
+            lastItemBottomY = null,
+            canScrollBackward = true,
+            canScrollForward = true,
+        )
+        assertTrue("Overlay minTopY must stay inside viewport when Song #1 is clipped above", firstPartiallyClipped.minTopY > 0f)
+        assertTrue("Upward auto-scroll should finish bringing Song #1 fully into view", firstPartiallyClipped.canAutoScrollUp)
+        assertEquals(54f, firstPartiallyClipped.maxRemainingUpScrollPx ?: -1f, 0.01f)
+
+        // Case 3: Short list where both first and last songs fit on screen
+        val shortList = LeaderboardDragController.computeDraggableVerticalBounds(
+            viewportHeightPx = 900f,
+            cardHeightPx = 100f,
+            beforeContentPaddingPx = 24f,
+            afterContentPaddingPx = 24f,
+            firstItemTopY = 200f,
+            lastItemBottomY = 520f,
+            canScrollBackward = false,
+            canScrollForward = false,
+        )
+        assertEquals(200f, shortList.minTopY, 0.01f)
+        assertEquals(420f, shortList.maxTopY, 0.01f)
+        assertTrue(!shortList.canAutoScrollUp)
+        assertTrue(!shortList.canAutoScrollDown)
+    }
 }

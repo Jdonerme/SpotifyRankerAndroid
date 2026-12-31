@@ -382,6 +382,7 @@ fun RankingsScreen(
         onCommit = { snapshot, fromIndex, toIndex ->
             viewModel.stageDragReorder(snapshot, fromIndex, toIndex)
         },
+        maxScrollBoostPx = LeaderboardDragController.LEADERBOARD_MAX_SCROLL_BOOST_PX,
     )
 
     val isEditMode = state.dragState.isEditMode && state.sortMode == RankingsSortMode.PURE_ELO && !isDbFrozen
@@ -640,7 +641,7 @@ fun RankingsScreen(
                         Text(
                             text = if (state.allTrackCount > 0) {
                                 val modeTag = if (isSinglePlaylistMode) "Single-Playlist · " else ""
-                                "$modeTag${state.allTrackCount} ranked tracks · Pure Elo & Effective Score"
+                                "$modeTag${state.allTrackCount} ranked tracks · Pure Elo & Hot Factor"
                             } else if (isSinglePlaylistMode) {
                                 "Single-Playlist Mode · Neutral 1500 or order seeding"
                             } else {
@@ -933,7 +934,7 @@ fun RankingsScreen(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "Effective Score Rotation · Top ${state.settings.effectiveRotationConfig.topN}",
+                                    text = "Hot Rotation · Top ${state.settings.effectiveRotationConfig.topN}",
                                     style = MaterialTheme.typography.labelMedium,
                                     maxLines = 1,
                                 )
@@ -1052,12 +1053,12 @@ fun RankingsScreen(
                             onSaveEdits = { viewModel.requestOpenSaveConfirm() },
                         )
 
-                        // Phase 3 Sort Mode Toggle (Pure Elo vs Dynamic Effective Score)
+                        // Phase 3 Sort Mode Toggle (Pure Elo vs Dynamic Hot Factor)
                         LeaderboardSortModeRow(
                             options = RankingsSortMode.entries.map { mode ->
                                 val label = if (mode == RankingsSortMode.EFFECTIVE_SCORE) {
                                     val p3 = state.settings.phase3Config
-                                    "Effective Score (${p3.recentBoostWindowDays}d)"
+                                    "Hot Factor (${p3.recentBoostWindowDays}d)"
                                 } else {
                                     mode.label
                                 }
@@ -1119,7 +1120,7 @@ fun RankingsScreen(
 
         FloatingDragOverlay(
             dragController = dragController,
-            modifier = Modifier.padding(horizontal = 16.dp),
+            modifier = Modifier.padding(start = 16.dp, end = 20.dp),
         ) { activeRow, _ ->
             DraggableRankingTrackRow(
                 row = activeRow,

@@ -112,6 +112,7 @@ class LeaderboardDragController<T>(
     val lazyListState: LazyListState,
     private val keyOf: (T) -> String,
     private val onCommit: (snapshot: List<T>, fromIndex: Int, toIndex: Int) -> Unit,
+    private val maxScrollBoostPx: Float = MAX_SCROLL_BOOST_PX,
 ) {
     var draggingKey by mutableStateOf<String?>(null)
         private set
@@ -169,12 +170,7 @@ class LeaderboardDragController<T>(
         draggedItemSizePx = itemSizePx.coerceAtLeast(1f)
         grabOffsetY = (touchY - itemTopY).coerceIn(0f, draggedItemSizePx)
         pointerViewportY = touchY
-        overlayTopY = computeOverlayTopY(
-            pointerViewportY = touchY,
-            grabOffsetY = grabOffsetY,
-            viewportHeightPx = currentViewportHeightPx(),
-            cardHeightPx = draggedItemSizePx,
-        )
+        updateOverlayTopY()
         autoScrollSpeedPx = 0f
         autoScrollDistancePx = 0f
         autoScrollDirection = 0
@@ -184,12 +180,7 @@ class LeaderboardDragController<T>(
     fun onPointerMove(touchY: Float, edgeZonePx: Float) {
         if (draggingKey == null) return
         pointerViewportY = touchY
-        overlayTopY = computeOverlayTopY(
-            pointerViewportY = touchY,
-            grabOffsetY = grabOffsetY,
-            viewportHeightPx = currentViewportHeightPx(),
-            cardHeightPx = draggedItemSizePx,
-        )
+        updateOverlayTopY()
         // Stop immediately when finger pulls back into the neutral middle zone (zero coast overshoot)
         val rawTarget = computeCurrentRawTargetSpeedPx(edgeZonePx)
         if (rawTarget == 0f) {
@@ -203,16 +194,18 @@ class LeaderboardDragController<T>(
     suspend fun performAutoScrollStep(edgeZonePx: Float, dtFactor: Float = 1f): Boolean {
         if (draggingKey == null) return false
         val clampedDt = dtFactor.coerceIn(0.25f, 3f)
-        val rawTarget = computeCurrentRawTargetSpeedPx(edgeZonePx)
+        val bounds = currentDraggableBounds()
+        val rawTarget = computeCurrentRawTargetSpeedPx(edgeZonePx, bounds)
         val targetDir = when {
-            rawTarget < 0f -> -1
-            rawTarget > 0f -> 1
+            rawTarget < 0f && bounds.canAutoScrollUp -> -1
+            rawTarget > 0f && bounds.canAutoScrollDown -> 1
             else -> 0
         }
         if (targetDir == 0) {
             autoScrollSpeedPx = 0f
             autoScrollDistancePx = 0f
             autoScrollDirection = 0
+            updateOverlayTopY()
             checkSwaps()
             return false
         }
@@ -234,8 +227,15 @@ class LeaderboardDragController<T>(
             dtFactor = clampedDt,
         )
 
-        val stepPx = autoScrollSpeedPx * clampedDt
+        var stepPx = autoScrollSpeedPx * clampedDt
+        if (stepPx < 0f && bounds.maxRemainingUpScrollPx != null) {
+            stepPx = stepPx.coerceAtLeast(-bounds.maxRemainingUpScrollPx)
+        } else if (stepPx > 0f && bounds.maxRemainingDownScrollPx != null) {
+            stepPx = stepPx.coerceAtMost(bounds.maxRemainingDownScrollPx)
+        }
         if (stepPx == 0f) {
+            autoScrollSpeedPx = 0f
+            updateOverlayTopY()
             checkSwaps()
             return false
         }
@@ -244,6 +244,8 @@ class LeaderboardDragController<T>(
         if (consumed != 0f) {
             autoScrollDistancePx += abs(consumed)
         }
+        // Keep floating card clamped inside the live song-box bounds even while finger holds steady
+        updateOverlayTopY()
         // Always check swaps — even at the top/bottom limit or when dragging fast past rows
         checkSwaps()
         return consumed != 0f
@@ -291,17 +293,82 @@ class LeaderboardDragController<T>(
         }
     }
 
-    private fun computeCurrentRawTargetSpeedPx(edgeZonePx: Float): Float {
+    private fun updateOverlayTopY() {
+        if (pointerViewportY.isNaN()) return
+        val bounds = currentDraggableBounds()
+        overlayTopY = computeOverlayTopY(
+            pointerViewportY = pointerViewportY,
+            grabOffsetY = grabOffsetY,
+            viewportHeightPx = currentViewportHeightPx(),
+            cardHeightPx = draggedItemSizePx,
+            minTopY = bounds.minTopY,
+            maxTopY = bounds.maxTopY,
+        )
+    }
+
+    private fun currentDraggableBounds(): DragVerticalBounds {
+        val layoutInfo = lazyListState.layoutInfo
+        val viewportHeight = currentViewportHeightPx()
+        val rows = workingRows
+        if (rows.isNullOrEmpty() || viewportHeight <= 0f) {
+            val fallbackMax = (viewportHeight - draggedItemSizePx).coerceAtLeast(0f)
+            return DragVerticalBounds(
+                minTopY = 0f,
+                maxTopY = fallbackMax,
+                canAutoScrollUp = lazyListState.canScrollBackward,
+                canAutoScrollDown = lazyListState.canScrollForward,
+                maxRemainingUpScrollPx = null,
+                maxRemainingDownScrollPx = null,
+            )
+        }
+
+        val firstKey = keyOf(rows.first())
+        val lastKey = keyOf(rows.last())
+        val vStart = layoutInfo.viewportStartOffset.toFloat()
+        var firstItemTopY: Float? = null
+        var lastItemBottomY: Float? = null
+        for (info in layoutInfo.visibleItemsInfo) {
+            val key = info.key as? String ?: continue
+            if (key == firstKey) {
+                firstItemTopY = info.offset - vStart
+            }
+            if (key == lastKey) {
+                lastItemBottomY = (info.offset - vStart) + info.size
+            }
+        }
+
+        return computeDraggableVerticalBounds(
+            viewportHeightPx = viewportHeight,
+            cardHeightPx = draggedItemSizePx,
+            beforeContentPaddingPx = layoutInfo.beforeContentPadding.toFloat(),
+            afterContentPaddingPx = layoutInfo.afterContentPadding.toFloat(),
+            firstItemTopY = firstItemTopY,
+            lastItemBottomY = lastItemBottomY,
+            canScrollBackward = lazyListState.canScrollBackward,
+            canScrollForward = lazyListState.canScrollForward,
+        )
+    }
+
+    private fun computeCurrentRawTargetSpeedPx(
+        edgeZonePx: Float,
+        bounds: DragVerticalBounds = currentDraggableBounds(),
+    ): Float {
         if (pointerViewportY.isNaN()) return 0f
         val viewportHeight = currentViewportHeightPx()
         if (viewportHeight <= 0f) return 0f
-        return computeAutoScrollSpeedPx(
+        val speed = computeAutoScrollSpeedPx(
             pointerViewportY = pointerViewportY,
             viewportHeightPx = viewportHeight,
             edgeZonePx = edgeZonePx,
             cardCenterY = overlayTopY + draggedItemSizePx / 2f,
             cardHeightPx = draggedItemSizePx,
+            maxScrollBoostPx = maxScrollBoostPx,
         )
+        return when {
+            speed < 0f && !bounds.canAutoScrollUp -> 0f
+            speed > 0f && !bounds.canAutoScrollDown -> 0f
+            else -> speed
+        }
     }
 
     private fun checkSwaps() {
@@ -312,7 +379,14 @@ class LeaderboardDragController<T>(
 
         val layoutInfo = lazyListState.layoutInfo
         val vStart = layoutInfo.viewportStartOffset.toFloat()
-        val draggedCenterY = overlayTopY + draggedItemSizePx / 2f
+        val bounds = currentDraggableBounds()
+        // Use the unclamped finger-derived card center for swap thresholds so clamping the floating
+        // card visually at Song #1 or the last song still crosses their center hysteresis cleanly.
+        val draggedCenterY = if (!pointerViewportY.isNaN()) {
+            (pointerViewportY - grabOffsetY) + draggedItemSizePx / 2f
+        } else {
+            overlayTopY + draggedItemSizePx / 2f
+        }
 
         // Collect visible draggable items in list order with centers in host-Box coordinates
         val visibleDraggable = ArrayList<VisibleSwapTarget>(layoutInfo.visibleItemsInfo.size)
@@ -337,8 +411,8 @@ class LeaderboardDragController<T>(
             draggedCenterY = draggedCenterY,
             visibleTargets = visibleDraggable,
             autoScrollSpeedPx = autoScrollSpeedPx,
-            canScrollBackward = lazyListState.canScrollBackward,
-            canScrollForward = lazyListState.canScrollForward,
+            canScrollBackward = bounds.canAutoScrollUp,
+            canScrollForward = bounds.canAutoScrollDown,
         )
 
         if (targetIndex != idx && targetIndex in rows.indices) {
@@ -371,25 +445,101 @@ class LeaderboardDragController<T>(
         val isDraggedPlaceholder: Boolean,
     )
 
+    internal data class DragVerticalBounds(
+        val minTopY: Float,
+        val maxTopY: Float,
+        val canAutoScrollUp: Boolean,
+        val canAutoScrollDown: Boolean,
+        val maxRemainingUpScrollPx: Float?,
+        val maxRemainingDownScrollPx: Float?,
+    )
+
     companion object {
         internal const val MIN_SCROLL_SPEED_PX = 2.0f
         internal const val MIN_RAMPED_SCROLL_SPEED_PX = 1.5f
         internal const val MAX_SCROLL_BOOST_PX = 32.0f
+        const val LEADERBOARD_MAX_SCROLL_BOOST_PX = 96.0f
         internal const val RAMP_UP_CARDS = 2.0f
         internal const val RAMP_START_MULTIPLIER = 0.25f
         internal const val ACCEL_SMOOTHING_PER_FRAME = 0.20f
         internal const val DECEL_SMOOTHING_PER_FRAME = 0.55f
+
+        internal fun computeDraggableVerticalBounds(
+            viewportHeightPx: Float,
+            cardHeightPx: Float,
+            beforeContentPaddingPx: Float,
+            afterContentPaddingPx: Float,
+            firstItemTopY: Float?,
+            lastItemBottomY: Float?,
+            canScrollBackward: Boolean,
+            canScrollForward: Boolean,
+        ): DragVerticalBounds {
+            if (viewportHeightPx <= 0f) {
+                return DragVerticalBounds(
+                    minTopY = 0f,
+                    maxTopY = 0f,
+                    canAutoScrollUp = canScrollBackward,
+                    canAutoScrollDown = canScrollForward,
+                    maxRemainingUpScrollPx = null,
+                    maxRemainingDownScrollPx = null,
+                )
+            }
+            // Small inset accounts for the 1.02x scale on the lifted card so it never clips past the box edge
+            val scaleInset = (cardHeightPx * 0.015f).coerceIn(0f, 6f)
+            val viewportMinTop = scaleInset
+            val viewportMaxTop = (viewportHeightPx - scaleInset - cardHeightPx).coerceAtLeast(viewportMinTop)
+
+            val minTopY = if (firstItemTopY != null) {
+                firstItemTopY.coerceIn(viewportMinTop, viewportMaxTop)
+            } else {
+                viewportMinTop
+            }
+            val maxTopY = if (lastItemBottomY != null) {
+                (lastItemBottomY - cardHeightPx).coerceIn(minTopY, viewportMaxTop)
+            } else {
+                viewportMaxTop
+            }
+
+            val topScrollStopY = beforeContentPaddingPx.coerceAtLeast(scaleInset)
+            val bottomScrollStopY = (viewportHeightPx - afterContentPaddingPx).coerceAtMost(viewportHeightPx - scaleInset)
+
+            val remainingUp = if (firstItemTopY != null) {
+                (topScrollStopY - firstItemTopY).coerceAtLeast(0f)
+            } else {
+                null
+            }
+            val remainingDown = if (lastItemBottomY != null) {
+                (lastItemBottomY - bottomScrollStopY).coerceAtLeast(0f)
+            } else {
+                null
+            }
+
+            val allowUp = canScrollBackward && (remainingUp == null || remainingUp > 1f)
+            val allowDown = canScrollForward && (remainingDown == null || remainingDown > 1f)
+
+            return DragVerticalBounds(
+                minTopY = minTopY,
+                maxTopY = maxTopY,
+                canAutoScrollUp = allowUp,
+                canAutoScrollDown = allowDown,
+                maxRemainingUpScrollPx = remainingUp,
+                maxRemainingDownScrollPx = remainingDown,
+            )
+        }
 
         internal fun computeOverlayTopY(
             pointerViewportY: Float,
             grabOffsetY: Float,
             viewportHeightPx: Float,
             cardHeightPx: Float,
+            minTopY: Float = 0f,
+            maxTopY: Float = (viewportHeightPx - cardHeightPx).coerceAtLeast(0f),
         ): Float {
             val rawTop = pointerViewportY - grabOffsetY
             if (viewportHeightPx <= 0f) return rawTop
-            val maxTop = (viewportHeightPx - cardHeightPx).coerceAtLeast(0f)
-            return rawTop.coerceIn(0f, maxTop)
+            val safeMin = minTopY.coerceAtLeast(0f)
+            val safeMax = maxTopY.coerceAtLeast(safeMin)
+            return rawTop.coerceIn(safeMin, safeMax)
         }
 
         /**
@@ -403,6 +553,7 @@ class LeaderboardDragController<T>(
             edgeZonePx: Float,
             cardCenterY: Float,
             cardHeightPx: Float,
+            maxScrollBoostPx: Float = MAX_SCROLL_BOOST_PX,
         ): Float {
             val safeEdge = edgeZonePx.coerceAtLeast(1f)
             val halfExtent = (cardHeightPx * 0.25f).coerceAtLeast(0f)
@@ -417,13 +568,13 @@ class LeaderboardDragController<T>(
                     val penetration = (safeEdge - topSignal) / safeEdge
                     val norm = penetration.coerceIn(0f, 1.5f)
                     val cubic = norm * norm * norm
-                    -(MIN_SCROLL_SPEED_PX + cubic * MAX_SCROLL_BOOST_PX)
+                    -(MIN_SCROLL_SPEED_PX + cubic * maxScrollBoostPx)
                 }
                 bottomSignal > viewportHeightPx - safeEdge -> {
                     val penetration = (bottomSignal - (viewportHeightPx - safeEdge)) / safeEdge
                     val norm = penetration.coerceIn(0f, 1.5f)
                     val cubic = norm * norm * norm
-                    MIN_SCROLL_SPEED_PX + cubic * MAX_SCROLL_BOOST_PX
+                    MIN_SCROLL_SPEED_PX + cubic * maxScrollBoostPx
                 }
                 else -> 0f
             }
@@ -637,14 +788,16 @@ fun <T> rememberLeaderboardDragController(
     lazyListState: LazyListState,
     keyOf: (T) -> String,
     onCommit: (snapshot: List<T>, fromIndex: Int, toIndex: Int) -> Unit,
+    maxScrollBoostPx: Float = LeaderboardDragController.MAX_SCROLL_BOOST_PX,
 ): LeaderboardDragController<T> {
     val latestKeyOf by rememberUpdatedState(keyOf)
     val latestOnCommit by rememberUpdatedState(onCommit)
-    return remember(lazyListState) {
+    return remember(lazyListState, maxScrollBoostPx) {
         LeaderboardDragController(
             lazyListState = lazyListState,
             keyOf = { latestKeyOf(it) },
             onCommit = { snap, from, to -> latestOnCommit(snap, from, to) },
+            maxScrollBoostPx = maxScrollBoostPx,
         )
     }
 }
@@ -1074,7 +1227,7 @@ fun TrackDetailBottomSheet(
                 modifier = Modifier.weight(1f),
             )
             DetailMetricTile(
-                label = "Effective",
+                label = "Hot Factor",
                 value = formatElo(breakdown.effectiveScore),
                 accentColor = studio.sky,
                 modifier = Modifier.weight(1f),

@@ -134,7 +134,7 @@ fun Tier1AutoSortView(
                             selected = state.useEffectiveScore,
                             onClick = { onSelectSortBasis(true) },
                             enabled = !state.isExecuting,
-                            label = { Text("Sort by Effective Score", style = MaterialTheme.typography.labelMedium) },
+                            label = { Text("Sort by Hot Factor", style = MaterialTheme.typography.labelMedium) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = studio.emeraldContainer,
                                 selectedLabelColor = studio.emerald,
@@ -305,7 +305,7 @@ fun Tier1AutoSortView(
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "${plan.lisKeptCount} of ${plan.totalTracks} songs already in order (untouched) · ${if (plan.usedEffectiveScore) "Effective Score" else "Pure Elo"}",
+                                    text = "${plan.lisKeptCount} of ${plan.totalTracks} songs already in order (untouched) · ${if (plan.usedEffectiveScore) "Hot Factor" else "Pure Elo"}",
                                     style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

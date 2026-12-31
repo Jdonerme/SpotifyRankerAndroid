@@ -584,14 +584,14 @@ class SettingsViewModel(
         viewModelScope.launch {
             val clean = config.sanitized()
             container.settingsStore.updateEffectiveRotationConfig(clean)
-            emitStatus("Effective Score Rotation playlist & Top ${clean.topN} saved.", sectionKey = "effective_rotation")
+            emitStatus("Hot Rotation playlist & Top ${clean.topN} saved.", sectionKey = "effective_rotation")
         }
     }
 
     fun resetEffectiveRotationDefaults() {
         viewModelScope.launch {
             container.settingsStore.updateEffectiveRotationConfig(EffectiveRotationConfig())
-            emitStatus("Effective Score Rotation restored to defaults.")
+            emitStatus("Hot Rotation restored to defaults.")
         }
     }
 

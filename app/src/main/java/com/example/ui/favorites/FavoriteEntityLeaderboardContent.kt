@@ -107,6 +107,7 @@ import com.example.ui.rankings.LeaderboardSortOption
 import com.example.ui.rankings.RecentFormDetailRow
 import com.example.ui.rankings.SecondaryStatPill
 import com.example.ui.rankings.formatMatchCountLabel
+import com.example.ui.rankings.LeaderboardDragController
 import com.example.ui.rankings.leaderboardDragGestureHost
 import com.example.ui.rankings.rememberLeaderboardDragController
 import com.example.ui.theme.LocalStudioColors
@@ -289,6 +290,7 @@ fun FavoriteEntityLeaderboardContent(
         onCommit = { snapshot, fromIndex, toIndex ->
             onMoveEntity(snapshot, fromIndex, toIndex)
         },
+        maxScrollBoostPx = LeaderboardDragController.LEADERBOARD_MAX_SCROLL_BOOST_PX,
     )
     val renderedRows = dragController.activeRows(rows)
 
@@ -621,7 +623,10 @@ fun FavoriteEntityLeaderboardContent(
             }
         }
 
-        FloatingDragOverlay(dragController = dragController) { activeRow, _ ->
+        FloatingDragOverlay(
+            dragController = dragController,
+            modifier = Modifier.padding(end = 12.dp),
+        ) { activeRow, _ ->
             DraggableFavoriteEntityRow(
                 row = activeRow,
                 sortMode = state.leaderboardSortMode,

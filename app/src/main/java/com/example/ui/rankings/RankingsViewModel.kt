@@ -71,7 +71,7 @@ enum class TierFilter(val label: String, val tierNumber: Int?) {
 
 enum class RankingsSortMode(val label: String) {
     PURE_ELO("Pure Elo"),
-    EFFECTIVE_SCORE("Effective Score"),
+    EFFECTIVE_SCORE("Hot Factor"),
 }
 
 enum class RankingsSubView {
@@ -633,7 +633,7 @@ class RankingsViewModel(
                 return
             }
             dragLeaderboardState.value = currentDrag.copy(isEditMode = false, stagedSession = null)
-            emitTransientNotice("Switched to View Only — Effective Score is computed from Pure Elo + plays.")
+            emitTransientNotice("Switched to View Only — Hot Factor is computed from Pure Elo + recent plays.")
         }
         sortMode.value = mode
     }
@@ -1492,7 +1492,7 @@ class RankingsViewModel(
                 effectiveRotationState.value = effectiveRotationState.value.copy(
                     isPlanning = false,
                     plan = null,
-                    errorMessage = if (isSurfacedGlobally(err)) null else (err.message ?: "Failed to build Effective Score Rotation plan."),
+                    errorMessage = if (isSurfacedGlobally(err)) null else (err.message ?: "Failed to build Hot Rotation plan."),
                 )
             }
         }
@@ -1545,7 +1545,7 @@ class RankingsViewModel(
                 effectiveRotationState.value = effectiveRotationState.value.copy(
                     isExecuting = false,
                     progress = null,
-                    errorMessage = if (isSurfacedGlobally(err)) null else (err.message ?: "Effective Score Rotation sync failed."),
+                    errorMessage = if (isSurfacedGlobally(err)) null else (err.message ?: "Hot Rotation sync failed."),
                 )
             }
         }

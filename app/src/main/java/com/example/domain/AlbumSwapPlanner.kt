@@ -415,7 +415,7 @@ class AlbumSwapPlanner(
                 addIfPresent(rule.playlistId, rule.name.ifBlank { "Modifier Playlist" })
             }
             addIfPresent(settings.listenMoreConfig.sanitized().targetPlaylistId, "Discovery Gap")
-            addIfPresent(settings.effectiveRotationConfig.sanitized().targetPlaylistId, "Effective Rotation")
+            addIfPresent(settings.effectiveRotationConfig.sanitized().targetPlaylistId, "Hot Rotation")
             addIfPresent(settings.favoriteEntitiesConfig.sanitized().favoriteAlbumsPlaylistId, "Favorite Albums")
             addIfPresent(settings.favoriteEntitiesConfig.sanitized().favoriteArtistsPlaylistId, "Favorite Artists")
             return ordered.entries.map { it.key to it.value }

@@ -102,7 +102,7 @@ class EffectiveRotationSyncEngine(
         val playlistId = cleanConfig.targetPlaylistId
         if (!mockDevModeEnabled && playlistId.isBlank()) {
             throw IllegalStateException(
-                "Effective Score Rotation playlist ID is blank. Set an existing Spotify playlist ID in Settings.",
+                "Hot Rotation playlist ID is blank. Set an existing Spotify playlist ID in Settings.",
             )
         }
 
@@ -112,13 +112,13 @@ class EffectiveRotationSyncEngine(
 
         if (mockDevModeEnabled) {
             currentTracks = mockDataProvider.getEffectiveRotationTracks()
-            playlistName = "Effective Score Rotation (Mock)"
+            playlistName = "Hot Rotation (Mock)"
             initialSnapshotId = mockDataProvider.getMockEffectiveRotationSnapshotId()
         } else {
             val token = accessToken?.takeIf { it.isNotBlank() }
-                ?: throw SpotifyApiException("Connect Spotify in Settings before syncing Effective Score Rotation.")
+                ?: throw SpotifyApiException("Connect Spotify in Settings before syncing Hot Rotation.")
             val meta = apiClient.fetchPlaylistMeta(token, playlistId)
-            playlistName = meta.name?.takeIf { it.isNotBlank() } ?: "Effective Score Rotation"
+            playlistName = meta.name?.takeIf { it.isNotBlank() } ?: "Hot Rotation"
             initialSnapshotId = meta.snapshotId
             val cacheCoordinator = com.example.data.store.PlaylistCacheCoordinator(cacheStore, snapshotCache)
             val cached = snapshotCache.getIfSnapshotMatches(playlistId, meta.snapshotId)
@@ -394,7 +394,7 @@ class EffectiveRotationSyncEngine(
                 phaseLabel = if (pausedReason == null) "Sync complete" else "Paused safely",
                 completedSteps = completedSteps,
                 totalSteps = totalSteps,
-                detailText = pausedReason ?: "Effective Score Rotation is up to date.",
+                detailText = pausedReason ?: "Hot Rotation is up to date.",
                 latestSnapshotId = currentSnapshotId,
             ),
         )
@@ -421,7 +421,7 @@ class EffectiveRotationSyncEngine(
             currentPlaylistTracks: List<NormalizedTrack>,
             config: EffectiveRotationConfig,
             tuning: Phase3TuningConfig,
-            playlistName: String = "Effective Score Rotation",
+            playlistName: String = "Hot Rotation",
             initialSnapshotId: String? = null,
             usedMockData: Boolean = false,
             fatiguePlaysByTrack: Map<String, Int> = recentPlaysByTrack,
@@ -506,7 +506,7 @@ class EffectiveRotationSyncEngine(
                                 reason = if (isDuplicateTarget) {
                                     "Duplicate in playlist (deduping)"
                                 } else {
-                                    "Outside Top $topN by Effective Score"
+                                    "Outside Top $topN by Hot Factor"
                                 },
                             ),
                         )

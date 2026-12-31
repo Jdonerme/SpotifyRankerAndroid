@@ -90,12 +90,12 @@ fun EffectiveRotationView(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Effective Score Rotation",
+                            text = "Hot Rotation",
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                         Text(
-                            text = "Top N across all tiers · Effective Score (${recencyWindowDays}d)",
+                            text = "Top N across all tiers · Hot Factor (${recencyWindowDays}d)",
                             style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -107,7 +107,7 @@ fun EffectiveRotationView(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Effective Rotation settings",
+                            contentDescription = "Hot Rotation settings",
                         )
                     }
                     IconButton(
@@ -136,7 +136,7 @@ fun EffectiveRotationView(
                                 color = studio.sky,
                             )
                             Text(
-                                text = "Building Top-N Effective Score Rotation plan…",
+                                text = "Building Top-N Hot Rotation plan…",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
@@ -272,7 +272,7 @@ fun EffectiveRotationView(
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
                                     text = if (plan.isAlreadySynced) {
-                                        "Synced · ${plan.targetCount} tracks in exact Effective Score order (Top ${plan.topN})"
+                                        "Synced · ${plan.targetCount} tracks in exact Hot Factor order (Top ${plan.topN})"
                                     } else {
                                         "Top ${plan.topN} · ${plan.currentCount} → ${plan.targetCount} tracks · " +
                                             "+${plan.additions.size} add · −${plan.removals.size} remove · ${plan.reorderMoves.size} moves"
@@ -317,9 +317,9 @@ fun EffectiveRotationView(
                                     text = if (isDbFrozen) {
                                         "Unlock DB in Settings to Sync"
                                     } else if (plan.usedMockData) {
-                                        "Sync Mock Effective Rotation"
+                                        "Sync Mock Hot Rotation"
                                     } else {
-                                        "Sync Effective Rotation to Spotify"
+                                        "Sync Hot Rotation to Spotify"
                                     },
                                     style = MaterialTheme.typography.labelLarge,
                                 )
@@ -546,7 +546,7 @@ fun EffectiveRotationView(
                     val topPreview = plan.targetTopTracks.take(20)
                     item(key = "top_synced_header") {
                         Text(
-                            text = "TOP EFFECTIVE SCORE TRACKS (${plan.targetCount} TOTAL)",
+                            text = "TOP HOT FACTOR TRACKS (${plan.targetCount} TOTAL)",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

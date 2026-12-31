@@ -1431,19 +1431,19 @@ fun SettingsScreen(
                         InlineHelpButton(
                             topicId = GuideTopicId.EFFECTIVE_SORT_AND_FATIGUE,
                             onOpenHelp = onOpenHelp,
-                            contentDescription = "Help on Effective Sort and Ear Fatigue",
+                            contentDescription = "Help on Hot Factor and Ear Fatigue",
                         )
                     },
                 ) {
                     Text(
-                        text = "Tune how recent plays boost Effective Sort Score, how overplayed songs are protected from ear-fatigue losses, and when tier moves are suggested.",
+                        text = "Tune how recent plays boost Hot Factor, how overplayed songs are protected from ear-fatigue losses, and when tier moves are suggested.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
                     Spacer(modifier = Modifier.height(14.dp))
                     Text(
-                        text = "EFFECTIVE SORT SCORE",
+                        text = "HOT FACTOR",
                         style = MaterialTheme.typography.labelSmall,
                         color = studio.sky,
                     )
@@ -1453,7 +1453,7 @@ fun SettingsScreen(
                         label = "Recent Play Boost Weight",
                         value = p3RecentBoostInput,
                         onValueChange = { p3RecentBoostInput = it },
-                        helper = "Uncapped boost added to Effective Sort Score from recent listens. Pure Elo never changes; set to 0 to turn boost off.",
+                        helper = "Uncapped boost added to Hot Factor from recent listens. Pure Elo never changes; set to 0 to turn boost off.",
                         testTag = "input_p3_w1",
                     )
                     Spacer(modifier = Modifier.height(10.dp))
@@ -1837,21 +1837,21 @@ fun SettingsScreen(
             if (!isSinglePlaylist) {
                 item(key = "effective_rotation_card") {
                     CollapsibleSettingsCard(
-                        title = "Effective Score Rotation Playlist",
+                        title = "Hot Rotation Playlist",
                         summary = "Top ${state.settings.effectiveRotationConfig.topN} songs across all tiers",
                         expanded = isExpanded("effective_rotation"),
                         onToggleExpanded = { toggleSection("effective_rotation") },
                         testTag = "settings_section_header_effective_rotation",
                     ) {
                         Text(
-                            text = "Auto-manages a dedicated playlist with your Top N songs across all tiers ranked by Effective Score. Canonical Tier 1 stays strictly sorted by Pure Elo.",
+                            text = "Auto-manages a dedicated playlist with your Top N songs across all tiers ranked by Hot Factor. Canonical Tier 1 stays strictly sorted by Pure Elo.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
 
                         Spacer(modifier = Modifier.height(12.dp))
                         StudioIdTextField(
-                            label = "Target Effective Rotation Playlist ID",
+                            label = "Target Hot Rotation Playlist ID",
                             value = effRotPlaylistInput,
                             onValueChange = { effRotPlaylistInput = it },
                             placeholder = "Paste existing Spotify playlist ID or share link",
@@ -1863,7 +1863,7 @@ fun SettingsScreen(
                             label = "Top Tracks Limit (Top N)",
                             value = effRotTopNInput,
                             onValueChange = { effRotTopNInput = it },
-                            helper = "Number of top tracks across all tiers to keep in this playlist by Effective Score (10–10,000). Defaults to 1000.",
+                            helper = "Number of top tracks across all tiers to keep in this playlist by Hot Factor (10–10,000). Defaults to 1000.",
                             testTag = "input_eff_rot_top_n",
                         )
 

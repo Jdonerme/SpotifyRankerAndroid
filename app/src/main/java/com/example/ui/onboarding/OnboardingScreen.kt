@@ -131,7 +131,7 @@ private val WELCOME_SLIDES = listOf(
         bullets = listOf(
             "Audit Engine" to "Catches cross-tier duplicates, missing likes, and un-synced changes.",
             "Single → Album Upgrade" to "Replaces single releases with full album editions cleanly.",
-            "Effective Sort" to "Gently rotates overplayed tracks so hidden gems surface.",
+            "Hot Factor" to "Boosts songs you're replaying right now so your current rotation stays fresh.",
         ),
         accentKind = SlideAccent.VIOLET,
     ),

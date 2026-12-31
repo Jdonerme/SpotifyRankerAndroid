@@ -168,29 +168,29 @@ object GuideRegistry {
         GuideTopic(
             id = GuideTopicId.EFFECTIVE_SORT_AND_FATIGUE,
             category = GuideCategory.RANKING_ELO,
-            title = "Effective Sort Score & Ear-Fatigue Shield",
+            title = "Hot Factor & Ear-Fatigue Shield",
             shortSummary = "Highlight what you're loving right now while protecting overplayed classics from burnout.",
-            whatItDoes = "Effective Sort Score adds an uncapped, time-decayed Recent Play Boost on top of Pure Elo so your currently replayed tracks bubble toward the top of Effective Rotation without ever altering their Pure Elo. Independently, the Ear-Fatigue Shield reduces negative Elo losses when you're temporarily burnt out on a heavily replayed song.",
-            whyUseIt = "Everyone gets tired of a song after playing it 10 times in a month—without Ear-Fatigue Protection, losing a matchup during burnout could unfairly tank an all-time favorite. Meanwhile, Effective Sort lets you generate a fresh 'Hot Rotation' playlist reflecting both quality and current obsession.",
+            whatItDoes = "Hot Factor adds an uncapped, time-decayed Recent Play Boost on top of Pure Elo so your currently replayed tracks bubble toward the top of Hot Rotation without ever altering their Pure Elo. Independently, the Ear-Fatigue Shield reduces negative Elo losses when you're temporarily burnt out on a heavily replayed song.",
+            whyUseIt = "Everyone gets tired of a song after playing it 10 times in a month—without Ear-Fatigue Protection, losing a matchup during burnout could unfairly tank an all-time favorite. Meanwhile, Hot Factor lets you generate a fresh 'Hot Rotation' playlist reflecting both quality and current obsession.",
             examples = listOf(
                 GuideExample(
                     title = "Ear-Fatigue Shield in Action",
                     body = "With defaults (${defaultP3.overplayLossShieldPct.roundToInt()}% shield after ${defaultP3.overplayThresholdPlays} plays in ${defaultP3.earFatigueWindowDays} days), if an overplayed favorite loses a matchup that would normally cost −14 Elo, the loss is cushioned to −7 Elo—while wins still earn 100%.",
                 ),
                 GuideExample(
-                    title = "Pure Elo vs. Effective Sort",
-                    body = "A 1750-Elo song played 15 times this month might show ~1792 Effective Score (+42 boost). Toggle 'Effective' on the Leaderboard or sync Suggestions → Effective Rotation to listen to your current peak rotation.",
+                    title = "Pure Elo vs. Hot Factor",
+                    body = "A 1750-Elo song played 15 times this month might show ~1792 Hot Factor (+42 boost). Toggle 'Hot Factor' on the Leaderboard or sync Hot Rotation to listen to your current peak rotation.",
                 ),
             ),
             liveDefaultSummary = "Defaults: Boost weight ${defaultP3.momentumWeightW1.roundToInt()} (${defaultP3.recentBoostWindowDays}d, ${defaultP3.timeDecayRatio.roundToInt()}x decay) · Shield ${defaultP3.overplayLossShieldPct.roundToInt()}% after ${defaultP3.overplayThresholdPlays} plays in ${defaultP3.earFatigueWindowDays}d",
-            keywords = listOf("effective", "boost", "ear fatigue", "overplay", "shield", "time decay", "rotation", "burnout"),
+            keywords = listOf("hot factor", "hot rotation", "effective", "boost", "ear fatigue", "overplay", "shield", "time decay", "rotation", "burnout"),
         ),
         GuideTopic(
             id = GuideTopicId.TIER_MOVES_AND_SUGGESTIONS,
             category = GuideCategory.SUGGESTIONS,
             title = "Suggestions: Tier Moves, Listen More & Favorites",
             shortSummary = "Turn your Elo ratings into concrete Spotify playlist updates and rediscovery queues.",
-            whatItDoes = "The Suggestions tab gathers actionable recommendations from your ratings: Tier Moves (songs that crossed a tier cutoff by more than the anti-flip-flop buffer), Effective Rotation (your top N songs by Effective Score), Listen More (high-Elo songs you haven't played recently), and Favorite Albums & Artists.",
+            whatItDoes = "The Suggestions tab gathers actionable recommendations from your ratings: Tier Moves (songs that crossed a tier cutoff by more than the anti-flip-flop buffer), Hot Rotation (your top N songs by Hot Factor), Listen More (high-Elo songs you haven't played recently), and Favorite Albums & Artists.",
             whyUseIt = "Instead of moving songs between tier playlists by hand, wait for songs to accumulate enough matches and cross the hysteresis buffer—then approve promotions or demotions in one tap. Use Listen More to rescue forgotten gems you rated highly months ago.",
             examples = listOf(
                 GuideExample(
@@ -203,7 +203,7 @@ object GuideRegistry {
                 ),
             ),
             liveDefaultSummary = "Tier Move: ≥ ${defaultP3.minMatchesForTierMove} matches & ±${defaultP3.hysteresisBufferElo.roundToInt()} Elo buffer · Rotation Top ${defaultRot.topN}",
-            keywords = listOf("suggestions", "tier moves", "promote", "demote", "hysteresis", "listen more", "effective rotation", "favorites", "albums", "artists"),
+            keywords = listOf("suggestions", "tier moves", "promote", "demote", "hysteresis", "listen more", "hot rotation", "hot factor", "effective rotation", "favorites", "albums", "artists"),
         ),
         GuideTopic(
             id = GuideTopicId.AUDIT_ENGINE,
@@ -278,7 +278,7 @@ object GuideRegistry {
             category = GuideCategory.SETTINGS_REFERENCE,
             title = "Background Sync, Cache & Bulk Staging, and Backups",
             shortSummary = "Keep play history fresh automatically, save API calls, and protect your Elo database.",
-            whatItDoes = "Background Play Sync periodically checks your Spotify Recently Played feed so Listening Sessions appear automatically. The Offline Notification Logger captures plays from Spotify's media notification even when you're offline or listening beyond Spotify's 50-track recent-play limit—cross-source plays are reconciled 1-to-1 within ±10 minutes to prevent double-counting, and each song is placed into at most one session per hour (while genuine replays still count toward play totals and Effective Score). Cache Cumulative & Liked Songs reuses cached playlists during audits and syncs to cut API calls, Stage Edits for Bulk Commit queues playlist edits for batched commits, and Google Drive Backups save your full Elo database safely to the cloud.",
+            whatItDoes = "Background Play Sync periodically checks your Spotify Recently Played feed so Listening Sessions appear automatically. The Offline Notification Logger captures plays from Spotify's media notification even when you're offline or listening beyond Spotify's 50-track recent-play limit—cross-source plays are reconciled 1-to-1 within ±10 minutes to prevent double-counting, and each song is placed into at most one session per hour (while genuine replays still count toward play totals and Hot Factor). Cache Cumulative & Liked Songs reuses cached playlists during audits and syncs to cut API calls, Stage Edits for Bulk Commit queues playlist edits for batched commits, and Google Drive Backups save your full Elo database safely to the cloud.",
             whyUseIt = "Enable Background Sync (30m or 1h) plus Offline Notification Logger if you listen in long stretches or offline flights so no plays are missed. Turn on Google Drive Auto-Backup so switching phones never loses months of rankings.",
             examples = listOf(
                 GuideExample(
@@ -327,7 +327,7 @@ object GuideRegistry {
                 ),
                 GuideExample(
                     title = "Step 2 — Approve Suggestions (Suggestions Tab)",
-                    body = "Apply ready Tier Moves, refresh your Effective Rotation or Listen More playlist, and optionally re-sort Tier 1 by Pure Elo.",
+                    body = "Apply ready Tier Moves, refresh your Hot Rotation or Listen More playlist, and optionally re-sort Tier 1 by Pure Elo.",
                 ),
                 GuideExample(
                     title = "Step 3 — Fast Audit & Album Upgrades (Audit Tab)",
