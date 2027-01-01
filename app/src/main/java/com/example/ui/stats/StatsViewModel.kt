@@ -4,12 +4,22 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
+import com.example.data.db.FavoriteEntityElo
+import com.example.data.db.FavoriteEntityType
 import com.example.data.db.TrackEloEntity
+import com.example.domain.EntityEloHistorySummary
+import com.example.domain.EntityScoreCalculator
+import com.example.domain.EntityScoreMetrics
+import com.example.domain.EntityStatsHistoryBuilder
+import com.example.domain.FavoriteEntityNormalizer
 import com.example.domain.LibraryStatsSnapshot
 import com.example.domain.MetadataEnrichmentState
 import com.example.domain.StatsAnalyticsEngine
+import com.example.domain.TrackFormCalculator
+import com.example.domain.TrackRecentForm
 import com.example.ui.rankings.TrackDetailSnapshot
 import com.example.ui.rankings.loadTrackDetailSnapshot
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -19,6 +29,39 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class StatsLookupTrackItem(
+    val globalRank: Int,
+    val track: TrackEloEntity,
+)
+
+data class StatsLookupEntityItem(
+    val globalRank: Int,
+    val entity: FavoriteEntityElo,
+    val scoreMetrics: EntityScoreMetrics,
+    val topGenres: List<String>,
+)
+
+data class StatsLookupCatalog(
+    val tracks: List<StatsLookupTrackItem> = emptyList(),
+    val albums: List<StatsLookupEntityItem> = emptyList(),
+    val artists: List<StatsLookupEntityItem> = emptyList(),
+)
+
+data class EntityStatsDetailSnapshot(
+    val globalRank: Int,
+    val entity: FavoriteEntityElo,
+    val scoreMetrics: EntityScoreMetrics,
+    val history: EntityEloHistorySummary,
+    val recentForm: TrackRecentForm,
+    val libraryTracks: List<TrackEloEntity>,
+    val topGenres: List<String>,
+    val releaseYearLabel: String?,
+    val totalPlays: Int,
+    val tier1TrackCount: Int,
+    val showTierBadges: Boolean,
+)
 
 data class StatsUiState(
     val snapshot: LibraryStatsSnapshot = LibraryStatsSnapshot(),
@@ -96,6 +139,94 @@ class StatsViewModel(
         initialValue = StatsUiState(),
     )
 
+    /**
+     * Separate catalog flow for the Stats -> Lookup tab (Songs, Albums, and Artists) so lookup
+     * queries and entity browsing never trigger recomputation of [StatsAnalyticsEngine].
+     */
+    val lookupCatalog: StateFlow<StatsLookupCatalog> = combine(
+        container.rankerDao.observeAllTracks(),
+        container.rankerDao.observeFavoriteEntities(FavoriteEntityType.ALBUM.dbValue),
+        container.rankerDao.observeFavoriteEntities(FavoriteEntityType.ARTIST.dbValue),
+    ) { tracks, albums, artists ->
+        val rankedTracks = tracks
+            .sortedWith(
+                compareByDescending<TrackEloEntity> { it.elo }
+                    .thenBy { it.tier1Position ?: Int.MAX_VALUE }
+                    .thenBy { it.title.lowercase(Locale.US) },
+            )
+            .mapIndexed { idx, track ->
+                StatsLookupTrackItem(globalRank = idx + 1, track = track)
+            }
+
+        val albumMetricsByKey = EntityScoreCalculator.computeLiveAlbumMetricsByKey(tracks, albums)
+        val artistMetricsByKey = EntityScoreCalculator.computeLiveArtistMetricsByKey(tracks, artists)
+
+        val albumTracksByKey = HashMap<String, MutableList<TrackEloEntity>>()
+        val artistTracksByKey = HashMap<String, MutableList<TrackEloEntity>>()
+        for (track in tracks) {
+            FavoriteEntityNormalizer.canonicalAlbumKeyForTrack(track)?.let { key ->
+                albumTracksByKey.getOrPut(key) { mutableListOf() }.add(track)
+            }
+            val credited = FavoriteEntityNormalizer.extractCreditedArtists(track)
+            val seen = HashSet<String>(credited.size)
+            for (name in credited) {
+                val key = FavoriteEntityNormalizer.canonicalArtistKey(name)
+                if (seen.add(key)) {
+                    artistTracksByKey.getOrPut(key) { mutableListOf() }.add(track)
+                }
+            }
+        }
+
+        val rankedAlbums = albums.mapIndexed { idx, album ->
+            val metrics = albumMetricsByKey[album.entityKey]
+                ?: EntityScoreCalculator.computeAlbumMetrics(
+                    rankedSongCount = album.rankedSongCount,
+                    avgSongElo = album.avgSongElo,
+                    totalAlbumTracks = album.totalAlbumTracks,
+                )
+            val genres = EntityStatsHistoryBuilder.aggregateTopGenres(
+                tracks = albumTracksByKey[album.entityKey].orEmpty(),
+                limit = 4,
+            )
+            StatsLookupEntityItem(
+                globalRank = idx + 1,
+                entity = album,
+                scoreMetrics = metrics,
+                topGenres = genres,
+            )
+        }
+
+        val rankedArtists = artists.mapIndexed { idx, artist ->
+            val metrics = artistMetricsByKey[artist.entityKey]
+                ?: EntityScoreCalculator.computeArtistMetrics(
+                    rankedSongCount = artist.rankedSongCount,
+                    avgSongElo = artist.avgSongElo,
+                )
+            val genres = EntityStatsHistoryBuilder.aggregateTopGenres(
+                tracks = artistTracksByKey[artist.entityKey].orEmpty(),
+                limit = 4,
+            )
+            StatsLookupEntityItem(
+                globalRank = idx + 1,
+                entity = artist,
+                scoreMetrics = metrics,
+                topGenres = genres,
+            )
+        }
+
+        StatsLookupCatalog(
+            tracks = rankedTracks,
+            albums = rankedAlbums,
+            artists = rankedArtists,
+        )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = StatsLookupCatalog(),
+        )
+
     fun startMetadataEnrichment(
         includeMusicBrainz: Boolean,
         forceRefreshUnlocked: Boolean,
@@ -156,6 +287,71 @@ class StatsViewModel(
         val fresh = runCatching { container.rankerDao.getTrackById(track.trackId) }.getOrNull() ?: track
         return loadTrackDetailSnapshot(container, fresh)
     }
+
+    suspend fun loadEntityStatsDetail(entity: FavoriteEntityElo): EntityStatsDetailSnapshot =
+        withContext(Dispatchers.IO) {
+            val fresh = container.rankerDao.getFavoriteEntityByKey(entity.entityKey) ?: entity
+            val sameTypeEntities = container.rankerDao.getFavoriteEntitiesOnce(fresh.entityType)
+                .sortedWith(
+                    compareByDescending<FavoriteEntityElo> { it.elo }
+                        .thenBy { if (it.playlistPosition == null) 1 else 0 }
+                        .thenBy { it.playlistPosition ?: Int.MAX_VALUE }
+                        .thenBy { it.displayName.lowercase(Locale.US) },
+                )
+            val globalRank = sameTypeEntities
+                .indexOfFirst { it.entityKey == fresh.entityKey }
+                .let { if (it >= 0) it + 1 else 1 }
+
+            val allTracks = container.rankerDao.getAllTracksOnce()
+            val libraryTracks = EntityStatsHistoryBuilder.tracksForEntity(fresh, allTracks)
+            val isAlbum = fresh.type == FavoriteEntityType.ALBUM
+            val scoreMetrics = if (libraryTracks.isNotEmpty()) {
+                if (isAlbum) {
+                    EntityScoreCalculator.computeAlbumMetrics(
+                        tracks = libraryTracks,
+                        fallbackTotalTracks = fresh.totalAlbumTracks,
+                    )
+                } else {
+                    EntityScoreCalculator.computeArtistMetrics(tracks = libraryTracks)
+                }
+            } else {
+                if (isAlbum) {
+                    EntityScoreCalculator.computeAlbumMetrics(
+                        rankedSongCount = fresh.rankedSongCount,
+                        avgSongElo = fresh.avgSongElo,
+                        totalAlbumTracks = fresh.totalAlbumTracks,
+                    )
+                } else {
+                    EntityScoreCalculator.computeArtistMetrics(
+                        rankedSongCount = fresh.rankedSongCount,
+                        avgSongElo = fresh.avgSongElo,
+                    )
+                }
+            }
+
+            val logs = container.rankerDao.getEntityComparisonLogsForKey(fresh.entityKey)
+            val history = EntityStatsHistoryBuilder.buildHistory(entity = fresh, logs = logs)
+            val recentForm = TrackFormCalculator.fromEntityLogs(entity = fresh, logsForEntity = logs)
+            val topGenres = EntityStatsHistoryBuilder.aggregateTopGenres(libraryTracks, limit = 8)
+            val releaseYearLabel = EntityStatsHistoryBuilder.releaseYearLabel(libraryTracks, isAlbum = isAlbum)
+            val totalPlays = libraryTracks.sumOf { it.playCount }
+            val tier1Count = libraryTracks.count { it.currentTier == 1 }
+            val showTierBadges = uiState.value.showTierBadges
+
+            EntityStatsDetailSnapshot(
+                globalRank = globalRank,
+                entity = fresh,
+                scoreMetrics = scoreMetrics,
+                history = history,
+                recentForm = recentForm,
+                libraryTracks = libraryTracks,
+                topGenres = topGenres,
+                releaseYearLabel = releaseYearLabel,
+                totalPlays = totalPlays,
+                tier1TrackCount = tier1Count,
+                showTierBadges = showTierBadges,
+            )
+        }
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")

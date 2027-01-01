@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.db.FavoriteEntityElo
 import com.example.data.db.TrackEloEntity
 import com.example.domain.EraStatsRow
 import com.example.domain.GenreSortMode
@@ -86,6 +88,7 @@ private enum class StatsSubTab(val label: String, val testTag: String) {
     OVERVIEW("Overview", "stats_subtab_overview"),
     GENRES_ERAS("Genres", "stats_subtab_genres"),
     PEAKS_ACTIVITY("Peaks", "stats_subtab_peaks"),
+    LOOKUP("Lookup", "stats_subtab_lookup"),
 }
 
 private enum class PeaksFilterMode(val label: String) {
@@ -101,12 +104,15 @@ fun StatsScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val lookupCatalog by viewModel.lookupCatalog.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.statusBanner.collectAsStateWithLifecycle()
     val studio = LocalStudioColors.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var activeSubTab by rememberSaveable { mutableStateOf(StatsSubTab.OVERVIEW) }
+    var lookupQuery by rememberSaveable { mutableStateOf("") }
+    var lookupCategory by rememberSaveable { mutableStateOf(StatsLookupCategory.ALL) }
     var genreSortMode by rememberSaveable { mutableStateOf(GenreSortMode.GENRE_SCORE) }
     var activeQuadrant by rememberSaveable { mutableStateOf(TasteQuadrant.HIDDEN_GEMS) }
     var peaksFilter by rememberSaveable { mutableStateOf(PeaksFilterMode.HALL_OF_FAME) }
@@ -119,6 +125,8 @@ fun StatsScreen(
 
     var inspectedTrack by remember { mutableStateOf<TrackEloEntity?>(null) }
     var trackDetailSnapshot by remember { mutableStateOf<TrackDetailSnapshot?>(null) }
+    var inspectedEntity by remember { mutableStateOf<FavoriteEntityElo?>(null) }
+    var entityDetailSnapshot by remember { mutableStateOf<EntityStatsDetailSnapshot?>(null) }
     var editingGenresForTrack by remember { mutableStateOf<TrackEloEntity?>(null) }
 
     LaunchedEffect(bannerMessage) {
@@ -132,6 +140,14 @@ fun StatsScreen(
         trackDetailSnapshot = null
         scope.launch {
             trackDetailSnapshot = viewModel.loadTrackDetail(track)
+        }
+    }
+
+    fun openEntityDetail(entity: FavoriteEntityElo) {
+        inspectedEntity = entity
+        entityDetailSnapshot = null
+        scope.launch {
+            entityDetailSnapshot = viewModel.loadEntityStatsDetail(entity)
         }
     }
 
@@ -168,19 +184,35 @@ fun StatsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                IconButton(
-                    onClick = onNavigateToSettings,
-                    modifier = Modifier.testTag("top_bar_settings_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Settings,
-                        contentDescription = "Settings",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { activeSubTab = StatsSubTab.LOOKUP },
+                        modifier = Modifier.testTag("stats_top_search_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = "Look up song, album, or artist stats",
+                            tint = if (activeSubTab == StatsSubTab.LOOKUP) {
+                                studio.emerald
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                    IconButton(
+                        onClick = onNavigateToSettings,
+                        modifier = Modifier.testTag("top_bar_settings_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = "Settings",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
 
-            // 3-Pill Segmented Sub-Tab Switcher
+            // 4-Pill Segmented Sub-Tab Switcher
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -217,7 +249,10 @@ fun StatsScreen(
                 }
             }
 
-            if (snapshot.totalTracks == 0 && !state.isLoading) {
+            val hasAnyCatalogData = snapshot.totalTracks > 0 ||
+                lookupCatalog.albums.isNotEmpty() ||
+                lookupCatalog.artists.isNotEmpty()
+            if (!hasAnyCatalogData && !state.isLoading) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -336,6 +371,18 @@ fun StatsScreen(
                                 )
                             }
                         }
+
+                        StatsSubTab.LOOKUP -> {
+                            statsLookupItems(
+                                catalog = lookupCatalog,
+                                query = lookupQuery,
+                                category = lookupCategory,
+                                onQueryChange = { lookupQuery = it },
+                                onCategoryChange = { lookupCategory = it },
+                                onTrackClick = ::openTrackDetail,
+                                onEntityClick = ::openEntityDetail,
+                            )
+                        }
                     }
                 }
             }
@@ -388,6 +435,22 @@ fun StatsScreen(
                 viewModel.clearAutoTaggedGenres()
             },
             onDismiss = { showEnrichDialog = false },
+        )
+    }
+
+    val activeEntityDetail = entityDetailSnapshot
+    if (inspectedEntity != null && activeEntityDetail != null) {
+        EntityStatsDetailBottomSheet(
+            snapshot = activeEntityDetail,
+            onTrackClick = { track ->
+                inspectedEntity = null
+                entityDetailSnapshot = null
+                openTrackDetail(track)
+            },
+            onDismiss = {
+                inspectedEntity = null
+                entityDetailSnapshot = null
+            },
         )
     }
 

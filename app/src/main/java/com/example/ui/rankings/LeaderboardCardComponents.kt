@@ -594,30 +594,14 @@ fun DetailMetricTile(
             shape = MaterialTheme.shapes.small,
             color = studio.surfaceElevated,
             border = BorderStroke(1.dp, studio.border),
-            modifier = modifier,
+            modifier = modifier.heightIn(min = 48.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = value,
-                    style = MonoTabularStyle.copy(
-                        fontSize = MaterialTheme.typography.titleSmall.fontSize,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = accentColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            DetailMetricTileBody(
+                label = label,
+                value = value,
+                accentColor = accentColor,
+                showInfoIcon = false,
+            )
         }
     } else {
         val tooltipState = rememberTooltipState(isPersistent = true)

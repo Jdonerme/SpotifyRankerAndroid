@@ -12,10 +12,12 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import com.example.ui.rankings.DetailMetricTile
 import com.example.ui.rankings.MetricDefinitions
 import com.example.ui.theme.SpotifyRankerTheme
+import kotlin.math.abs
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -31,7 +33,7 @@ class DetailMetricTileLayoutTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun `tooltipped and plain DetailMetricTiles share equal width inside weighted Row`() {
+    fun `tooltipped and plain DetailMetricTiles share equal width and height inside weighted Row`() {
         composeRule.setContent {
             SpotifyRankerTheme {
                 Row(
@@ -67,14 +69,19 @@ class DetailMetricTileLayoutTest {
             }
         }
 
-        val eloWidth = composeRule.onNodeWithTag("tile_elo").getUnclippedBoundsInRoot().width
-        val rdWidth = composeRule.onNodeWithTag("tile_rd").getUnclippedBoundsInRoot().width
-        val matchesWidth = composeRule.onNodeWithTag("tile_matches").getUnclippedBoundsInRoot().width
+        val eloBounds = composeRule.onNodeWithTag("tile_elo").getUnclippedBoundsInRoot()
+        val rdBounds = composeRule.onNodeWithTag("tile_rd").getUnclippedBoundsInRoot()
+        val matchesBounds = composeRule.onNodeWithTag("tile_matches").getUnclippedBoundsInRoot()
 
         // Each of the 3 tiles in a 360dp row with 2x8dp spacing should be ~(360 - 16) / 3 = ~114.6dp
-        assertTrue("Expected Elo tile width ~114dp, got $eloWidth", eloWidth > 100.dp && eloWidth < 130.dp)
-        assertTrue("Expected RD tile width ~114dp, got $rdWidth", rdWidth > 100.dp && rdWidth < 130.dp)
-        assertTrue("Expected Matches tile width ~114dp, got $matchesWidth", matchesWidth > 100.dp && matchesWidth < 130.dp)
+        assertTrue("Expected Elo tile width ~114dp, got ${eloBounds.width}", eloBounds.width > 100.dp && eloBounds.width < 130.dp)
+        assertTrue("Expected RD tile width ~114dp, got ${rdBounds.width}", rdBounds.width > 100.dp && rdBounds.width < 130.dp)
+        assertTrue("Expected Matches tile width ~114dp, got ${matchesBounds.width}", matchesBounds.width > 100.dp && matchesBounds.width < 130.dp)
+        assertTrue(
+            "Expected equal heights across mixed plain/tooltip tiles, got elo=${eloBounds.height}, rd=${rdBounds.height}, matches=${matchesBounds.height}",
+            abs(eloBounds.height.value - rdBounds.height.value) <= 1f &&
+                abs(matchesBounds.height.value - rdBounds.height.value) <= 1f,
+        )
     }
 
     @Test

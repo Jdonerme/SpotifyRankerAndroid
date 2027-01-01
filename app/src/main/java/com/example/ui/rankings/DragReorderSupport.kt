@@ -1289,14 +1289,6 @@ fun TrackDetailBottomSheet(
                 size = 56.dp,
             )
         },
-        infoBoxContentDescription = if (showStatsInsights) "" else "About RD",
-        infoBoxParagraphs = if (showStatsInsights) {
-            emptyList()
-        } else {
-            listOf(
-                "What is RD? Rating Deviation measures rating uncertainty from 200 (newly seeded Tiers 2–4) or 120 (pre-calibrated Tier 1) down to 45 (high confidence). As you compare this song more, RD shrinks and its Elo stabilizes — and if a song sits idle for weeks or months, RD gently drifts back up so evolving tastes stay responsive.",
-            )
-        },
         rankButtonLabel = "Rank This Song (Binary Search)",
         rankButtonEnabled = canRankSong,
         rankButtonTestTag = "detail_rank_song_button",
@@ -1328,8 +1320,8 @@ fun TrackDetailBottomSheet(
                 label = "RD",
                 value = entity.ratingDeviation.roundToInt().toString(),
                 accentColor = MaterialTheme.colorScheme.onSurface,
-                infoTooltip = if (showStatsInsights) MetricDefinitions.RD else null,
-                infoTitle = if (showStatsInsights) "Rating Deviation (RD)" else null,
+                infoTooltip = MetricDefinitions.RD,
+                infoTitle = "Rating Deviation (RD)",
                 modifier = Modifier.weight(1f),
             )
         }

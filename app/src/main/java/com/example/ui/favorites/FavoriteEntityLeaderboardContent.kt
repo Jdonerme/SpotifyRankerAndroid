@@ -104,6 +104,7 @@ import com.example.ui.rankings.LeaderboardEditModeBar
 import com.example.ui.rankings.LeaderboardEntityCardShell
 import com.example.ui.rankings.LeaderboardSortModeRow
 import com.example.ui.rankings.LeaderboardSortOption
+import com.example.ui.rankings.MetricDefinitions
 import com.example.ui.rankings.RecentFormDetailRow
 import com.example.ui.rankings.SecondaryStatPill
 import com.example.ui.rankings.formatMatchCountLabel
@@ -659,7 +660,7 @@ fun FavoriteEntityLeaderboardContent(
 }
 
 @Composable
-private fun FavoriteEntityArtwork(
+fun FavoriteEntityArtwork(
     entity: FavoriteEntityElo,
     isAlbum: Boolean,
     size: androidx.compose.ui.unit.Dp,
@@ -951,15 +952,6 @@ fun FavoriteEntityDetailBottomSheet(
                 placeholderContentDescription = null,
             )
         },
-        infoBoxContentDescription = if (isAlbum) "About Album Score and RD" else "About Artist Score and RD",
-        infoBoxParagraphs = listOf(
-            if (isAlbum) {
-                "Album Score scales your Avg Song Elo above the 1000 baseline by library presence % (with a 6-track EP floor so short singles don't outrank full LPs)."
-            } else {
-                "Artist Score blends Bayesian-smoothed Avg Song Elo (damping small-sample flukes) with a quality-weighted catalog depth bonus for artists with more ranked songs."
-            },
-            "RD (Rating Deviation) tracks head-to-head confidence from 200 (newly seeded) down to 45 (settled).",
-        ),
         rankButtonLabel = "Rank This ${entity.type.singularLabel} (Binary Search)",
         rankButtonEnabled = canRankEntity,
         rankButtonTestTag = "detail_rank_entity_button",
@@ -1011,6 +1003,8 @@ fun FavoriteEntityDetailBottomSheet(
                 label = "RD",
                 value = "${entity.ratingDeviation.roundToInt()}",
                 accentColor = MaterialTheme.colorScheme.onSurface,
+                infoTooltip = MetricDefinitions.ENTITY_RD,
+                infoTitle = "Rating Deviation (RD)",
                 modifier = Modifier.weight(1f),
             )
             DetailMetricTile(
@@ -1042,6 +1036,7 @@ fun FavoriteEntityDetailBottomSheet(
                     label = "Album Score",
                     value = if (metrics.hasLibrarySongs) "${metrics.roundedScore}" else "—",
                     accentColor = studio.sky,
+                    infoTooltip = MetricDefinitions.ALBUM_SCORE,
                     modifier = Modifier.weight(1f),
                 )
                 DetailMetricTile(
@@ -1079,6 +1074,7 @@ fun FavoriteEntityDetailBottomSheet(
                     label = "Artist Score",
                     value = if (metrics.hasLibrarySongs) "${metrics.roundedScore}" else "—",
                     accentColor = studio.sky,
+                    infoTooltip = MetricDefinitions.ARTIST_SCORE,
                     modifier = Modifier.weight(1f),
                 )
                 DetailMetricTile(
