@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Info
@@ -1010,6 +1011,7 @@ fun DraggableRankingTrackRow(
     onRowClick: () -> Unit,
     onRankSongClick: () -> Unit = {},
     onLocateClick: () -> Unit,
+    onFindLiveVersionClick: (() -> Unit)? = null,
     isHiddenPlaceholder: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -1149,6 +1151,23 @@ fun DraggableRankingTrackRow(
                         dismiss()
                         onLocateClick()
                     },
+                )
+            }
+            if (onFindLiveVersionClick != null) {
+                DropdownMenuItem(
+                    text = { Text("Find Album / Live Version") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Album,
+                            contentDescription = null,
+                            tint = studio.violet,
+                        )
+                    },
+                    onClick = {
+                        dismiss()
+                        onFindLiveVersionClick()
+                    },
+                    modifier = Modifier.testTag("row_menu_find_live_version_${entity.trackId}"),
                 )
             }
         },

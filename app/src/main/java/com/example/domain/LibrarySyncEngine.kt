@@ -104,6 +104,7 @@ data class LibrarySyncApplyResult(
     val removedCount: Int,
     val addedCandidatesCount: Int = 0,
     val removedCandidatesCount: Int = 0,
+    val linkedSinglesCount: Int = 0,
 )
 
 /**
@@ -121,6 +122,7 @@ class LibrarySyncEngine(
     private val snapshotCache: PlaylistSnapshotCache,
     private val mockDataProvider: OfflineMockDataProvider,
     private val rankerDao: RankerDao,
+    private val targetedAlbumSyncHelper: TargetedAlbumSyncHelper? = null,
 ) {
     private val cacheCoordinator = PlaylistCacheCoordinator(cacheStore, snapshotCache)
 
@@ -414,6 +416,8 @@ class LibrarySyncEngine(
         freezeLocalDb: Boolean,
         selectedCandidateRemovalKeys: Set<String> = emptySet(),
         favoriteEntitiesConfig: FavoriteEntitiesConfig = FavoriteEntitiesConfig(),
+        accessToken: String? = null,
+        settings: AppSettings? = null,
     ): LibrarySyncApplyResult {
         if (freezeLocalDb) {
             throw IllegalStateException(
@@ -433,9 +437,17 @@ class LibrarySyncEngine(
             emptyList()
         }
 
+        val existingTracks = rankerDao.getAllTracksOnce()
+        val existingAlbumIds = existingTracks
+            .mapNotNull { it.albumId?.trim()?.takeIf { id -> id.isNotEmpty() } }
+            .toSet()
+        val newlyDiscoveredAlbumTracks = addedEntities.filter { track ->
+            val albId = track.albumId?.trim()
+            !albId.isNullOrEmpty() && albId !in existingAlbumIds
+        }
+
         val existingFavorites = rankerDao.getAllFavoriteEntitiesOnce()
         val (favoritesToUpsert, favoriteKeysToDelete, addedCandidatesCount) = if (existingFavorites.isNotEmpty()) {
-            val existingTracks = rankerDao.getAllTracksOnce()
             val projectedTracks = projectTracksAfterDiff(
                 existingTracks = existingTracks,
                 diff = diff,
@@ -479,6 +491,42 @@ class LibrarySyncEngine(
             )
         }
 
+        // Automatically link any library singles/EPs by the same artist to newly discovered studio albums
+        var linkedSinglesCount = 0
+        val syncHelper = targetedAlbumSyncHelper
+        if (newlyDiscoveredAlbumTracks.isNotEmpty() && syncHelper != null && settings != null) {
+            val linkSummary = runCatching {
+                syncHelper.checkNewlyDiscoveredAlbums(
+                    newAlbumTracks = newlyDiscoveredAlbumTracks,
+                    accessToken = accessToken,
+                    settings = settings,
+                )
+            }.getOrNull()
+            linkedSinglesCount = linkSummary?.singlesLinked ?: 0
+            if (linkedSinglesCount > 0 && existingFavorites.isNotEmpty()) {
+                runCatching {
+                    val refreshedTracks = rankerDao.getAllTracksOnce()
+                    val currentFavorites = rankerDao.getAllFavoriteEntitiesOnce()
+                    val refreshDiff = FavoriteEntitySeedingEngine.computeCandidateSyncDiff(
+                        projectedLibraryTracks = refreshedTracks,
+                        existingFavoriteEntities = currentFavorites,
+                        config = favoriteEntitiesConfig,
+                        allowRemovals = false,
+                    )
+                    val refreshedEntities = refreshDiff.addedCandidates + refreshDiff.updatedExisting
+                    if (refreshedEntities.isNotEmpty()) {
+                        rankerDao.applyLibrarySync(
+                            tracksToUpsert = emptyList(),
+                            trackIdsToDelete = emptyList(),
+                            trackIdMigrations = emptyMap(),
+                            favoriteEntitiesToUpsert = refreshedEntities,
+                            favoriteEntityKeysToDelete = emptyList(),
+                        )
+                    }
+                }
+            }
+        }
+
         return LibrarySyncApplyResult(
             addedCount = addedEntities.size,
             tierChangedCount = movedEntities.size,
@@ -486,6 +534,7 @@ class LibrarySyncEngine(
             removedCount = toDelete.size,
             addedCandidatesCount = addedCandidatesCount,
             removedCandidatesCount = favoriteKeysToDelete.size,
+            linkedSinglesCount = linkedSinglesCount,
         )
     }
 

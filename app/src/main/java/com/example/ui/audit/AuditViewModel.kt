@@ -1471,12 +1471,26 @@ class AuditViewModel(
 
     // ---- Single-to-Album Upgrades ----
 
-    fun scanForAlbumUpgrades(forceRescan: Boolean) {
+    fun scanRecentAlbumUpgrades() {
+        val cutoffYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) - 1
+        scanForAlbumUpgrades(forceRescan = false, recentOnlyCutoffYear = cutoffYear)
+    }
+
+    fun scanForAlbumUpgrades(
+        forceRescan: Boolean,
+        recentOnlyCutoffYear: Int? = null,
+    ) {
         if (isScanningUpgrades.value) return
         albumUpgradeScanJob = viewModelScope.launch {
             isScanningUpgrades.value = true
             upgradeError.value = null
-            upgradeProgress.value = AlbumUpgradeScanProgress(phaseLabel = "Starting album scan…")
+            upgradeProgress.value = AlbumUpgradeScanProgress(
+                phaseLabel = if (recentOnlyCutoffYear != null) {
+                    "Checking recent singles ($recentOnlyCutoffYear+)…"
+                } else {
+                    "Starting album scan…"
+                },
+            )
             try {
                 val settings = container.settingsStore.current()
                 val token = if (settings.mockDevModeEnabled) {
@@ -1488,6 +1502,7 @@ class AuditViewModel(
                     accessToken = token,
                     settings = settings,
                     forceRescan = forceRescan,
+                    recentOnlyCutoffYear = recentOnlyCutoffYear,
                     onProgress = { prog -> upgradeProgress.value = prog },
                 )
                 runCatching {
@@ -1821,6 +1836,11 @@ class AuditViewModel(
             _librarySyncState.value = cur.copy(isApplying = true, errorMessage = null)
             try {
                 val settings = container.settingsStore.current()
+                val token = if (settings.mockDevModeEnabled) {
+                    null
+                } else {
+                    runCatching { container.authManager.getValidAccessToken(settings.clientId) }.getOrNull()
+                }
                 val res = container.librarySyncEngine.applyDiff(
                     diff = diff,
                     selectedRemovalIds = cur.selectedRemovalIds,
@@ -1828,6 +1848,8 @@ class AuditViewModel(
                     freezeLocalDb = settings.freezeLocalDb,
                     selectedCandidateRemovalKeys = cur.selectedCandidateRemovalKeys,
                     favoriteEntitiesConfig = settings.favoriteEntitiesConfig,
+                    accessToken = token,
+                    settings = settings,
                 )
                 _librarySyncState.value = LibrarySyncUiState()
                 librarySyncRefreshTrigger.value += 1L
@@ -1837,6 +1859,7 @@ class AuditViewModel(
                     if (res.removedCount > 0) add("${res.removedCount} removed")
                     if (res.addedCandidatesCount > 0) add("+${res.addedCandidatesCount} candidates")
                     if (res.removedCandidatesCount > 0) add("−${res.removedCandidatesCount} candidates")
+                    if (res.linkedSinglesCount > 0) add("${res.linkedSinglesCount} single(s) linked to new album")
                     if (isEmpty() && res.metadataUpdatedCount > 0) add("${res.metadataUpdatedCount} refreshed")
                 }
                 val summary = if (parts.isEmpty()) {

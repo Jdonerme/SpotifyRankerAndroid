@@ -1,5 +1,6 @@
 package com.example.domain
 
+import com.example.data.api.NormalizedAlbum
 import com.example.data.api.NormalizedTrack
 import com.example.data.api.SpotifyApiClient
 import com.example.data.db.RankerDao
@@ -89,6 +90,7 @@ class SingleToAlbumUpgradeEngine(
         accessToken: String?,
         settings: AppSettings,
         forceRescan: Boolean,
+        recentOnlyCutoffYear: Int? = null,
         onProgress: (AlbumUpgradeScanProgress) -> Unit = {},
     ): AlbumUpgradeScanSummary {
         onProgress(AlbumUpgradeScanProgress(phaseLabel = "Loading cached playlists…"))
@@ -148,13 +150,16 @@ class SingleToAlbumUpgradeEngine(
                 )
             }
         }
+        val localSmallReleaseOccurrences = allSourceEntries.filter { entry ->
+            isSmallReleaseCandidateForLocalPass(entry.track)
+        }
         val effectiveOccurrences = allSourceEntries.filter { entry ->
             isCandidateSingleOrWaterfall(entry.track)
         }
 
         val uniqueCandidateSingleCount = effectiveOccurrences.map { it.track.id }.distinct().size
 
-        // Step 2: 0-API local pass
+        // Step 2: 0-API local pass (includes <=6-track mini-albums/EPs folding into larger LPs)
         onProgress(
             AlbumUpgradeScanProgress(
                 phaseLabel = "Checking local library for album versions…",
@@ -162,14 +167,14 @@ class SingleToAlbumUpgradeEngine(
             ),
         )
         val localCandidates = findUpgradesLocalPass(
-            singleOccurrences = effectiveOccurrences,
+            singleOccurrences = localSmallReleaseOccurrences,
             studioAlbumPool = localStudioPool,
             trackIdsByTierKey = trackIdsByTierKey,
             preferredAlbumKeys = preferredAlbumKeys,
         )
         val localMatchedSingleIds = localCandidates.map { it.singleTrack.id }.toSet()
 
-        if (forceRescan) {
+        if (forceRescan && recentOnlyCutoffYear == null) {
             // Keep already-matched and dismissed singles cached; only clear previously-unmatched singles
             albumUpgradeStore.clearUnmatchedChecked()
             rankerDao.clearUnmatchedAlbumUpgradeChecked()
@@ -181,13 +186,20 @@ class SingleToAlbumUpgradeEngine(
             .filter { it.albumUpgradeCheckedAt != null || !it.resolvedAlbumId.isNullOrBlank() }
             .map { it.trackId }
             .toSet()
-        val alreadyCheckedIds = if (forceRescan) {
-            // Even on Re-check Unmatched, skip singles that already matched a studio album or were dismissed
-            (cacheState.candidates.map { it.singleTrack.id } +
-                cacheState.dismissedSingleIds +
-                refreshedDbTracks.asSequence().filter { !it.resolvedAlbumId.isNullOrBlank() }.map { it.trackId }).toSet()
-        } else {
-            storeCheckedIds + dbCheckedIds
+        val protectedCheckedIds = (cacheState.candidates.map { it.singleTrack.id } +
+            cacheState.dismissedSingleIds +
+            refreshedDbTracks.asSequence().filter { !it.resolvedAlbumId.isNullOrBlank() }.map { it.trackId }).toSet()
+        val alreadyCheckedIds = when {
+            forceRescan && recentOnlyCutoffYear == null -> protectedCheckedIds
+            recentOnlyCutoffYear != null -> {
+                // Only re-scan recent unmatched singles (releaseYear >= cutoff or unknown)
+                (storeCheckedIds + dbCheckedIds).filterTo(HashSet()) { id ->
+                    if (id in protectedCheckedIds) return@filterTo true
+                    val yr = dbTrackById[id]?.releaseYear
+                    yr != null && yr < recentOnlyCutoffYear
+                }
+            }
+            else -> storeCheckedIds + dbCheckedIds
         }
         val existingCandidateSingleIds = cacheState.candidates.map { it.singleTrack.id }.toSet()
 
@@ -197,7 +209,7 @@ class SingleToAlbumUpgradeEngine(
             val row = dbTrackById[id]
             row != null && row.albumUpgradeCheckedAt == null
         }
-        if (!forceRescan && missingInDbChecked.isNotEmpty()) {
+        if (!forceRescan && recentOnlyCutoffYear == null && missingInDbChecked.isNotEmpty()) {
             rankerDao.markAlbumUpgradeChecked(
                 trackIds = missingInDbChecked,
                 checkedAt = cacheState.lastScanAtMs ?: System.currentTimeMillis(),
@@ -414,6 +426,32 @@ class SingleToAlbumUpgradeEngine(
                 }
             }
 
+            // Also resolve standard-edition track counts for unresolved deluxe-only albums (e.g.,
+            // "Songs About Jane: 10th Anniversary Edition" 29 tracks -> standard 12-track LP) so
+            // Album Score uses the true canonical LP track count when the saved tracks exist on it.
+            if (!settings.mockDevModeEnabled && !accessToken.isNullOrBlank()) {
+                val deluxeResolutions = resolveUnresolvedDeluxeAlbumsInPass(
+                    dbTracks = refreshedDbTracks,
+                    resolvedUpdates = resolvedUpdates,
+                    accessToken = accessToken,
+                    onApiCall = { apiCallsMade += 1 },
+                    onProgress = { albumTitle ->
+                        onProgress(
+                            AlbumUpgradeScanProgress(
+                                phaseLabel = "Checking standard edition for \"$albumTitle\"…",
+                                scannedSingles = singlesToScanRemotely.size,
+                                totalSingles = singlesToScanRemotely.size,
+                                foundCount = allCandidatesById.values.map { it.singleTrack.id }.distinct().size,
+                                apiCallsMade = apiCallsMade,
+                            ),
+                        )
+                    },
+                )
+                for (updatedRow in deluxeResolutions) {
+                    resolvedUpdates[updatedRow.trackId] = updatedRow
+                }
+            }
+
             // Also update resolvedAlbum* for retained candidates in case DB rows were reset/synced
             for (c in retainedRemoteCandidates) {
                 if (c.singleTrack.id !in resolvedUpdates) {
@@ -468,14 +506,160 @@ class SingleToAlbumUpgradeEngine(
             if (best != null) {
                 return RemoteSearchOutcome(best, harvestedStudio)
             }
-            if (!shouldTryNextFallbackQuery(qIdx, results.size)) {
+            val wasIsrcQuery = query.startsWith("isrc:", ignoreCase = true)
+            if (!shouldTryNextFallbackQuery(qIdx, results.size, wasIsrcQuery = wasIsrcQuery)) {
                 break
             }
         }
         return RemoteSearchOutcome(null, harvestedStudio)
     }
 
-    private suspend fun loadConfiguredTierEntries(settings: AppSettings): List<TierTrackEntry> {
+    private suspend fun resolveUnresolvedDeluxeAlbumsInPass(
+        dbTracks: List<TrackEloEntity>,
+        resolvedUpdates: Map<String, TrackEloEntity>,
+        accessToken: String,
+        onApiCall: () -> Unit,
+        onProgress: (String) -> Unit,
+    ): List<TrackEloEntity> {
+        val buckets = LinkedHashMap<String, MutableList<TrackEloEntity>>()
+        for (raw in dbTracks) {
+            val row = resolvedUpdates[raw.trackId] ?: raw
+            val key = FavoriteEntityNormalizer.canonicalAlbumKeyForTrack(row) ?: continue
+            buckets.getOrPut(key) { mutableListOf() }.add(row)
+        }
+
+        val updated = mutableListOf<TrackEloEntity>()
+        var checkedAlbums = 0
+        for ((_, tracks) in buckets) {
+            if (checkedAlbums >= MAX_DELUXE_RESOLUTIONS_PER_SCAN) break
+            // Only resolve albums where EVERY saved track is still on an expanded/deluxe edition
+            // (no standard non-expanded edition track in library) and track count exceeds 14.
+            val allExpanded = tracks.isNotEmpty() && tracks.all { t ->
+                val effName = FavoriteEntityNormalizer.effectiveAlbumName(t)
+                val effTotal = FavoriteEntityNormalizer.effectiveAlbumTotalTracks(t) ?: 0
+                FavoriteEntityNormalizer.isExpandedEditionTitle(effName) && effTotal > EntityScoreCalculator.ALBUM_DELUXE_CORE_CAP_TRACKS
+            }
+            if (!allExpanded) continue
+            // Skip albums we already tried resolving via standard-edition check
+            if (tracks.any { it.albumUpgradeCheckedAt != null && it.resolvedAlbumId == null && (it.albumTotalTracks ?: 0) > EntityScoreCalculator.ALBUM_DELUXE_CORE_CAP_TRACKS }) {
+                continue
+            }
+
+            val sample = tracks.first()
+            val cleanBaseName = FavoriteEntityNormalizer.stripEditionSuffixes(
+                FavoriteEntityNormalizer.effectiveAlbumName(sample).orEmpty(),
+            )
+            val albumArtist = FavoriteEntityNormalizer.resolveAlbumArtist(sample)
+            if (cleanBaseName.isBlank() || albumArtist.isBlank()) continue
+
+            checkedAlbums += 1
+            onProgress(cleanBaseName)
+            val res = resolveStandardEditionTracksForDeluxeAlbum(
+                baseAlbumName = cleanBaseName,
+                albumArtist = albumArtist,
+                deluxeTracks = tracks,
+                accessToken = accessToken,
+                onApiCall = onApiCall,
+            )
+            updated.addAll(res.updatedTracks)
+        }
+        return updated
+    }
+
+    internal data class DeluxeStandardResolution(
+        val standardAlbum: NormalizedAlbum?,
+        val updatedTracks: List<TrackEloEntity>,
+        val matchedTrackCount: Int,
+    )
+
+    internal suspend fun resolveStandardEditionTracksForDeluxeAlbum(
+        baseAlbumName: String,
+        albumArtist: String,
+        deluxeTracks: List<TrackEloEntity>,
+        accessToken: String,
+        onApiCall: () -> Unit = {},
+    ): DeluxeStandardResolution {
+        val deluxeMaxTotal = deluxeTracks
+            .mapNotNull { FavoriteEntityNormalizer.effectiveAlbumTotalTracks(it) }
+            .minOrNull() ?: return DeluxeStandardResolution(null, emptyList(), 0)
+        val nowMs = System.currentTimeMillis()
+        delay(SEARCH_PACE_DELAY_MS)
+        onApiCall()
+        val albumHits = runCatching {
+            apiClient.searchAlbums(
+                accessToken = accessToken,
+                query = "$baseAlbumName $albumArtist",
+                limit = SpotifyApiClient.MAX_SEARCH_LIMIT,
+            )
+        }.getOrDefault(emptyList())
+
+        val stdAlbum = chooseStandardEditionAlbum(
+            baseAlbumName = baseAlbumName,
+            albumArtist = albumArtist,
+            deluxeTrackCount = deluxeMaxTotal,
+            candidates = albumHits,
+        )
+        if (stdAlbum == null || stdAlbum.totalTracks == null) {
+            // Mark checked so we don't repeat this search on every scan
+            val stamped = deluxeTracks.map { it.copy(albumUpgradeCheckedAt = nowMs) }
+            return DeluxeStandardResolution(null, stamped, 0)
+        }
+
+        // Verify the saved songs actually appear on the standard edition LP (1 API call)
+        val syntheticParent = NormalizedTrack(
+            id = "std_album_${stdAlbum.id}",
+            uri = "spotify:album:${stdAlbum.id}",
+            name = stdAlbum.name,
+            artists = stdAlbum.albumArtist.ifBlank { albumArtist },
+            artistNames = listOf(stdAlbum.albumArtist.ifBlank { albumArtist }),
+            albumName = stdAlbum.name,
+            albumArtist = stdAlbum.albumArtist.ifBlank { albumArtist },
+            albumId = stdAlbum.id,
+            albumTotalTracks = stdAlbum.totalTracks,
+            albumType = "album",
+            albumImageUrl = stdAlbum.imageUrl,
+        )
+        delay(SEARCH_PACE_DELAY_MS)
+        onApiCall()
+        val stdTracks = runCatching {
+            apiClient.fetchAlbumTracks(
+                accessToken = accessToken,
+                albumId = stdAlbum.id,
+                parentAlbumTrack = syntheticParent,
+            )
+        }.getOrDefault(emptyList())
+
+        val updatedRows = mutableListOf<TrackEloEntity>()
+        var matchedCount = 0
+        for (row in deluxeTracks) {
+            val nt = row.toNormalizedTrack()
+            val existsOnStandard = stdTracks.any { stdTrack ->
+                matchTrackOnStandardEdition(nt, stdTrack)
+            }
+            if (existsOnStandard) {
+                matchedCount += 1
+                updatedRows.add(
+                    row.copy(
+                        resolvedAlbumId = stdAlbum.id,
+                        resolvedAlbumName = stdAlbum.name,
+                        resolvedAlbumArtist = stdAlbum.albumArtist.ifBlank { albumArtist },
+                        resolvedAlbumTotalTracks = stdAlbum.totalTracks,
+                        resolvedAlbumArtUrl = stdAlbum.imageUrl ?: row.resolvedAlbumArtUrl,
+                        albumUpgradeCheckedAt = nowMs,
+                    ),
+                )
+            } else {
+                updatedRows.add(row.copy(albumUpgradeCheckedAt = nowMs))
+            }
+        }
+        return DeluxeStandardResolution(
+            standardAlbum = if (matchedCount > 0) stdAlbum else null,
+            updatedTracks = updatedRows,
+            matchedTrackCount = matchedCount,
+        )
+    }
+
+    internal suspend fun loadConfiguredTierEntries(settings: AppSettings): List<TierTrackEntry> {
         val config = settings.playlistConfig.sanitized()
         val tiers = if (settings.isSinglePlaylistMode) {
             val id = settings.effectiveSinglePlaylistId.trim().ifBlank { return emptyList() }
@@ -508,7 +692,7 @@ class SingleToAlbumUpgradeEngine(
         return entries
     }
 
-    private suspend fun loadAllSnapshotTracks(tierEntries: List<TierTrackEntry>): List<NormalizedTrack> {
+    internal suspend fun loadAllSnapshotTracks(tierEntries: List<TierTrackEntry>): List<NormalizedTrack> {
         val byId = LinkedHashMap<String, NormalizedTrack>()
         for (entry in tierEntries) {
             byId[entry.track.id] = entry.track
@@ -526,7 +710,7 @@ class SingleToAlbumUpgradeEngine(
         return byId.values.toList()
     }
 
-    private fun buildLocalStudioPool(
+    internal fun buildLocalStudioPool(
         snapshotTracks: List<NormalizedTrack>,
         dbTracks: List<TrackEloEntity>,
     ): List<NormalizedTrack> {
@@ -547,7 +731,7 @@ class SingleToAlbumUpgradeEngine(
         return byId.values.toList()
     }
 
-    private fun tierPlaylistIdForNumber(tier: Int, settings: AppSettings): String? {
+    internal fun tierPlaylistIdForNumber(tier: Int, settings: AppSettings): String? {
         if (settings.isSinglePlaylistMode) {
             return settings.effectiveSinglePlaylistId.trim().takeIf { it.isNotBlank() }
         }
@@ -608,7 +792,7 @@ class SingleToAlbumUpgradeEngine(
         return results
     }
 
-    private fun TrackEloEntity.toNormalizedTrack(): NormalizedTrack = NormalizedTrack(
+    internal fun TrackEloEntity.toNormalizedTrack(): NormalizedTrack = NormalizedTrack(
         id = trackId,
         uri = uri,
         name = title,
@@ -627,8 +811,11 @@ class SingleToAlbumUpgradeEngine(
 
     companion object {
         const val DURATION_TOLERANCE_MS = 5000L
+        const val ISRC_MISMATCH_DURATION_TOLERANCE_MS = 2500L
         const val SEARCH_PACE_DELAY_MS = 180L
         private const val WATERFALL_MAX_TRACKS = 10
+        private const val LOCAL_MINI_ALBUM_MAX_TRACKS = 6
+        private const val MAX_DELUXE_RESOLUTIONS_PER_SCAN = 12
 
         internal fun mergeTrackWithDbMetadata(
             track: NormalizedTrack,
@@ -719,6 +906,22 @@ class SingleToAlbumUpgradeEngine(
         }
 
         /**
+         * Broader 0-API local pass filter: includes all [isCandidateSingleOrWaterfall] tracks PLUS
+         * small mini-albums / EPs (<= 6 tracks, e.g. K-pop mini-albums like "Touch" later folded
+         * into a 13-track LP like "Hush") so they link to larger local studio LPs at 0 API cost.
+         */
+        fun isSmallReleaseCandidateForLocalPass(track: NormalizedTrack): Boolean {
+            if (track.isLocal || track.id.isBlank()) return false
+            if (isCandidateSingleOrWaterfall(track)) return true
+            val typeNorm = track.albumType.trim().lowercase(Locale.US)
+            if (typeNorm == "compilation") return false
+            val total = track.albumTotalTracks
+            if (total != null && total in 1..LOCAL_MINI_ALBUM_MAX_TRACKS) return true
+            if (FavoriteEntityNormalizer.isSingleOrEpTitle(track.albumName)) return true
+            return false
+        }
+
+        /**
          * Builds the leanest high-recall Spotify search sequence (usually 1 API call per single):
          * 1. `isrc:<CODE>` if ISRC is present.
          * 2. Clean free-text `"<Title> <PrimaryArtist>"` (works reliably for normal artists,
@@ -755,12 +958,20 @@ class SingleToAlbumUpgradeEngine(
         }
 
         /**
-         * Short-circuits fallback search queries whenever Spotify already returned hits for the
-         * previous query (meaning Spotify parsed the query fine and no studio LP exists for that
-         * recording), cutting API calls per standalone single from 2–3 down to 1.
+         * Short-circuits fallback search queries whenever Spotify already returned hits for a
+         * title+artist query (meaning Spotify parsed the query fine and no studio LP exists for that
+         * recording). An `isrc:` query that returned only the single itself (0 valid studio LP
+         * matches) ALWAYS falls through to the title+artist query so tracks re-issued onto studio
+         * albums under a new ISRC (common in K-pop mini-album -> LP folds) are still discovered.
          */
-        fun shouldTryNextFallbackQuery(queryIndex: Int, previousHitCount: Int): Boolean =
-            previousHitCount == 0 && queryIndex < 2
+        fun shouldTryNextFallbackQuery(
+            queryIndex: Int,
+            previousHitCount: Int,
+            wasIsrcQuery: Boolean = false,
+        ): Boolean {
+            if (wasIsrcQuery) return true
+            return previousHitCount == 0 && queryIndex < 2
+        }
 
         fun isValidStudioAlbumTarget(track: NormalizedTrack): Boolean {
             if (track.isLocal || track.id.isBlank() || track.uri.isBlank()) return false
@@ -815,22 +1026,42 @@ class SingleToAlbumUpgradeEngine(
             val candIsrc = candidate.isrc?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
 
             // Pass 1: Exact ISRC match (highest confidence)
-            if (singleIsrc != null && candIsrc != null) {
-                return if (singleIsrc == candIsrc) SingleToAlbumMatchBasis.ISRC else null
+            if (singleIsrc != null && candIsrc != null && singleIsrc == candIsrc) {
+                return SingleToAlbumMatchBasis.ISRC
             }
 
-            // Pass 2: Normalized title + credited artist + variant safety + duration ±5s
-            val singleTitle = VersionDuplicateDetector.normalizeBaseTitle(single.name)
+            // Pass 2: Normalized title + credited artist + variant safety + duration verification.
+            // When both tracks have differing ISRCs (e.g., an earlier mini-album/EP track re-issued
+            // onto a full LP under a new ISRC), use a tighter +/- 2.5s duration tolerance so exact
+            // studio masters still match while genuinely different edits/recordings stay rejected.
+            val durationToleranceMs = if (singleIsrc != null && candIsrc != null) {
+                ISRC_MISMATCH_DURATION_TOLERANCE_MS
+            } else {
+                DURATION_TOLERANCE_MS
+            }
+            return matchByTitleArtistVariantDuration(
+                source = single,
+                candidate = candidate,
+                durationToleranceMs = durationToleranceMs,
+            )
+        }
+
+        internal fun matchByTitleArtistVariantDuration(
+            source: NormalizedTrack,
+            candidate: NormalizedTrack,
+            durationToleranceMs: Long = DURATION_TOLERANCE_MS,
+        ): SingleToAlbumMatchBasis? {
+            val singleTitle = VersionDuplicateDetector.normalizeBaseTitle(source.name)
             val candTitle = VersionDuplicateDetector.normalizeBaseTitle(candidate.name)
             if (singleTitle.isEmpty() || singleTitle != candTitle) return null
 
-            val singleVariant = VersionDuplicateDetector.extractVariantSignature(single.name, single.albumName)
+            val singleVariant = VersionDuplicateDetector.extractVariantSignature(source.name, source.albumName)
             val candVariant = VersionDuplicateDetector.extractVariantSignature(candidate.name, candidate.albumName)
             if (singleVariant != candVariant) return null
 
-            val singlePrimary = VersionDuplicateDetector.normalizePrimaryArtist(single.artists)
+            val singlePrimary = VersionDuplicateDetector.normalizePrimaryArtist(source.artists)
             val candPrimary = VersionDuplicateDetector.normalizePrimaryArtist(candidate.artists)
-            val singleArtistTokens = FavoriteEntityNormalizer.extractCreditedArtists(single)
+            val singleArtistTokens = FavoriteEntityNormalizer.extractCreditedArtists(source)
                 .map { FavoriteEntityNormalizer.normalizeToken(it) }
                 .filter { it.isNotEmpty() }
                 .toSet()
@@ -843,12 +1074,91 @@ class SingleToAlbumUpgradeEngine(
                 (candPrimary.isNotEmpty() && candPrimary in singleArtistTokens)
             if (!artistMatches) return null
 
-            val singleDur = single.durationMs
+            val singleDur = source.durationMs
             val candDur = candidate.durationMs
             if (singleDur == null || singleDur <= 0L || candDur == null || candDur <= 0L) return null
-            if (abs(singleDur - candDur) > DURATION_TOLERANCE_MS) return null
+            if (abs(singleDur - candDur) > durationToleranceMs) return null
 
             return SingleToAlbumMatchBasis.TITLE_DURATION
+        }
+
+        /**
+         * Permissive matcher for the explicit 1-song "Find Album / Live Version" picker: allows
+         * swapping a song to a different live album upload (including same-album re-uploads like
+         * label-change editions, standard LP vs deluxe, or single -> LP) as long as the target is
+         * a valid studio album with a different track ID & album ID.
+         */
+        fun matchLiveVersionCandidate(
+            source: NormalizedTrack,
+            candidate: NormalizedTrack,
+        ): SingleToAlbumMatchBasis? {
+            if (source.id == candidate.id) return null
+            if (!source.albumId.isNullOrBlank() && source.albumId == candidate.albumId) return null
+            if (!isValidStudioAlbumTarget(candidate)) return null
+            if (VersionDuplicateDetector.extractVariantSignature(source.name, source.albumName) !=
+                VersionDuplicateDetector.extractVariantSignature(candidate.name, candidate.albumName)
+            ) {
+                return null
+            }
+
+            val sourceIsrc = source.isrc?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
+            val candIsrc = candidate.isrc?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
+            if (sourceIsrc != null && candIsrc != null && sourceIsrc == candIsrc) {
+                return SingleToAlbumMatchBasis.ISRC
+            }
+            return matchByTitleArtistVariantDuration(
+                source = source,
+                candidate = candidate,
+                durationToleranceMs = DURATION_TOLERANCE_MS,
+            )
+        }
+
+        /**
+         * Picks the best canonical non-expanded standard LP matching [baseAlbumName] & [albumArtist]
+         * with strictly fewer tracks than [deluxeTrackCount] (e.g. 12-track "Songs About Jane" for
+         * the 29-track "Songs About Jane: 10th Anniversary Edition").
+         */
+        fun chooseStandardEditionAlbum(
+            baseAlbumName: String,
+            albumArtist: String,
+            deluxeTrackCount: Int,
+            candidates: List<NormalizedAlbum>,
+        ): NormalizedAlbum? {
+            val targetKey = FavoriteEntityNormalizer.canonicalAlbumKey(albumArtist, baseAlbumName)
+            val valid = candidates.filter { cand ->
+                if (!cand.albumType.equals("album", ignoreCase = true)) return@filter false
+                val total = cand.totalTracks ?: return@filter false
+                if (total < EntityScoreCalculator.ALBUM_EP_FLOOR_TRACKS || total >= deluxeTrackCount) return@filter false
+                if (FavoriteEntityNormalizer.isExpandedEditionTitle(cand.name)) return@filter false
+                if (FavoriteEntityNormalizer.isSingleOrEpTitle(cand.name)) return@filter false
+                if (COMPILATION_TITLE_REGEX.containsMatchIn(cand.name)) return@filter false
+                val candArtist = cand.albumArtist.ifBlank { albumArtist }
+                FavoriteEntityNormalizer.canonicalAlbumKey(candArtist, cand.name) == targetKey
+            }
+            if (valid.isEmpty()) return null
+            // Prefer non-remastered clean title matching the standard LP (typical 8-16 tracks, smallest valid LP)
+            return valid.sortedWith(
+                compareBy<NormalizedAlbum> { it.totalTracks ?: Int.MAX_VALUE }
+                    .thenBy { it.name.length },
+            ).first()
+        }
+
+        /**
+         * Checks whether a saved deluxe-edition track exists on a candidate standard-edition LP
+         * tracklist (same ISRC or same normalized base title + artist + variant + duration ±5s).
+         */
+        fun matchTrackOnStandardEdition(
+            savedTrack: NormalizedTrack,
+            standardAlbumTrack: NormalizedTrack,
+        ): Boolean {
+            val savedIsrc = savedTrack.isrc?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
+            val stdIsrc = standardAlbumTrack.isrc?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
+            if (savedIsrc != null && stdIsrc != null && savedIsrc == stdIsrc) return true
+            return matchByTitleArtistVariantDuration(
+                source = savedTrack,
+                candidate = standardAlbumTrack,
+                durationToleranceMs = DURATION_TOLERANCE_MS,
+            ) != null
         }
 
         fun chooseBestAlbumCandidate(

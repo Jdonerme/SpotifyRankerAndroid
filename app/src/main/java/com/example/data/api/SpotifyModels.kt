@@ -214,6 +214,26 @@ data class SpotifySearchTracksResponseDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class SpotifySearchAlbumsPageDto(
+    val items: List<SpotifyAlbumDto>? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifySearchAlbumsResponseDto(
+    val albums: SpotifySearchAlbumsPageDto? = null,
+)
+
+data class NormalizedAlbum(
+    val id: String,
+    val name: String,
+    val albumArtist: String,
+    val albumType: String,
+    val totalTracks: Int?,
+    val releaseYear: Int? = null,
+    val imageUrl: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
 data class SpotifyAlbumTracksPageDto(
     val items: List<SpotifyTrackDto>? = null,
     val total: Int? = null,

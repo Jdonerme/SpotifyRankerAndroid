@@ -97,9 +97,27 @@ object FavoriteEntityNormalizer {
 
     private val TRAILING_BRACKET_REGEX = Regex("""\s*[\(\[（【]([^\(\)\[\]（）【】]+)[\)\]）】]\s*$""")
     private val TRAILING_DASH_SUFFIX_REGEX = Regex("""\s+[-–—]\s+([^-–—]+)$""")
+    private val TRAILING_COLON_SUFFIX_REGEX = Regex("""\s*:\s+([^:]+)$""")
     private val COMBINING_DIACRITICS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
     private val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}]+""")
     private val MULTI_SPACE_REGEX = Regex("""\s+""")
+    private val EXACT_WORD_KEYWORDS = setOf("ep", "single", "intl", "mono", "clean", "japan", "3am", "vault")
+    private val EDITION_KEYWORD_REGEXES: List<Regex> = EDITION_KEYWORDS.map { kw ->
+        val escaped = Regex.escape(kw)
+        if (kw in EXACT_WORD_KEYWORDS) {
+            Regex("""\b$escaped\b""", RegexOption.IGNORE_CASE)
+        } else {
+            Regex("""\b$escaped""", RegexOption.IGNORE_CASE)
+        }
+    }
+    private val EXPANDED_EDITION_REGEXES: List<Regex> = EXPANDED_EDITION_KEYWORDS.map { kw ->
+        val escaped = Regex.escape(kw)
+        if (kw in EXACT_WORD_KEYWORDS) {
+            Regex("""\b$escaped\b""", RegexOption.IGNORE_CASE)
+        } else {
+            Regex("""\b$escaped""", RegexOption.IGNORE_CASE)
+        }
+    }
 
     fun serializeArtistNames(names: List<String>): String? {
         val cleaned = names.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -194,6 +212,19 @@ object FavoriteEntityNormalizer {
                     if (stripped.isNotEmpty()) {
                         current = stripped
                         changed = true
+                        continue
+                    }
+                }
+            }
+
+            val colonMatch = TRAILING_COLON_SUFFIX_REGEX.find(current)
+            if (colonMatch != null) {
+                val suffix = colonMatch.groupValues[1].trim()
+                if (looksLikeEditionTag(suffix, allowBareYear = false)) {
+                    val stripped = current.removeRange(colonMatch.range).trim()
+                    if (stripped.isNotEmpty()) {
+                        current = stripped
+                        changed = true
                     }
                 }
             }
@@ -201,14 +232,11 @@ object FavoriteEntityNormalizer {
         return MULTI_SPACE_REGEX.replace(current, " ").trim()
     }
 
-    private fun looksLikeEditionTag(tag: String): Boolean {
+    private fun looksLikeEditionTag(tag: String, allowBareYear: Boolean = true): Boolean {
         val lower = tag.lowercase(Locale.US).trim()
         if (lower.isEmpty()) return false
-        if (Regex("""^\d{4}(\s+remaster(ed)?)?$""").matches(lower)) return true
-        return EDITION_KEYWORDS.any { kw ->
-            lower == kw ||
-                lower.contains(kw)
-        }
+        if (allowBareYear && Regex("""^\d{4}(\s+remaster(ed)?)?$""").matches(lower)) return true
+        return EDITION_KEYWORD_REGEXES.any { it.containsMatchIn(lower) }
     }
 
     private fun extractTrailingEditionTags(rawTitle: String?): List<String> {
@@ -244,6 +272,20 @@ object FavoriteEntityNormalizer {
                         tags.add(suffix.lowercase(Locale.US))
                         current = stripped
                         changed = true
+                        continue
+                    }
+                }
+            }
+
+            val colonMatch = TRAILING_COLON_SUFFIX_REGEX.find(current)
+            if (colonMatch != null) {
+                val suffix = colonMatch.groupValues[1].trim()
+                if (looksLikeEditionTag(suffix, allowBareYear = false)) {
+                    val stripped = current.removeRange(colonMatch.range).trim()
+                    if (stripped.isNotEmpty()) {
+                        tags.add(suffix.lowercase(Locale.US))
+                        current = stripped
+                        changed = true
                     }
                 }
             }
@@ -253,14 +295,14 @@ object FavoriteEntityNormalizer {
 
     /**
      * Returns true when the raw album title carries an expanded/deluxe edition tag (e.g.
-     * "(Deluxe Edition)", "(10th Anniversary Edition)", "[Super Deluxe]"). Plain remasters or
+     * "(Deluxe Edition)", ": 10th Anniversary Edition", "[Super Deluxe]"). Plain remasters or
      * explicit/clean releases return false because they preserve the standard LP track count.
      */
     fun isExpandedEditionTitle(rawAlbumTitle: String?): Boolean {
         val tags = extractTrailingEditionTags(rawAlbumTitle)
         if (tags.isEmpty()) return false
         return tags.any { tag ->
-            EXPANDED_EDITION_KEYWORDS.any { kw -> tag == kw || tag.contains(kw) }
+            EXPANDED_EDITION_REGEXES.any { it.containsMatchIn(tag) }
         }
     }
 

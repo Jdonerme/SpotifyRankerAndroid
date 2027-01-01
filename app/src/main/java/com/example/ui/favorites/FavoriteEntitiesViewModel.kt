@@ -1698,6 +1698,57 @@ class FavoriteEntitiesViewModel(
         }
     }
 
+    /**
+     * Targeted 1–2 API call refresh for a single Album ("Sync Singles & Edition") or Artist
+     * ("Scan Artist's Singles") from the leaderboard overflow menu.
+     */
+    fun syncTargetedEntity(entity: FavoriteEntityElo) {
+        if (isMutatingSuggestion.value) return
+        viewModelScope.launch {
+            isMutatingSuggestion.value = true
+            try {
+                val settings = container.settingsStore.current()
+                val token = if (!settings.mockDevModeEnabled && container.authManager.authState.value.isConnected) {
+                    runCatching { container.authManager.getValidAccessToken(settings.clientId) }.getOrNull()
+                } else {
+                    null
+                }
+                val summaryMessage = withContext(Dispatchers.IO) {
+                    when (entity.type) {
+                        FavoriteEntityType.ALBUM -> {
+                            container.targetedAlbumSyncHelper.syncTargetedAlbum(
+                                albumEntity = entity,
+                                accessToken = token,
+                                settings = settings,
+                            ).summaryMessage
+                        }
+                        FavoriteEntityType.ARTIST -> {
+                            container.targetedAlbumSyncHelper.scanArtistSingles(
+                                artistEntity = entity,
+                                accessToken = token,
+                                settings = settings,
+                            ).summaryMessage
+                        }
+                    }
+                }
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        container.favoriteEntitySeedingEngine.repairLegacyEntitiesAndRefreshFromLibrary(
+                            settings.favoriteEntitiesConfig,
+                        )
+                    }
+                }
+                emitNotice(summaryMessage)
+            } catch (err: Exception) {
+                if (!isSurfacedGlobally(err)) {
+                    emitNotice(err.message ?: "Targeted sync failed.", isError = true)
+                }
+            } finally {
+                isMutatingSuggestion.value = false
+            }
+        }
+    }
+
     // ---- In-Place LIS Playlist Reorder ----
 
     fun refreshReorderPlan(type: FavoriteEntityType) {

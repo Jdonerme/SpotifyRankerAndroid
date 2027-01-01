@@ -114,6 +114,7 @@ fun RankingsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val favoriteState by favoriteEntitiesViewModel.uiState.collectAsStateWithLifecycle()
     val librarySyncState by viewModel.librarySyncState.collectAsStateWithLifecycle()
+    val liveVersionLookupState by viewModel.liveVersionLookupState.collectAsStateWithLifecycle()
     val snippetState by viewModel.snippetPlaybackState.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQueryState.collectAsStateWithLifecycle()
     val favoriteSearchQuery by favoriteEntitiesViewModel.leaderboardSearchState.collectAsStateWithLifecycle()
@@ -269,6 +270,15 @@ fun RankingsScreen(
             onToggleApplyModifiers = { viewModel.setLibrarySyncApplyModifiers(it) },
             onConfirmApply = { viewModel.confirmApplyLibrarySync() },
             onDismiss = { viewModel.dismissLibrarySyncSheet() },
+        )
+    }
+
+    liveVersionLookupState?.let { lookup ->
+        LiveVersionPickerSheet(
+            state = lookup,
+            onStageSwap = { viewModel.stageLiveVersionSwap(it) },
+            onRetry = { viewModel.findLiveVersionsForTrack(lookup.track) },
+            onDismiss = { viewModel.dismissLiveVersionLookup() },
         )
     }
 
@@ -599,6 +609,7 @@ fun RankingsScreen(
                     onConsumePendingScroll = { favoriteEntitiesViewModel.consumePendingScroll() },
                     onClearHighlight = { favoriteEntitiesViewModel.clearHighlight(it) },
                     onLoadEntityRecentForm = { favoriteEntitiesViewModel.loadEntityRecentForm(it) },
+                    onSyncEntity = { favoriteEntitiesViewModel.syncTargetedEntity(it) },
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -1152,6 +1163,7 @@ fun RankingsScreen(
                             onRowClick = { detailTrackRow = row },
                             onRankSongClick = { viewModel.startBinarySearchRank(trackId) },
                             onLocateClick = { viewModel.locateTrackInFullList(trackId) },
+                            onFindLiveVersionClick = { viewModel.findLiveVersionsForTrack(row.entity) },
                             isHiddenPlaceholder = isRowDragging,
                             modifier = if (dragController.isDragging && !isRowDragging) Modifier.animateItem() else Modifier,
                         )

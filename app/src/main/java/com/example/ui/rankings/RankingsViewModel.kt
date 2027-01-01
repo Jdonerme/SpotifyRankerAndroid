@@ -10,6 +10,7 @@ import com.example.data.auth.SpotifyAuthState
 import com.example.data.db.TrackEloEntity
 import com.example.data.store.AppSettings
 import com.example.data.store.CacheSummary
+import com.example.data.store.SingleToAlbumCandidate
 import com.example.domain.BinarySearchRankEngine
 import com.example.domain.BinarySearchRankResult
 import com.example.domain.BinarySearchSessionState
@@ -280,6 +281,8 @@ class RankingsViewModel(
     private val binarySearchRankState = MutableStateFlow(BinarySearchRankUiState())
     private val _librarySyncState = MutableStateFlow(LibrarySyncUiState())
     val librarySyncState: StateFlow<LibrarySyncUiState> = _librarySyncState.asStateFlow()
+    private val _liveVersionLookupState = MutableStateFlow<LiveVersionLookupUiState?>(null)
+    val liveVersionLookupState: StateFlow<LiveVersionLookupUiState?> = _liveVersionLookupState.asStateFlow()
     val snippetPlaybackState: StateFlow<SnippetPlaybackState> = container.snippetAudioPlayer.state
 
     init {
@@ -1866,6 +1869,11 @@ class RankingsViewModel(
             _librarySyncState.value = cur.copy(isApplying = true, errorMessage = null)
             try {
                 val settings = container.settingsStore.current()
+                val token = if (settings.mockDevModeEnabled) {
+                    null
+                } else {
+                    runCatching { container.authManager.getValidAccessToken(settings.clientId) }.getOrNull()
+                }
                 val res = container.librarySyncEngine.applyDiff(
                     diff = diff,
                     selectedRemovalIds = cur.selectedRemovalIds,
@@ -1873,6 +1881,8 @@ class RankingsViewModel(
                     freezeLocalDb = settings.freezeLocalDb,
                     selectedCandidateRemovalKeys = cur.selectedCandidateRemovalKeys,
                     favoriteEntitiesConfig = settings.favoriteEntitiesConfig,
+                    accessToken = token,
+                    settings = settings,
                 )
                 _librarySyncState.value = LibrarySyncUiState()
                 val parts = buildList {
@@ -1881,6 +1891,7 @@ class RankingsViewModel(
                     if (res.removedCount > 0) add("${res.removedCount} removed")
                     if (res.addedCandidatesCount > 0) add("+${res.addedCandidatesCount} candidates")
                     if (res.removedCandidatesCount > 0) add("−${res.removedCandidatesCount} candidates")
+                    if (res.linkedSinglesCount > 0) add("${res.linkedSinglesCount} single(s) linked to new album")
                     if (isEmpty() && res.metadataUpdatedCount > 0) add("${res.metadataUpdatedCount} refreshed")
                 }
                 val summary = if (parts.isEmpty()) {
@@ -1930,6 +1941,106 @@ class RankingsViewModel(
             val label = if (updated == 1) "Saved manual genres." else "Updated genres on $updated songs."
             emitTransientNotice(label)
             onComplete(updated)
+        }
+    }
+
+    fun findLiveVersionsForTrack(track: TrackEloEntity) {
+        _liveVersionLookupState.value = LiveVersionLookupUiState(track = track, isLoading = true)
+        viewModelScope.launch {
+            try {
+                val settings = container.settingsStore.current()
+                if (settings.mockDevModeEnabled) {
+                    _liveVersionLookupState.value = LiveVersionLookupUiState(
+                        track = track,
+                        isLoading = false,
+                        errorMessage = "Live version lookup requires Spotify connection (turn off Mock Dev Mode).",
+                    )
+                    return@launch
+                }
+                val token = runCatching {
+                    container.authManager.getValidAccessToken(settings.clientId)
+                }.getOrNull()
+                if (token.isNullOrBlank()) {
+                    _liveVersionLookupState.value = LiveVersionLookupUiState(
+                        track = track,
+                        isLoading = false,
+                        errorMessage = "Connect Spotify in Settings to search live studio album versions.",
+                    )
+                    return@launch
+                }
+                val candidates = withContext(Dispatchers.IO) {
+                    container.targetedAlbumSyncHelper.searchLiveVersionsForTrack(
+                        track = track,
+                        accessToken = token,
+                        settings = settings,
+                    )
+                }
+                _liveVersionLookupState.value = LiveVersionLookupUiState(
+                    track = track,
+                    isLoading = false,
+                    candidates = candidates,
+                )
+            } catch (err: Exception) {
+                if (isSurfacedGlobally(err)) {
+                    _liveVersionLookupState.value = null
+                } else {
+                    _liveVersionLookupState.value = LiveVersionLookupUiState(
+                        track = track,
+                        isLoading = false,
+                        errorMessage = err.message ?: "Spotify search failed.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissLiveVersionLookup() {
+        if (_liveVersionLookupState.value?.isStaging == true) return
+        _liveVersionLookupState.value = null
+    }
+
+    fun stageLiveVersionSwap(candidate: SingleToAlbumCandidate) {
+        val current = _liveVersionLookupState.value ?: return
+        if (current.isStaging) return
+        _liveVersionLookupState.value = current.copy(isStaging = true, errorMessage = null)
+        viewModelScope.launch {
+            try {
+                val settings = container.settingsStore.current()
+                val token = if (settings.mockDevModeEnabled || settings.cacheModeEnabled) {
+                    null
+                } else {
+                    runCatching { container.authManager.getValidAccessToken(settings.clientId) }.getOrNull()
+                }
+                val protectedIds = container.stagedAuditCommitStore.protectedPlaylistIds()
+                val label = "Swap \"${candidate.singleTrack.name}\" to ${candidate.albumTrack.albumName}"
+                val plan = withContext(Dispatchers.IO) {
+                    container.albumSwapPlanner.buildSwapAction(
+                        candidates = listOf(candidate),
+                        label = label,
+                        settings = settings,
+                        accessToken = token,
+                        protectedPlaylistIds = protectedIds,
+                    )
+                }
+                if (plan == null) {
+                    _liveVersionLookupState.value = current.copy(
+                        isStaging = false,
+                        errorMessage = "Could not build swap plan for this track.",
+                    )
+                    return@launch
+                }
+                container.stagedAuditCommitStore.enqueue(plan.action)
+                val pendingCount = container.stagedAuditCommitStore.actions.value.size
+                _liveVersionLookupState.value = null
+                emitTransientNotice(
+                    "Staged swap to ${candidate.albumTrack.albumName} ($pendingCount pending in Audit) — Elo & history kept.",
+                )
+            } catch (err: Exception) {
+                _liveVersionLookupState.value = current.copy(
+                    isStaging = false,
+                    errorMessage = err.message ?: "Failed to stage swap.",
+                )
+            }
         }
     }
 

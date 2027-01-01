@@ -92,6 +92,7 @@ class SpotifyApiClient(
     private val snapshotResponseAdapter = moshi.adapter(SpotifySnapshotResponseDto::class.java)
     private val tracksBatchAdapter = moshi.adapter(SpotifyTracksBatchResponseDto::class.java)
     private val searchTracksAdapter = moshi.adapter(SpotifySearchTracksResponseDto::class.java)
+    private val searchAlbumsAdapter = moshi.adapter(SpotifySearchAlbumsResponseDto::class.java)
     private val albumTracksAdapter = moshi.adapter(SpotifyAlbumTracksPageDto::class.java)
     private val createPlaylistBodyAdapter = moshi.adapter(SpotifyCreatePlaylistBodyDto::class.java)
     private val createdPlaylistAdapter = moshi.adapter(SpotifyCreatedPlaylistDto::class.java)
@@ -319,6 +320,47 @@ class SpotifyApiClient(
             parse = { searchTracksAdapter.fromJson(it) },
         )
         return dto.tracks?.items.orEmpty().mapNotNull { normalizeTrackDto(it) }
+    }
+
+    /**
+     * Searches Spotify albums using `GET /v1/search?q=...&type=album&limit=10`. Used to resolve
+     * canonical standard-edition LP track counts for deluxe-only albums (e.g. 12-track standard
+     * LP behind a 29-track anniversary edition) and to locate live studio albums.
+     */
+    suspend fun searchAlbums(
+        accessToken: String,
+        query: String,
+        limit: Int = MAX_SEARCH_LIMIT,
+        onRateLimitWait: RateLimitWaitListener? = null,
+    ): List<NormalizedAlbum> {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) return emptyList()
+        val safeLimit = limit.coerceIn(1, MAX_SEARCH_LIMIT)
+        val encodedQuery = URLEncoder.encode(cleanQuery, Charsets.UTF_8.name()).replace("+", "%20")
+        val dto = fetchJson(
+            url = "$SPOTIFY_API_BASE/search?q=$encodedQuery&type=album&limit=$safeLimit",
+            accessToken = accessToken,
+            onRateLimitWait = onRateLimitWait,
+            parse = { searchAlbumsAdapter.fromJson(it) },
+        )
+        return dto.albums?.items.orEmpty().mapNotNull { alb ->
+            val id = alb.id?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val name = alb.name?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val artist = alb.artists.orEmpty()
+                .mapNotNull { it.name?.trim()?.takeIf { n -> n.isNotEmpty() } }
+                .firstOrNull()
+                .orEmpty()
+            val year = alb.releaseDate?.trim()?.take(4)?.toIntOrNull()?.takeIf { it in 1900..2100 }
+            NormalizedAlbum(
+                id = id,
+                name = name,
+                albumArtist = artist,
+                albumType = alb.albumType?.trim().orEmpty(),
+                totalTracks = alb.totalTracks?.takeIf { it > 0 },
+                releaseYear = year,
+                imageUrl = alb.images?.firstOrNull()?.url?.takeIf { it.isNotBlank() },
+            )
+        }
     }
 
     /**

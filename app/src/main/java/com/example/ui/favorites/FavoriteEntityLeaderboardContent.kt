@@ -147,6 +147,7 @@ fun FavoriteEntityLeaderboardContent(
     onConsumePendingScroll: () -> Unit,
     onClearHighlight: (String) -> Unit = {},
     onLoadEntityRecentForm: (suspend (FavoriteEntityElo) -> TrackRecentForm)? = null,
+    onSyncEntity: (FavoriteEntityElo) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val studio = LocalStudioColors.current
@@ -617,6 +618,7 @@ fun FavoriteEntityLeaderboardContent(
                         onRankEntityClick = { onRankEntity(entityKey) },
                         onLocateClick = { onLocateEntity(entityKey) },
                         onAddCandidate = { onManualAddCandidate(row.entity) },
+                        onSyncEntity = { onSyncEntity(row.entity) },
                         isHiddenPlaceholder = isRowDragging,
                         modifier = if (dragController.isDragging && !isRowDragging) Modifier.animateItem() else Modifier,
                     )
@@ -715,6 +717,7 @@ private fun DraggableFavoriteEntityRow(
     onRankEntityClick: () -> Unit,
     onLocateClick: () -> Unit,
     onAddCandidate: () -> Unit,
+    onSyncEntity: () -> Unit = {},
     isHiddenPlaceholder: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -848,6 +851,24 @@ private fun DraggableFavoriteEntityRow(
                     modifier = Modifier.testTag("row_menu_add_entity_${entity.entityKey}"),
                 )
             }
+            DropdownMenuItem(
+                text = {
+                    Text(if (isAlbum) "Sync Singles & Edition" else "Scan Artist's Singles")
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = null,
+                        tint = studio.violet,
+                    )
+                },
+                enabled = !isMutating,
+                onClick = {
+                    dismiss()
+                    onSyncEntity()
+                },
+                modifier = Modifier.testTag("row_menu_sync_entity_${entity.entityKey}"),
+            )
         },
         secondaryRowContent = {
             Surface(

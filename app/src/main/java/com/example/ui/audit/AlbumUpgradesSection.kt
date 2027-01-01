@@ -69,6 +69,7 @@ fun LazyListScope.albumUpgradesSection(
     isMockMode: Boolean,
     searchQuery: String,
     onScanIncremental: () -> Unit,
+    onRecheckRecent: () -> Unit = {},
     onForceRescanAll: () -> Unit,
     onCancelScan: () -> Unit,
     onToggleShowDismissed: () -> Unit,
@@ -85,6 +86,7 @@ fun LazyListScope.albumUpgradesSection(
             isBusy = isBusy,
             isMockMode = isMockMode,
             onScanIncremental = onScanIncremental,
+            onRecheckRecent = onRecheckRecent,
             onForceRescanAll = onForceRescanAll,
             onCancelScan = onCancelScan,
             onToggleShowDismissed = onToggleShowDismissed,
@@ -166,6 +168,7 @@ private fun AlbumUpgradesControlCard(
     isBusy: Boolean,
     isMockMode: Boolean,
     onScanIncremental: () -> Unit,
+    onRecheckRecent: () -> Unit = {},
     onForceRescanAll: () -> Unit,
     onCancelScan: () -> Unit,
     onToggleShowDismissed: () -> Unit,
@@ -326,6 +329,24 @@ private fun AlbumUpgradesControlCard(
                 }
 
                 if (upgradeState.lastScanAtMs != null || upgradeState.checkedCount > 0) {
+                    OutlinedButton(
+                        onClick = onRecheckRecent,
+                        enabled = !isBusy,
+                        border = BorderStroke(1.dp, studio.violet.copy(alpha = 0.55f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.violet),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("recheck_recent_album_versions_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Recheck Recent", style = MaterialTheme.typography.labelMedium)
+                    }
+
                     OutlinedButton(
                         onClick = onForceRescanAll,
                         enabled = !isBusy,

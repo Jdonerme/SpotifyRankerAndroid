@@ -30,6 +30,7 @@ import com.example.domain.RankerBackupManager
 import com.example.domain.SingleToAlbumUpgradeEngine
 import com.example.domain.StagedAuditCommitEngine
 import com.example.domain.SyncForegroundHelper
+import com.example.domain.TargetedAlbumSyncHelper
 import com.example.domain.Tier1ReorderEngine
 import com.example.domain.TierSyncEngine
 import com.squareup.moshi.Moshi
@@ -166,6 +167,13 @@ class AppContainer(context: Context) {
         albumUpgradeStore = albumUpgradeStore,
     )
 
+    val targetedAlbumSyncHelper: TargetedAlbumSyncHelper = TargetedAlbumSyncHelper(
+        apiClient = apiClient,
+        rankerDao = rankerDao,
+        albumUpgradeStore = albumUpgradeStore,
+        upgradeEngine = singleToAlbumUpgradeEngine,
+    )
+
     val albumSwapPlanner: com.example.domain.AlbumSwapPlanner = com.example.domain.AlbumSwapPlanner(
         apiClient = apiClient,
         cacheStore = cacheStore,
@@ -212,6 +220,7 @@ class AppContainer(context: Context) {
         snapshotCache = snapshotCache,
         mockDataProvider = mockDataProvider,
         rankerDao = rankerDao,
+        targetedAlbumSyncHelper = targetedAlbumSyncHelper,
     )
 
     val favoriteEntitySeedingEngine: FavoriteEntitySeedingEngine = FavoriteEntitySeedingEngine(

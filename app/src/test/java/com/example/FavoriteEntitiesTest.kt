@@ -1147,4 +1147,60 @@ class FavoriteEntitiesTest {
         assertTrue(evalWithForm.deltaA > evalNoForm.deltaA)
         assertEquals(albumA.ratingDeviation, evalWithForm.updatedA.ratingDeviation, 0.001)
     }
+
+    @Test
+    fun colonDelimitedExpandedEditionStripsCleanlyAndResolvesFairTrackCount() {
+        // Colon-separated anniversary/deluxe suffixes normalize & flag as expanded editions
+        assertEquals(
+            "Songs About Jane",
+            FavoriteEntityNormalizer.stripEditionSuffixes("Songs About Jane: 10th Anniversary Edition"),
+        )
+        assertTrue(FavoriteEntityNormalizer.isExpandedEditionTitle("Songs About Jane: 10th Anniversary Edition"))
+        assertEquals(
+            FavoriteEntityNormalizer.canonicalAlbumKey("Maroon 5", "Songs About Jane"),
+            FavoriteEntityNormalizer.canonicalAlbumKey("Maroon 5", "Songs About Jane: 10th Anniversary Edition"),
+        )
+
+        // Non-edition colon subtitles & substring-adjacent words (Episode, Deep) must NOT be stripped or misclassified
+        assertEquals(
+            "Star Wars: Episode IV",
+            FavoriteEntityNormalizer.stripEditionSuffixes("Star Wars: Episode IV"),
+        )
+        assertFalse(FavoriteEntityNormalizer.isExpandedEditionTitle("Star Wars: Episode IV"))
+        assertEquals(
+            "2001: A Space Odyssey",
+            FavoriteEntityNormalizer.stripEditionSuffixes("2001: A Space Odyssey"),
+        )
+        assertEquals(
+            "Deep Cuts",
+            FavoriteEntityNormalizer.stripEditionSuffixes("Deep Cuts"),
+        )
+
+        // Deluxe-only 29-track anniversary album caps fairly to standard core cap (14) instead of 29
+        val deluxeOnly = (1..4).map { idx ->
+            makeTrack(
+                id = "saj_dlx_$idx",
+                title = "Track $idx",
+                artists = listOf("Maroon 5"),
+                albumName = "Songs About Jane: 10th Anniversary Edition",
+                albumTotalTracks = 29,
+            )
+        }
+        assertEquals(
+            EntityScoreCalculator.ALBUM_DELUXE_CORE_CAP_TRACKS,
+            EntityScoreCalculator.resolveTotalAlbumTracks(deluxeOnly),
+        )
+
+        // Once resolved to the 12-track standard edition via resolvedAlbum fields, presence denominator becomes 12
+        val resolvedToStandard = deluxeOnly.map {
+            it.copy(
+                resolvedAlbumId = "std_saj_12",
+                resolvedAlbumName = "Songs About Jane",
+                resolvedAlbumArtist = "Maroon 5",
+                resolvedAlbumTotalTracks = 12,
+            )
+        }
+        assertEquals(12, EntityScoreCalculator.resolveTotalAlbumTracks(resolvedToStandard))
+    }
 }
+

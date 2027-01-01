@@ -865,4 +865,192 @@ class SingleToAlbumUpgradeTest {
                 .isEmpty(),
         )
     }
+
+    @Test
+    fun `isrc search falls through to title artist and tight duration matches alternate-ISRC EP folds`() {
+        // An isrc: search returning 1 hit (only the single/EP itself) must fall through to "Title Artist"
+        assertTrue(
+            SingleToAlbumUpgradeEngine.shouldTryNextFallbackQuery(
+                queryIndex = 0,
+                previousHitCount = 1,
+                wasIsrcQuery = true,
+            ),
+        )
+        // Non-ISRC search returning hits still short-circuits
+        assertFalse(
+            SingleToAlbumUpgradeEngine.shouldTryNextFallbackQuery(
+                queryIndex = 0,
+                previousHitCount = 2,
+                wasIsrcQuery = false,
+            ),
+        )
+
+        // 6-track mini-album/EP track folded into a 13-track studio LP under a different ISRC (±1s duration)
+        val epTrack = normalized(
+            id = "ep_touch",
+            name = "Touch",
+            artists = "miss A",
+            albumId = "ep_touch_alb",
+            albumName = "Touch",
+            albumType = "album",
+            albumTotalTracks = 6,
+            isrc = "US5TA1200001",
+            durationMs = 238_000L,
+        )
+        val lpTrackSameMaster = normalized(
+            id = "lp_hush_touch",
+            name = "Touch",
+            artists = "miss A",
+            albumId = "lp_hush_alb",
+            albumName = "Hush",
+            albumType = "album",
+            albumTotalTracks = 13,
+            isrc = "US5TA1300099",
+            durationMs = 239_200L,
+        )
+        val lpTrackDifferentMaster = lpTrackSameMaster.copy(
+            id = "lp_hush_alt",
+            durationMs = 243_000L, // 5s apart with conflicting ISRC -> still rejected
+        )
+
+        assertTrue(SingleToAlbumUpgradeEngine.isSmallReleaseCandidateForLocalPass(epTrack))
+        assertEquals(
+            SingleToAlbumMatchBasis.TITLE_DURATION,
+            SingleToAlbumUpgradeEngine.matchSingleToAlbumTrack(epTrack, lpTrackSameMaster),
+        )
+        assertNull(SingleToAlbumUpgradeEngine.matchSingleToAlbumTrack(epTrack, lpTrackDifferentMaster))
+
+        // 0-API local pass links the 6-track mini-album track directly into the 13-track studio LP
+        val occ = SingleToAlbumUpgradeEngine.TierTrackEntry(
+            tierKey = "tier1",
+            tierLabel = "Tier 1",
+            tierPlaylistId = "pl_t1",
+            track = epTrack,
+        )
+        val localMatches = SingleToAlbumUpgradeEngine.findUpgradesLocalPass(
+            singleOccurrences = listOf(occ),
+            studioAlbumPool = listOf(lpTrackSameMaster),
+            trackIdsByTierKey = mapOf("tier1" to setOf("ep_touch")),
+        )
+        assertEquals(1, localMatches.size)
+        assertEquals("lp_hush_touch", localMatches.first().albumTrack.id)
+    }
+
+    @Test
+    fun `chooseStandardEditionAlbum picks non-deluxe LP and verifies tracks on standard tracklist`() {
+        val deluxe = com.example.data.api.NormalizedAlbum(
+            id = "alb_dlx_29",
+            name = "Songs About Jane: 10th Anniversary Edition",
+            albumArtist = "Maroon 5",
+            albumType = "album",
+            totalTracks = 29,
+        )
+        val standard12 = com.example.data.api.NormalizedAlbum(
+            id = "alb_std_12",
+            name = "Songs About Jane",
+            albumArtist = "Maroon 5",
+            albumType = "album",
+            totalTracks = 12,
+        )
+        val compilation = com.example.data.api.NormalizedAlbum(
+            id = "alb_comp",
+            name = "Songs About Jane",
+            albumArtist = "Maroon 5",
+            albumType = "compilation",
+            totalTracks = 12,
+        )
+        val ep = com.example.data.api.NormalizedAlbum(
+            id = "alb_ep",
+            name = "Songs About Jane",
+            albumArtist = "Maroon 5",
+            albumType = "single",
+            totalTracks = 3,
+        )
+
+        val chosen = SingleToAlbumUpgradeEngine.chooseStandardEditionAlbum(
+            baseAlbumName = "Songs About Jane",
+            albumArtist = "Maroon 5",
+            deluxeTrackCount = 29,
+            candidates = listOf(deluxe, compilation, ep, standard12),
+        )
+        assertNotNull(chosen)
+        assertEquals("alb_std_12", chosen!!.id)
+        assertEquals(12, chosen.totalTracks)
+
+        val savedCoreTrack = normalized(
+            id = "t_this_love",
+            name = "This Love",
+            artists = "Maroon 5",
+            albumId = "alb_dlx_29",
+            albumName = "Songs About Jane: 10th Anniversary Edition",
+            albumType = "album",
+            albumTotalTracks = 29,
+            isrc = "USOCT0200001",
+            durationMs = 206_000L,
+        )
+        val savedBonusDemo = normalized(
+            id = "t_demo",
+            name = "This Love - Demo",
+            artists = "Maroon 5",
+            albumId = "alb_dlx_29",
+            albumName = "Songs About Jane: 10th Anniversary Edition",
+            albumType = "album",
+            albumTotalTracks = 29,
+            isrc = "USOCT1200099",
+            durationMs = 195_000L,
+        )
+        val stdTrack = normalized(
+            id = "std_this_love",
+            name = "This Love",
+            artists = "Maroon 5",
+            albumId = "alb_std_12",
+            albumName = "Songs About Jane",
+            albumType = "album",
+            albumTotalTracks = 12,
+            isrc = "USOCT0200001",
+            durationMs = 206_200L,
+        )
+
+        assertTrue(SingleToAlbumUpgradeEngine.matchTrackOnStandardEdition(savedCoreTrack, stdTrack))
+        assertFalse(SingleToAlbumUpgradeEngine.matchTrackOnStandardEdition(savedBonusDemo, stdTrack))
+    }
+
+    @Test
+    fun `matchLiveVersionCandidate finds alternate live album upload and rejects same albumId or compilations`() {
+        val olderUpload = normalized(
+            id = "old_shoebox_tr",
+            name = "Happen Ending",
+            artists = "Epik High",
+            albumId = "old_shoebox_alb",
+            albumName = "Shoebox",
+            albumType = "album",
+            albumTotalTracks = 12,
+            isrc = "KRA381400101",
+            durationMs = 264_000L,
+        )
+        val currentLiveUpload = olderUpload.copy(
+            id = "live_shoebox_tr",
+            albumId = "live_shoebox_alb",
+        )
+        val sameAlbumId = olderUpload.copy(id = "dup_same_alb")
+        val compilation = currentLiveUpload.copy(
+            id = "comp_tr",
+            albumId = "comp_alb",
+            albumName = "Best of Epik High",
+            albumType = "compilation",
+        )
+        val remix = currentLiveUpload.copy(
+            id = "remix_tr",
+            name = "Happen Ending (Club Remix)",
+        )
+
+        assertEquals(
+            SingleToAlbumMatchBasis.ISRC,
+            SingleToAlbumUpgradeEngine.matchLiveVersionCandidate(olderUpload, currentLiveUpload),
+        )
+        assertNull(SingleToAlbumUpgradeEngine.matchLiveVersionCandidate(olderUpload, sameAlbumId))
+        assertNull(SingleToAlbumUpgradeEngine.matchLiveVersionCandidate(olderUpload, compilation))
+        assertNull(SingleToAlbumUpgradeEngine.matchLiveVersionCandidate(olderUpload, remix))
+    }
 }
+
