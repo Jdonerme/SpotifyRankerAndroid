@@ -266,7 +266,12 @@ fun SessionsScreen(
                     FavoriteEntityRankHub(
                         entityType = entityType,
                         state = favoriteState,
-                        onSeedFavoritesOnly = { favoriteEntitiesViewModel.seedFavoritesOnly(wipeEntityLogs = false) },
+                        onSeedFavoritesOnly = {
+                            favoriteEntitiesViewModel.seedFavoritesOnly(
+                                wipeEntityLogs = false,
+                                targetType = entityType,
+                            )
+                        },
                         onSelectScope = { favoriteEntitiesViewModel.selectCompareScope(entityType, it) },
                         onStartCompare = { favoriteEntitiesViewModel.startPairwiseArena(entityType, it) },
                         onOpenLeaderboard = onNavigateToRankings,

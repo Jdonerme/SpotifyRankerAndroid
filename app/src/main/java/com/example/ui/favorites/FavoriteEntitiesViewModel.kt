@@ -691,12 +691,15 @@ class FavoriteEntitiesViewModel(
 
     // ---- Seeding (Preserves Song Elo) ----
 
-    fun seedFavoritesOnly(wipeEntityLogs: Boolean = false) {
+    fun seedFavoritesOnly(
+        wipeEntityLogs: Boolean = false,
+        targetType: FavoriteEntityType? = null,
+    ) {
         if (isSeeding.value) return
         container.leaderboardRefreshTracker.recordExternalAction()
         viewModelScope.launch {
             isSeeding.value = true
-            seedingStepText.value = "Preparing Favorite Albums & Artists…"
+            seedingStepText.value = "Preparing Favorite ${targetType?.pluralLabel ?: "Albums & Artists"}…"
             lastSeedSummary.value = null
             try {
                 val settings = container.settingsStore.current()
@@ -712,6 +715,7 @@ class FavoriteEntitiesViewModel(
                     mockDevModeEnabled = settings.mockDevModeEnabled,
                     freezeLocalDb = settings.freezeLocalDb,
                     wipeEntityLogs = wipeEntityLogs,
+                    targetType = targetType,
                     onProgress = { text -> seedingStepText.value = text },
                 )
                 if (wipeEntityLogs) {
@@ -719,13 +723,19 @@ class FavoriteEntitiesViewModel(
                 }
                 lastSeedSummary.value = summary
                 dismissedSuggestions.value = emptySet()
-                emitNotice(
-                    "Seeded ${summary.totalAlbums} albums (${summary.albumsInPlaylist} in playlist) & " +
-                        "${summary.totalArtists} artists (${summary.artistsInPlaylist} in playlist). Song Elo untouched.",
-                )
+                val message = when (targetType) {
+                    FavoriteEntityType.ALBUM ->
+                        "Seeded ${summary.totalAlbums} albums (${summary.albumsInPlaylist} in playlist). Artist & Song Elo untouched."
+                    FavoriteEntityType.ARTIST ->
+                        "Seeded ${summary.totalArtists} artists (${summary.artistsInPlaylist} in playlist). Album & Song Elo untouched."
+                    null ->
+                        "Seeded ${summary.totalAlbums} albums (${summary.albumsInPlaylist} in playlist) & " +
+                            "${summary.totalArtists} artists (${summary.artistsInPlaylist} in playlist). Song Elo untouched."
+                }
+                emitNotice(message)
             } catch (err: Exception) {
                 if (!isSurfacedGlobally(err)) {
-                    emitNotice(err.message ?: "Failed to seed Favorite Albums & Artists.", isError = true)
+                    emitNotice(err.message ?: "Failed to seed Favorite ${targetType?.pluralLabel ?: "Albums & Artists"}.", isError = true)
                 }
             } finally {
                 isSeeding.value = false
@@ -735,16 +745,22 @@ class FavoriteEntitiesViewModel(
     }
 
     /**
-     * Non-destructively reads the Favorite Albums & Favorite Artists playlists to update playlist
-     * membership, positions, representative tracks, and library candidates while preserving all
-     * existing Album & Artist Elo ratings, RD, match counts, and history.
+     * Non-destructively reads the Favorite Albums and/or Favorite Artists playlist(s) to update
+     * playlist membership, positions, representative tracks, and library candidates while
+     * preserving all existing Album & Artist Elo ratings, RD, match counts, and history.
+     *
+     * When [targetType] is provided, only that page's playlist is read and synced.
      */
-    fun syncFavoritePlaylists() {
+    fun syncFavoritePlaylists(targetType: FavoriteEntityType? = null) {
         if (isSeeding.value) return
         container.leaderboardRefreshTracker.recordExternalAction()
         viewModelScope.launch {
             isSeeding.value = true
-            seedingStepText.value = "Syncing Favorite Albums & Artists playlists…"
+            seedingStepText.value = when (targetType) {
+                FavoriteEntityType.ALBUM -> "Syncing Favorite Albums playlist…"
+                FavoriteEntityType.ARTIST -> "Syncing Favorite Artists playlist…"
+                null -> "Syncing Favorite Albums & Artists playlists…"
+            }
             try {
                 val settings = container.settingsStore.current()
                 val token = if (!settings.mockDevModeEnabled && container.authManager.authState.value.isConnected) {
@@ -758,6 +774,7 @@ class FavoriteEntitiesViewModel(
                     cacheModeEnabled = settings.cacheModeEnabled,
                     mockDevModeEnabled = settings.mockDevModeEnabled,
                     freezeLocalDb = settings.freezeLocalDb,
+                    targetType = targetType,
                     onProgress = { text -> seedingStepText.value = text },
                 )
                 dismissedSuggestions.value = emptySet()

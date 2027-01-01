@@ -510,8 +510,15 @@ fun RankingsScreen(
                     onUndoDrag = { favoriteEntitiesViewModel.undoLastDragReorder() },
                     onOpenSuggestions = { favoriteEntitiesViewModel.openSuggestionsView() },
                     onOpenReorder = { favoriteEntitiesViewModel.openReorderView(activeEntityType) },
-                    onSeedFavoritesOnly = { favoriteEntitiesViewModel.seedFavoritesOnly(wipeEntityLogs = false) },
-                    onSyncFavoritePlaylists = { favoriteEntitiesViewModel.syncFavoritePlaylists() },
+                    onSeedFavoritesOnly = {
+                        favoriteEntitiesViewModel.seedFavoritesOnly(
+                            wipeEntityLogs = false,
+                            targetType = activeEntityType,
+                        )
+                    },
+                    onSyncFavoritePlaylists = {
+                        favoriteEntitiesViewModel.syncFavoritePlaylists(targetType = activeEntityType)
+                    },
                     onManualAddCandidate = { favoriteEntitiesViewModel.manualAddCandidateToPlaylist(it) },
                     onNavigateToSettings = onNavigateToSettings,
                     onReconnectSpotify = onReconnectSpotify,

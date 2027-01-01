@@ -1109,6 +1109,30 @@ class SingleToAlbumUpgradeTest {
         assertNull(
             SingleToAlbumUpgradeEngine.matchSingleToAlbumTrack(wrongDurationEp, lpTrack, allowMissingDuration = true),
         )
+
+        // Audit candidate validation must retain missing-duration targeted matches while rejecting invalid ones
+        val hushKey = FavoriteEntityNormalizer.canonicalAlbumKey("miss A", "Hush")!!
+        val validMissingDurationCand = com.example.data.store.SingleToAlbumCandidate(
+            id = "ep_touch:tier1:lp_touch",
+            singleTrack = epTrack,
+            albumTrack = lpTrack,
+            matchBasis = SingleToAlbumMatchBasis.TITLE_DURATION,
+            tierKey = "tier1",
+            tierLabel = "Tier 1",
+            targetAlbumCanonicalKey = hushKey,
+        )
+        val invalidLanguageCand = validMissingDurationCand.copy(
+            id = "ep_touch:tier1:lp_touch_zh",
+            albumTrack = lpChineseTrack,
+        )
+        val invalidDurationCand = validMissingDurationCand.copy(
+            id = "ep_touch_bad:tier1:lp_touch",
+            singleTrack = wrongDurationEp,
+        )
+        assertTrue(SingleToAlbumUpgradeEngine.isValidUpgradeCandidate(validMissingDurationCand))
+        assertFalse(SingleToAlbumUpgradeEngine.isValidUpgradeCandidate(invalidLanguageCand))
+        assertFalse(SingleToAlbumUpgradeEngine.isValidUpgradeCandidate(invalidDurationCand))
     }
 }
+
 

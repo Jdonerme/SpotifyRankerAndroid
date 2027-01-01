@@ -26,6 +26,7 @@ data class FavoriteSeedSummary(
     val tracksBackfilledCount: Int,
     val songEloPreserved: Boolean = true,
     val usedMockData: Boolean = false,
+    val seededType: FavoriteEntityType? = null,
 )
 
 data class FavoriteCandidateSyncDiff(
@@ -105,6 +106,7 @@ class FavoriteEntitySeedingEngine(
         mockDevModeEnabled: Boolean,
         freezeLocalDb: Boolean,
         wipeEntityLogs: Boolean = false,
+        targetType: FavoriteEntityType? = null,
         onProgress: suspend (String) -> Unit = {},
     ): FavoriteSeedSummary {
         if (freezeLocalDb) {
@@ -113,11 +115,13 @@ class FavoriteEntitySeedingEngine(
             )
         }
 
+        val seedAlbums = targetType == null || targetType == FavoriteEntityType.ALBUM
+        val seedArtists = targetType == null || targetType == FavoriteEntityType.ARTIST
         val cleanConfig = config.sanitized()
         val existingTracks = rankerDao.getAllTracksOnce()
         if (existingTracks.isEmpty()) {
             throw IllegalStateException(
-                "Seed your Song Elo database first before seeding Favorite Albums & Artists.",
+                "Seed your Song Elo database first before seeding Favorite ${targetType?.pluralLabel ?: "Albums & Artists"}.",
             )
         }
 
@@ -130,12 +134,15 @@ class FavoriteEntitySeedingEngine(
             onProgress = onProgress,
         )
 
-        // Step 1: Fetch Favorite Albums & Favorite Artists playlists
-        onProgress("Loading Favorite Albums playlist…")
-        val favAlbumTracks = if (mockDevModeEnabled) {
+        // Step 1: Fetch only the requested Favorite playlist(s)
+        val favAlbumTracks = if (!seedAlbums) {
+            emptyList()
+        } else if (mockDevModeEnabled) {
+            onProgress("Loading Favorite Albums playlist…")
             delay(50L)
             mockDataProvider.getFavoritePlaylistTracks(isAlbum = true)
         } else if (cleanConfig.favoriteAlbumsPlaylistId.isNotBlank()) {
+            onProgress("Loading Favorite Albums playlist…")
             fetchPlaylistTracks(
                 accessToken = accessToken,
                 playlistId = cleanConfig.favoriteAlbumsPlaylistId,
@@ -146,11 +153,14 @@ class FavoriteEntitySeedingEngine(
             emptyList()
         }
 
-        onProgress("Loading Favorite Artists playlist…")
-        val favArtistTracks = if (mockDevModeEnabled) {
+        val favArtistTracks = if (!seedArtists) {
+            emptyList()
+        } else if (mockDevModeEnabled) {
+            onProgress("Loading Favorite Artists playlist…")
             delay(50L)
             mockDataProvider.getFavoritePlaylistTracks(isAlbum = false)
         } else if (cleanConfig.favoriteArtistsPlaylistId.isNotBlank()) {
+            onProgress("Loading Favorite Artists playlist…")
             fetchPlaylistTracks(
                 accessToken = accessToken,
                 playlistId = cleanConfig.favoriteArtistsPlaylistId,
@@ -161,8 +171,14 @@ class FavoriteEntitySeedingEngine(
             emptyList()
         }
 
-        // Step 2: Aggregate library songs into merged albums and all-credited artists
-        onProgress("Scoring albums & artists from ${tracksWithMetadata.size} ranked songs…")
+        // Step 2: Aggregate library songs into merged albums and/or all-credited artists
+        val scopeDesc = targetType?.pluralLabel?.lowercase() ?: "albums & artists"
+        onProgress("Scoring $scopeDesc from ${tracksWithMetadata.size} ranked songs…")
+        val existingAlbumsForArtistMeta = if (!seedAlbums && seedArtists) {
+            rankerDao.getFavoriteEntitiesOnce(FavoriteEntityType.ALBUM.dbValue)
+        } else {
+            null
+        }
         val now = System.currentTimeMillis()
         val (albumEntities, artistEntities) = computeSeededEntities(
             libraryTracks = tracksWithMetadata,
@@ -170,37 +186,49 @@ class FavoriteEntitySeedingEngine(
             favoriteArtistPlaylistTracks = favArtistTracks,
             config = cleanConfig,
             nowMs = now,
+            existingAlbumsForArtistMetadata = existingAlbumsForArtistMeta,
         )
 
-        onProgress("Saving ${albumEntities.size} albums & ${artistEntities.size} artists…")
-        rankerDao.replaceFavoriteEntities(
-            entityType = FavoriteEntityType.ALBUM.dbValue,
-            entities = albumEntities,
-            wipeLogs = wipeEntityLogs,
-        )
-        rankerDao.replaceFavoriteEntities(
-            entityType = FavoriteEntityType.ARTIST.dbValue,
-            entities = artistEntities,
-            wipeLogs = wipeEntityLogs,
-        )
+        if (seedAlbums) {
+            onProgress("Saving ${albumEntities.size} albums…")
+            rankerDao.replaceFavoriteEntities(
+                entityType = FavoriteEntityType.ALBUM.dbValue,
+                entities = albumEntities,
+                wipeLogs = wipeEntityLogs,
+            )
+        }
+        if (seedArtists) {
+            onProgress("Saving ${artistEntities.size} artists…")
+            rankerDao.replaceFavoriteEntities(
+                entityType = FavoriteEntityType.ARTIST.dbValue,
+                entities = artistEntities,
+                wipeLogs = wipeEntityLogs,
+            )
+        } else if (seedAlbums) {
+            // Keep existing artists' cover art aligned with the newly seeded albums without touching Artist Elo
+            refreshArtistArtworksFromAlbums()
+        }
 
         return FavoriteSeedSummary(
-            totalAlbums = albumEntities.size,
-            albumsInPlaylist = albumEntities.count { it.inPlaylist },
-            albumCandidates = albumEntities.count { !it.inPlaylist },
-            totalArtists = artistEntities.size,
-            artistsInPlaylist = artistEntities.count { it.inPlaylist },
-            artistCandidates = artistEntities.count { !it.inPlaylist },
+            totalAlbums = if (seedAlbums) albumEntities.size else 0,
+            albumsInPlaylist = if (seedAlbums) albumEntities.count { it.inPlaylist } else 0,
+            albumCandidates = if (seedAlbums) albumEntities.count { !it.inPlaylist } else 0,
+            totalArtists = if (seedArtists) artistEntities.size else 0,
+            artistsInPlaylist = if (seedArtists) artistEntities.count { it.inPlaylist } else 0,
+            artistCandidates = if (seedArtists) artistEntities.count { !it.inPlaylist } else 0,
             tracksBackfilledCount = backfilledCount,
             songEloPreserved = true,
             usedMockData = mockDevModeEnabled,
+            seededType = targetType,
         )
     }
 
     /**
-     * Non-destructively reads the configured Favorite Albums & Favorite Artists playlists and
-     * updates playlist membership, positions, representative tracks, and library candidates while
-     * strictly preserving all existing Album & Artist Elo ratings, RD, match counts, and history.
+     * Non-destructively reads the configured Favorite Albums and/or Favorite Artists playlist(s)
+     * and updates playlist membership, positions, representative tracks, and library candidates
+     * while strictly preserving all existing Album & Artist Elo ratings, RD, match counts, and history.
+     *
+     * When [targetType] is non-null, ONLY that entity type's playlist is read and synced.
      */
     suspend fun syncFavoritePlaylists(
         accessToken: String?,
@@ -208,6 +236,7 @@ class FavoriteEntitySeedingEngine(
         cacheModeEnabled: Boolean,
         mockDevModeEnabled: Boolean,
         freezeLocalDb: Boolean,
+        targetType: FavoriteEntityType? = null,
         onProgress: suspend (String) -> Unit = {},
     ): FavoritePlaylistSyncSummary {
         if (freezeLocalDb) {
@@ -216,19 +245,31 @@ class FavoriteEntitySeedingEngine(
             )
         }
 
+        val syncAlbums = targetType == null || targetType == FavoriteEntityType.ALBUM
+        val syncArtists = targetType == null || targetType == FavoriteEntityType.ARTIST
         val cleanConfig = config.sanitized()
         val hasAlbumsConfigured = mockDevModeEnabled || cleanConfig.favoriteAlbumsPlaylistId.isNotBlank()
         val hasArtistsConfigured = mockDevModeEnabled || cleanConfig.favoriteArtistsPlaylistId.isNotBlank()
-        if (!hasAlbumsConfigured && !hasArtistsConfigured) {
-            throw IllegalStateException(
-                "Configure your Favorite Albums or Favorite Artists playlist ID in Settings first.",
-            )
+        when (targetType) {
+            FavoriteEntityType.ALBUM -> if (!hasAlbumsConfigured) {
+                throw IllegalStateException("Configure your Favorite Albums playlist ID in Settings first.")
+            }
+            FavoriteEntityType.ARTIST -> if (!hasArtistsConfigured) {
+                throw IllegalStateException("Configure your Favorite Artists playlist ID in Settings first.")
+            }
+            null -> if (!hasAlbumsConfigured && !hasArtistsConfigured) {
+                throw IllegalStateException(
+                    "Configure your Favorite Albums or Favorite Artists playlist ID in Settings first.",
+                )
+            }
         }
 
         val existingEntities = rankerDao.getAllFavoriteEntitiesOnce()
         val libraryTracks = rankerDao.getAllTracksOnce()
 
-        val favAlbumTracks: List<NormalizedTrack>? = if (mockDevModeEnabled) {
+        val favAlbumTracks: List<NormalizedTrack>? = if (!syncAlbums) {
+            null
+        } else if (mockDevModeEnabled) {
             onProgress("Reading mock Favorite Albums playlist…")
             delay(50L)
             mockDataProvider.getFavoritePlaylistTracks(isAlbum = true)
@@ -244,7 +285,9 @@ class FavoriteEntitySeedingEngine(
             null
         }
 
-        val favArtistTracks: List<NormalizedTrack>? = if (mockDevModeEnabled) {
+        val favArtistTracks: List<NormalizedTrack>? = if (!syncArtists) {
+            null
+        } else if (mockDevModeEnabled) {
             onProgress("Reading mock Favorite Artists playlist…")
             delay(50L)
             mockDataProvider.getFavoritePlaylistTracks(isAlbum = false)
@@ -267,6 +310,7 @@ class FavoriteEntitySeedingEngine(
             favoriteAlbumPlaylistTracks = favAlbumTracks,
             favoriteArtistPlaylistTracks = favArtistTracks,
             config = cleanConfig,
+            targetType = targetType,
             nowMs = System.currentTimeMillis(),
         )
 
@@ -277,8 +321,15 @@ class FavoriteEntitySeedingEngine(
                 keysToDelete = plan.keysToDelete,
             )
         }
-        refreshArtistArtworksFromAlbums()
+        if (syncArtists) {
+            refreshArtistArtworksFromAlbums()
+        }
 
+        val scopeLabel = when (targetType) {
+            FavoriteEntityType.ALBUM -> "Favorite Albums playlist"
+            FavoriteEntityType.ARTIST -> "Favorite Artists playlist"
+            null -> "Favorite playlists"
+        }
         val parts = buildList {
             if (plan.addedToPlaylist > 0) add("+${plan.addedToPlaylist} in playlist")
             if (plan.removedFromPlaylist > 0) add("${plan.removedFromPlaylist} removed from playlist")
@@ -286,9 +337,9 @@ class FavoriteEntitySeedingEngine(
             if (plan.candidatesAdded > 0) add("+${plan.candidatesAdded} candidate${if (plan.candidatesAdded == 1) "" else "s"}")
         }
         val summaryMessage = if (parts.isEmpty()) {
-            "Favorite playlists are up to date — Elo preserved."
+            "$scopeLabel is up to date — Elo preserved."
         } else {
-            "Synced Favorite playlists (${parts.joinToString(", ")}) — Elo preserved."
+            "Synced $scopeLabel (${parts.joinToString(", ")}) — Elo preserved."
         }
 
         return FavoritePlaylistSyncSummary(
@@ -614,6 +665,7 @@ class FavoriteEntitySeedingEngine(
             favoriteArtistPlaylistTracks: List<NormalizedTrack>,
             config: FavoriteEntitiesConfig,
             nowMs: Long = System.currentTimeMillis(),
+            existingAlbumsForArtistMetadata: List<FavoriteEntityElo>? = null,
         ): Pair<List<FavoriteEntityElo>, List<FavoriteEntityElo>> {
             val clean = config.sanitized()
 
@@ -759,8 +811,9 @@ class FavoriteEntitySeedingEngine(
             val finalAlbums = seededAlbums.values.sortedByDescending { it.elo }
 
             // 4. Compute dynamic highest-ranked album art for every artist
-            val bestArtByArtistKey = computeBestArtistArtworkMap(finalAlbums, libraryTracks)
-            val topAlbumTitleByArtistKey = computeTopAlbumTitleByArtist(finalAlbums)
+            val albumsForArtistMeta = existingAlbumsForArtistMetadata?.takeIf { it.isNotEmpty() } ?: finalAlbums
+            val bestArtByArtistKey = computeBestArtistArtworkMap(albumsForArtistMeta, libraryTracks)
+            val topAlbumTitleByArtistKey = computeTopAlbumTitleByArtist(albumsForArtistMeta)
 
             // 5. Build Artist Entities (in-playlist first, preserving pinned representative tracks)
             val seededArtists = LinkedHashMap<String, FavoriteEntityElo>()
@@ -1318,9 +1371,12 @@ class FavoriteEntitySeedingEngine(
             favoriteAlbumPlaylistTracks: List<NormalizedTrack>?,
             favoriteArtistPlaylistTracks: List<NormalizedTrack>?,
             config: FavoriteEntitiesConfig,
+            targetType: FavoriteEntityType? = null,
             nowMs: Long = System.currentTimeMillis(),
         ): FavoritePlaylistSyncPlan {
             val clean = config.sanitized()
+            val syncAlbums = targetType == null || targetType == FavoriteEntityType.ALBUM
+            val syncArtists = targetType == null || targetType == FavoriteEntityType.ARTIST
             val existingAlbumsByKey = existingEntities
                 .filter { it.type == FavoriteEntityType.ALBUM }
                 .associateBy { it.entityKey }
@@ -1390,7 +1446,7 @@ class FavoriteEntitySeedingEngine(
             val projectedAlbumsByKey = LinkedHashMap(existingAlbumsByKey)
             val albumHandledKeys = HashSet<String>()
 
-            if (favoriteAlbumPlaylistTracks != null) {
+            if (syncAlbums && favoriteAlbumPlaylistTracks != null) {
                 val uniqueFavAlbums = mutableListOf<Pair<String, NormalizedTrack>>()
                 val seenFavAlbumKeys = HashSet<String>()
                 for (track in favoriteAlbumPlaylistTracks) {
@@ -1510,6 +1566,7 @@ class FavoriteEntitySeedingEngine(
             }
 
             // Add newly qualifying library album candidates & refresh non-playlist album stats
+            if (syncAlbums) {
             for ((key, agg) in albumAggByKey) {
                 val existing = projectedAlbumsByKey[key]
                 if (existing == null) {
@@ -1558,6 +1615,7 @@ class FavoriteEntitySeedingEngine(
                     }
                 }
             }
+            }
 
             // 4. Compute dynamic artist artwork & top album titles from projected albums
             val projectedAlbums = projectedAlbumsByKey.values.toList()
@@ -1568,7 +1626,7 @@ class FavoriteEntitySeedingEngine(
             val projectedArtistsByKey = LinkedHashMap(existingArtistsByKey)
             val artistHandledKeys = HashSet<String>()
 
-            if (favoriteArtistPlaylistTracks != null) {
+            if (syncArtists && favoriteArtistPlaylistTracks != null) {
                 val uniqueFavArtists = mutableListOf<Triple<String, String, NormalizedTrack>>()
                 val seenFavArtistKeys = HashSet<String>()
                 for (track in favoriteArtistPlaylistTracks) {
@@ -1686,6 +1744,7 @@ class FavoriteEntitySeedingEngine(
             }
 
             // Add newly qualifying library artist candidates & refresh non-playlist artist stats
+            if (syncArtists) {
             for ((key, agg) in artistAggByKey) {
                 val existing = projectedArtistsByKey[key]
                 if (existing == null) {
@@ -1735,6 +1794,7 @@ class FavoriteEntitySeedingEngine(
                         upsertsByKey[key] = refreshed
                     }
                 }
+            }
             }
 
             return FavoritePlaylistSyncPlan(

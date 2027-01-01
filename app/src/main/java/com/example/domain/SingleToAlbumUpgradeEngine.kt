@@ -1316,7 +1316,11 @@ class SingleToAlbumUpgradeEngine(
          * same-album duplicate guards so stale matches disappear immediately without a rescan.
          */
         fun isValidUpgradeCandidate(candidate: SingleToAlbumCandidate): Boolean =
-            matchSingleToAlbumTrack(candidate.singleTrack, candidate.albumTrack) != null
+            matchSingleToAlbumTrack(
+                single = candidate.singleTrack,
+                candidate = candidate.albumTrack,
+                allowMissingDuration = true,
+            ) != null
 
         /**
          * Returns only valid studio-album upgrades where at least one *other* distinct song from

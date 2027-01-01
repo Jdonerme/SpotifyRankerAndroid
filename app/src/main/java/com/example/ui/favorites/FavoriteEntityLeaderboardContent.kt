@@ -249,7 +249,7 @@ fun FavoriteEntityLeaderboardContent(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(if (state.isSeeding) "Seeding…" else "Seed Albums & Artists (Keep Song Elo)")
+                            Text(if (state.isSeeding) "Seeding…" else "Seed ${entityType.pluralLabel} (Keep Song Elo)")
                         }
                     }
 

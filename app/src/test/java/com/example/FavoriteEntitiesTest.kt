@@ -1415,5 +1415,116 @@ class FavoriteEntitiesTest {
         assertEquals(2, plan.removedFromPlaylist) // Gamma + Delta
         assertEquals(2, plan.positionsUpdated) // Alpha + Beta
     }
+
+    @Test
+    fun favoritePlaylistSyncScopedByTargetTypeLeavesOtherEntityTypeUntouched() {
+        val config = FavoriteEntitiesConfig(minSongsForAlbum = 2, minSongsForArtist = 2)
+        val albumAKey = FavoriteEntityNormalizer.canonicalAlbumKey("Band A", "Alpha LP")
+        val albumBKey = FavoriteEntityNormalizer.canonicalAlbumKey("Band B", "Beta LP")
+        val artistAKey = FavoriteEntityNormalizer.canonicalArtistKey("Band A")
+        val artistBKey = FavoriteEntityNormalizer.canonicalArtistKey("Band B")
+        val artistNewKey = FavoriteEntityNormalizer.canonicalArtistKey("Band C")
+
+        val existingEntities = listOf(
+            FavoriteEntityElo(
+                entityKey = albumAKey,
+                entityType = FavoriteEntityType.ALBUM.dbValue,
+                displayName = "Alpha LP",
+                subtitle = "Band A",
+                inPlaylist = true,
+                playlistPosition = 0,
+                representativeTrackId = "a1",
+                elo = 1800.0,
+                baseElo = 1800.0,
+                matchCount = 4,
+                rankedSongCount = 2,
+                totalAlbumTracks = 10,
+                avgSongElo = 1700.0,
+                updatedAt = 100L,
+            ),
+            FavoriteEntityElo(
+                entityKey = artistAKey,
+                entityType = FavoriteEntityType.ARTIST.dbValue,
+                displayName = "Band A",
+                inPlaylist = true,
+                playlistPosition = 0,
+                representativeTrackId = "a1",
+                elo = 1820.0,
+                baseElo = 1800.0,
+                matchCount = 5,
+                rankedSongCount = 2,
+                avgSongElo = 1700.0,
+                updatedAt = 100L,
+            ),
+            FavoriteEntityElo(
+                entityKey = artistBKey,
+                entityType = FavoriteEntityType.ARTIST.dbValue,
+                displayName = "Band B",
+                inPlaylist = true,
+                playlistPosition = 1,
+                representativeTrackId = "b1",
+                elo = 1650.0,
+                baseElo = 1650.0,
+                matchCount = 0,
+                rankedSongCount = 0,
+                avgSongElo = 1650.0,
+                updatedAt = 100L,
+            ),
+        )
+
+        val libraryTracks = listOf(
+            makeTrack("a1", "A1", listOf("Band A"), "Alpha LP", elo = 1710.0, albumTotalTracks = 10),
+            makeTrack("a2", "A2", listOf("Band A"), "Alpha LP", elo = 1690.0, albumTotalTracks = 10),
+            makeTrack("b1", "B1", listOf("Band B"), "Beta LP", elo = 1660.0, albumTotalTracks = 10),
+            makeTrack("b2", "B2", listOf("Band B"), "Beta LP", elo = 1640.0, albumTotalTracks = 10),
+            makeTrack("c1", "C1", listOf("Band C"), "Gamma LP", elo = 1620.0, albumTotalTracks = 10),
+            makeTrack("c2", "C2", listOf("Band C"), "Gamma LP", elo = 1600.0, albumTotalTracks = 10),
+        )
+
+        // Album-only sync: even if artist playlist tracks & new artist candidates exist, zero ARTIST rows are touched.
+        val albumOnlyPlan = FavoriteEntitySeedingEngine.computeFavoritePlaylistSync(
+            existingEntities = existingEntities,
+            libraryTracks = libraryTracks,
+            favoriteAlbumPlaylistTracks = listOf(
+                makePlaylistTrack("a1", "A1", listOf("Band A"), "Alpha LP"),
+                makePlaylistTrack("b1", "B1", listOf("Band B"), "Beta LP"),
+            ),
+            favoriteArtistPlaylistTracks = listOf(
+                makePlaylistTrack("c1", "C1", listOf("Band C"), "Gamma LP"),
+            ),
+            config = config,
+            nowMs = 5000L,
+            targetType = FavoriteEntityType.ALBUM,
+        )
+        assertTrue(albumOnlyPlan.toUpsert.all { it.entityType == FavoriteEntityType.ALBUM.dbValue })
+        assertTrue(albumOnlyPlan.keysToDelete.none { it.startsWith("artist:") })
+        assertTrue(albumOnlyPlan.toUpsert.any { it.entityKey == albumBKey && it.inPlaylist })
+        assertEquals(1, albumOnlyPlan.addedToPlaylist)
+        assertEquals(0, albumOnlyPlan.removedFromPlaylist)
+
+        // Artist-only sync: even if album playlist tracks & new album candidates exist, zero ALBUM rows are touched.
+        val artistOnlyPlan = FavoriteEntitySeedingEngine.computeFavoritePlaylistSync(
+            existingEntities = existingEntities,
+            libraryTracks = libraryTracks,
+            favoriteAlbumPlaylistTracks = listOf(
+                makePlaylistTrack("b1", "B1", listOf("Band B"), "Beta LP"),
+            ),
+            favoriteArtistPlaylistTracks = listOf(
+                makePlaylistTrack("a1", "A1", listOf("Band A"), "Alpha LP"),
+                makePlaylistTrack("c1", "C1", listOf("Band C"), "Gamma LP"),
+            ),
+            config = config,
+            nowMs = 5000L,
+            targetType = FavoriteEntityType.ARTIST,
+        )
+        assertTrue(artistOnlyPlan.toUpsert.all { it.entityType == FavoriteEntityType.ARTIST.dbValue })
+        assertTrue(artistOnlyPlan.keysToDelete.none { it.startsWith("album:") })
+        assertTrue(artistOnlyPlan.toUpsert.any { it.entityKey == artistNewKey && it.inPlaylist })
+        assertFalse(artistOnlyPlan.toUpsert.any { it.entityKey == albumBKey })
+        assertEquals(1, artistOnlyPlan.addedToPlaylist)
+        // Artist B had 2 library songs so it gets demoted rather than deleted, and counts as removed from playlist
+        assertEquals(1, artistOnlyPlan.removedFromPlaylist)
+    }
 }
+
 

@@ -560,13 +560,20 @@ fun SpotifyRankerShell(
                                             alsoSeedFavorites = alsoSeedFavorites,
                                         )
                                     },
-                                    onSeedFavoritesOnlyRequested = {
+                                    onSeedFavoritesOnlyRequested = { targetType ->
                                         container.leaderboardRefreshTracker.requestResetToTop()
-                                        favoriteEntitiesViewModel.seedFavoritesOnly(wipeEntityLogs = false)
-                                        val targetCategory = if (selectedLeaderboardCategory == RankingCategoryTab.SONGS) {
-                                            RankingCategoryTab.ALBUMS
-                                        } else {
-                                            selectedLeaderboardCategory
+                                        favoriteEntitiesViewModel.seedFavoritesOnly(
+                                            wipeEntityLogs = false,
+                                            targetType = targetType,
+                                        )
+                                        val targetCategory = when (targetType) {
+                                            com.example.data.db.FavoriteEntityType.ALBUM -> RankingCategoryTab.ALBUMS
+                                            com.example.data.db.FavoriteEntityType.ARTIST -> RankingCategoryTab.ARTISTS
+                                            null -> if (selectedLeaderboardCategory == RankingCategoryTab.SONGS) {
+                                                RankingCategoryTab.ALBUMS
+                                            } else {
+                                                selectedLeaderboardCategory
+                                            }
                                         }
                                         navigateToLeaderboard(targetCategory)
                                     },

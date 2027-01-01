@@ -80,12 +80,14 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.auth.SpotifyAuthManager
+import com.example.data.db.FavoriteEntityType
 import com.example.data.store.AppSettings
 import com.example.data.store.EffectiveRotationConfig
 import com.example.data.store.EloModifierRule
@@ -117,7 +119,7 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     viewModel: SettingsViewModel,
     onSeedDatabaseRequested: (wipeHistory: Boolean, alsoSeedFavorites: Boolean) -> Unit,
-    onSeedFavoritesOnlyRequested: () -> Unit = {},
+    onSeedFavoritesOnlyRequested: (FavoriteEntityType?) -> Unit = {},
     onOpenGuide: () -> Unit = {},
     onReplayWelcomeSlides: () -> Unit = {},
     onOpenSetupWizard: () -> Unit = {},
@@ -261,7 +263,7 @@ fun SettingsScreen(
     }
 
     var showSeedConfirm by remember { mutableStateOf(false) }
-    var showSeedFavoritesConfirm by remember { mutableStateOf(false) }
+    var pendingSeedFavoritesType by remember { mutableStateOf<FavoriteEntityType?>(null) }
     var preserveHistory by remember { mutableStateOf(true) }
     var alsoSeedFavorites by remember { mutableStateOf(true) }
     var showAdvancedClientId by rememberSaveable { mutableStateOf(false) }
@@ -414,20 +416,26 @@ fun SettingsScreen(
         )
     }
 
-    if (showSeedFavoritesConfirm) {
+    pendingSeedFavoritesType?.let { targetType ->
+        val otherLabel = if (targetType == FavoriteEntityType.ALBUM) "Artist" else "Album"
         AlertDialog(
-            onDismissRequest = { showSeedFavoritesConfirm = false },
+            onDismissRequest = { pendingSeedFavoritesType = null },
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("Are You Sure? Re-Seed Albums & Artists", style = MaterialTheme.typography.titleLarge) },
+            title = {
+                Text(
+                    text = "Are You Sure? Re-Seed ${targetType.pluralLabel}",
+                    style = MaterialTheme.typography.titleLarge,
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Are you sure you want to re-seed? This overwrites existing Album and Artist Elo ratings and resets their match counts to 0 based on your Favorite playlists (Song Elo stays untouched).",
+                        text = "Are you sure you want to re-seed? This overwrites existing ${targetType.singularLabel} Elo ratings and resets their match counts to 0 based on your Favorite ${targetType.pluralLabel} playlist ($otherLabel & Song Elo stay untouched).",
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                         color = studio.amber,
                     )
                     Text(
-                        text = "To read playlist additions, removals, or reordering without losing Elo, use the refresh icon on the Albums or Artists Leaderboard instead.",
+                        text = "To read playlist additions, removals, or reordering without losing Elo, use the refresh icon on the ${targetType.pluralLabel} Leaderboard instead.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -436,8 +444,8 @@ fun SettingsScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        showSeedFavoritesConfirm = false
-                        onSeedFavoritesOnlyRequested()
+                        pendingSeedFavoritesType = null
+                        onSeedFavoritesOnlyRequested(targetType)
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = studio.amber,
@@ -445,11 +453,11 @@ fun SettingsScreen(
                     ),
                     modifier = Modifier.testTag("settings_confirm_seed_favorites_button"),
                 ) {
-                    Text("Yes, Re-Seed")
+                    Text("Yes, Re-Seed ${targetType.pluralLabel}")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showSeedFavoritesConfirm = false }) {
+                TextButton(onClick = { pendingSeedFavoritesType = null }) {
                     Text("Cancel")
                 }
             },
@@ -1513,19 +1521,50 @@ fun SettingsScreen(
 
                     if (state.trackCount > 0) {
                         Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedButton(
-                            onClick = { showSeedFavoritesConfirm = true },
-                            enabled = !state.isBusy && !state.settings.freezeLocalDb,
-                            border = BorderStroke(1.dp, studio.emerald.copy(alpha = 0.55f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.emerald),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("settings_seed_favorites_only_button"),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Re-Seed Albums & Artists Only (Keep Song Elo)", style = MaterialTheme.typography.labelLarge)
+                            OutlinedButton(
+                                onClick = { pendingSeedFavoritesType = FavoriteEntityType.ALBUM },
+                                enabled = !state.isBusy && !state.settings.freezeLocalDb,
+                                border = BorderStroke(1.dp, studio.emerald.copy(alpha = 0.55f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.emerald),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("settings_seed_favorite_albums_button"),
+                            ) {
+                                Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Re-Seed Albums",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { pendingSeedFavoritesType = FavoriteEntityType.ARTIST },
+                                enabled = !state.isBusy && !state.settings.freezeLocalDb,
+                                border = BorderStroke(1.dp, studio.emerald.copy(alpha = 0.55f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.emerald),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("settings_seed_favorite_artists_button"),
+                            ) {
+                                Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Re-Seed Artists",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
