@@ -1149,8 +1149,6 @@ private fun BinarySearchCompletionCard(
                     label = "RD",
                     value = "${result.rdBefore.roundToInt()} → ${result.rdAfter.roundToInt()}",
                     accentColor = studio.sky,
-                    infoTooltip = MetricDefinitions.RD,
-                    infoTitle = "Rating Deviation (RD)",
                     modifier = Modifier.weight(1f),
                 )
             }

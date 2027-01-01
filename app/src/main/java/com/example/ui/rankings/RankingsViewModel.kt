@@ -39,6 +39,7 @@ import com.example.domain.TierSyncBatchResult
 import com.example.domain.TierSyncDirection
 import com.example.domain.TierSyncEngine
 import com.example.domain.TierSyncSuggestion
+import com.example.domain.TrackSearchQuery
 import com.example.ui.components.LibrarySyncUiState
 import com.example.ui.components.SnippetPlaybackState
 import java.util.Locale
@@ -480,8 +481,8 @@ class RankingsViewModel(
         val (syncCtrl, t1State, effRotState, lmState, activeSection) = subStates
         val tuning = base.settings.phase3Config
         val isSinglePlaylist = base.settings.isSinglePlaylistMode
-        val query = seed.query.trim().lowercase(Locale.US)
-        val hasQuery = query.isNotEmpty()
+        val parsedQuery = TrackSearchQuery.parse(seed.query)
+        val hasQuery = !parsedQuery.isEmpty
         val activeTierCount = base.settings.tierCount.coerceIn(1, 4)
         val effectiveTierFilter = if (isSinglePlaylist || (seed.tier.tierNumber ?: 0) > activeTierCount) {
             TierFilter.ALL
@@ -543,11 +544,7 @@ class RankingsViewModel(
         for (idx in ordered.indices) {
             val (entity, breakdown) = ordered[idx]
             if (tierNum != null && entity.currentTier != tierNum) continue
-            if (hasQuery) {
-                val matches = entity.title.lowercase(Locale.US).contains(query) ||
-                    entity.artist.lowercase(Locale.US).contains(query)
-                if (!matches) continue
-            }
+            if (hasQuery && !parsedQuery.matches(entity)) continue
             filtered.add(
                 RankedTrackRow(
                     globalRank = idx + 1,

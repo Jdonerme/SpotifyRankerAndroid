@@ -44,6 +44,7 @@ import androidx.compose.material3.RichTooltip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TooltipAnchorPosition
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -541,6 +542,7 @@ object MetricDefinitions {
 fun RecentFormDetailRow(
     recentForm: TrackRecentForm,
     modifier: Modifier = Modifier,
+    showInfoTooltip: Boolean = false,
 ) {
     val studio = LocalStudioColors.current
     val formAccent = when (recentForm.status) {
@@ -568,7 +570,7 @@ fun RecentFormDetailRow(
                 recentForm.status.label
             },
             accentColor = formAccent,
-            infoTooltip = MetricDefinitions.FORM_STATUS,
+            infoTooltip = if (showInfoTooltip) MetricDefinitions.FORM_STATUS else null,
             modifier = Modifier
                 .weight(1f)
                 .testTag("detail_recent_form_status"),
@@ -594,74 +596,94 @@ fun DetailMetricTile(
             border = BorderStroke(1.dp, studio.border),
             modifier = modifier,
         ) {
-            DetailMetricTileBody(
-                label = label,
-                value = value,
-                accentColor = accentColor,
-                showInfoIcon = false,
-            )
+            Column(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = value,
+                    style = MonoTabularStyle.copy(
+                        fontSize = MaterialTheme.typography.titleSmall.fontSize,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = accentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     } else {
         val tooltipState = rememberTooltipState(isPersistent = true)
         val scope = rememberCoroutineScope()
         val resolvedTitle = infoTitle ?: label
-        TooltipBox(
-            positionProvider = TooltipDefaults.rememberRichTooltipPositionProvider(),
-            tooltip = {
-                RichTooltip(
-                    title = {
+        Box(modifier = modifier) {
+            TooltipBox(
+                positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
+                    positioning = TooltipAnchorPosition.Above,
+                ),
+                tooltip = {
+                    RichTooltip(
+                        title = {
+                            Text(
+                                text = resolvedTitle,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            )
+                        },
+                        action = {
+                            TextButton(onClick = { tooltipState.dismiss() }) {
+                                Text("Got it", color = studio.emerald)
+                            }
+                        },
+                        colors = TooltipDefaults.richTooltipColors(
+                            containerColor = studio.surfaceElevated,
+                            titleContentColor = MaterialTheme.colorScheme.onSurface,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            actionContentColor = studio.emerald,
+                        ),
+                    ) {
                         Text(
-                            text = resolvedTitle,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            text = infoTooltip,
+                            style = MaterialTheme.typography.bodySmall,
                         )
-                    },
-                    action = {
-                        TextButton(onClick = { tooltipState.dismiss() }) {
-                            Text("Got it", color = studio.emerald)
-                        }
-                    },
-                    colors = TooltipDefaults.richTooltipColors(
-                        containerColor = studio.surfaceElevated,
-                        titleContentColor = MaterialTheme.colorScheme.onSurface,
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        actionContentColor = studio.emerald,
-                    ),
-                ) {
-                    Text(
-                        text = infoTooltip,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            },
-            state = tooltipState,
-            modifier = modifier,
-        ) {
-            Surface(
-                onClick = {
-                    scope.launch {
-                        if (tooltipState.isVisible) {
-                            tooltipState.dismiss()
-                        } else {
-                            tooltipState.show(MutatePriority.UserInput)
-                        }
                     }
                 },
-                shape = MaterialTheme.shapes.small,
-                color = studio.surfaceElevated,
-                border = BorderStroke(
-                    1.dp,
-                    if (tooltipState.isVisible) studio.sky.copy(alpha = 0.7f) else studio.border,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp),
+                state = tooltipState,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                DetailMetricTileBody(
-                    label = label,
-                    value = value,
-                    accentColor = accentColor,
-                    showInfoIcon = true,
-                )
+                Surface(
+                    onClick = {
+                        scope.launch {
+                            if (tooltipState.isVisible) {
+                                tooltipState.dismiss()
+                            } else {
+                                tooltipState.show(MutatePriority.UserInput)
+                            }
+                        }
+                    },
+                    shape = MaterialTheme.shapes.small,
+                    color = studio.surfaceElevated,
+                    border = BorderStroke(
+                        1.dp,
+                        if (tooltipState.isVisible) studio.sky.copy(alpha = 0.7f) else studio.border,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                ) {
+                    DetailMetricTileBody(
+                        label = label,
+                        value = value,
+                        accentColor = accentColor,
+                        showInfoIcon = true,
+                    )
+                }
             }
         }
     }
@@ -676,12 +698,14 @@ private fun DetailMetricTileBody(
 ) {
     val studio = LocalStudioColors.current
     Column(
-        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Text(
                 text = label,
@@ -695,8 +719,8 @@ private fun DetailMetricTileBody(
                 Icon(
                     imageVector = Icons.Outlined.Info,
                     contentDescription = "About $label",
-                    tint = studio.sky.copy(alpha = 0.85f),
-                    modifier = Modifier.size(13.dp),
+                    tint = studio.sky.copy(alpha = 0.8f),
+                    modifier = Modifier.size(12.dp),
                 )
             }
         }
@@ -725,54 +749,57 @@ fun InlineInfoTooltipIcon(
     val tooltipState = rememberTooltipState(isPersistent = true)
     val scope = rememberCoroutineScope()
 
-    TooltipBox(
-        positionProvider = TooltipDefaults.rememberRichTooltipPositionProvider(),
-        tooltip = {
-            RichTooltip(
-                title = {
+    Box(modifier = modifier) {
+        TooltipBox(
+            positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
+                positioning = TooltipAnchorPosition.Above,
+            ),
+            tooltip = {
+                RichTooltip(
+                    title = {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        )
+                    },
+                    action = {
+                        TextButton(onClick = { tooltipState.dismiss() }) {
+                            Text("Got it", color = studio.emerald)
+                        }
+                    },
+                    colors = TooltipDefaults.richTooltipColors(
+                        containerColor = studio.surfaceElevated,
+                        titleContentColor = MaterialTheme.colorScheme.onSurface,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        actionContentColor = studio.emerald,
+                    ),
+                ) {
                     Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        text = description,
+                        style = MaterialTheme.typography.bodySmall,
                     )
-                },
-                action = {
-                    TextButton(onClick = { tooltipState.dismiss() }) {
-                        Text("Got it", color = studio.emerald)
-                    }
-                },
-                colors = TooltipDefaults.richTooltipColors(
-                    containerColor = studio.surfaceElevated,
-                    titleContentColor = MaterialTheme.colorScheme.onSurface,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    actionContentColor = studio.emerald,
-                ),
-            ) {
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-        },
-        state = tooltipState,
-        modifier = modifier,
-    ) {
-        IconButton(
-            onClick = {
-                scope.launch {
-                    if (tooltipState.isVisible) {
-                        tooltipState.dismiss()
-                    } else {
-                        tooltipState.show(MutatePriority.UserInput)
-                    }
                 }
             },
+            state = tooltipState,
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Info,
-                contentDescription = contentDescription,
-                tint = studio.sky,
-                modifier = Modifier.size(18.dp),
-            )
+            IconButton(
+                onClick = {
+                    scope.launch {
+                        if (tooltipState.isVisible) {
+                            tooltipState.dismiss()
+                        } else {
+                            tooltipState.show(MutatePriority.UserInput)
+                        }
+                    }
+                },
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Info,
+                    contentDescription = contentDescription,
+                    tint = studio.sky,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
     }
 }

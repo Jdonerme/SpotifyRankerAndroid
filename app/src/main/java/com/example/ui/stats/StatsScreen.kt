@@ -398,6 +398,7 @@ fun StatsScreen(
             showTierBadge = state.showTierBadges,
             showLocateAction = false,
             showRankAction = false,
+            showStatsInsights = true,
             recentBoostWindowDays = activeDetail.recentBoostWindowDays,
             earFatigueWindowDays = activeDetail.earFatigueWindowDays,
             recentForm = activeDetail.recentForm,

@@ -1255,6 +1255,7 @@ fun TrackDetailBottomSheet(
     showLocateAction: Boolean,
     showRankAction: Boolean = true,
     canRankSong: Boolean = true,
+    showStatsInsights: Boolean = false,
     recentBoostWindowDays: Int = 180,
     earFatigueWindowDays: Int = 60,
     recentForm: com.example.domain.TrackRecentForm? = null,
@@ -1266,35 +1267,34 @@ fun TrackDetailBottomSheet(
     val studio = LocalStudioColors.current
     val entity = row.entity
     val breakdown = row.scoreBreakdown
-    val genres = remember(entity.genresSerialized) { entity.parsedGenres() }
-    val historyPoints = remember(entity.eloHistorySerialized, entity.elo) {
-        TrackPeakTracker.parseHistory(entity.eloHistorySerialized)
-    }
-    val effectivePeakElo = entity.effectivePeakElo
-    val isAtPeakNow = (effectivePeakElo - entity.elo) < 1.0
-    val reliablePeakRank: Int? = when {
-        isAtPeakNow -> entity.peakRank?.takeIf { it > 0 }?.let { minOf(it, row.globalRank) } ?: row.globalRank
-        entity.peakRank != null && entity.peakRank in 1 until row.globalRank -> entity.peakRank
-        else -> null
-    }
-    val peakDateLabel = remember(entity.peakEloAt) {
-        val ts = entity.peakEloAt ?: return@remember null
-        SimpleDateFormat("MMM d, yyyy", Locale.US).format(Date(ts))
-    }
 
     LeaderboardDetailSheetShell(
         title = entity.title,
         subtitle = entity.artist,
-        rankSummaryLabel = buildString {
-            append("Rank #${row.globalRank}")
-            if (showTierBadge) append(" · Tier ${entity.currentTier}")
-            entity.releaseYear?.let { append(" · $it") }
+        rankSummaryLabel = if (showStatsInsights) {
+            buildString {
+                append("Rank #${row.globalRank}")
+                if (showTierBadge) append(" · Tier ${entity.currentTier}")
+                entity.releaseYear?.let { append(" · $it") }
+            }
+        } else if (showTierBadge) {
+            "Rank #${row.globalRank} · Tier ${entity.currentTier}"
+        } else {
+            "Rank #${row.globalRank}"
         },
         artwork = {
             AlbumArtworkThumbnail(
                 imageUrl = entity.albumArtUrl,
                 contentDescription = "${entity.title} artwork",
                 size = 56.dp,
+            )
+        },
+        infoBoxContentDescription = if (showStatsInsights) "" else "About RD",
+        infoBoxParagraphs = if (showStatsInsights) {
+            emptyList()
+        } else {
+            listOf(
+                "What is RD? Rating Deviation measures rating uncertainty from 200 (newly seeded Tiers 2–4) or 120 (pre-calibrated Tier 1) down to 45 (high confidence). As you compare this song more, RD shrinks and its Elo stabilizes — and if a song sits idle for weeks or months, RD gently drifts back up so evolving tastes stay responsive.",
             )
         },
         rankButtonLabel = "Rank This Song (Binary Search)",
@@ -1314,22 +1314,22 @@ fun TrackDetailBottomSheet(
                 label = "Pure Elo",
                 value = formatElo(entity.elo),
                 accentColor = studio.emerald,
-                infoTooltip = MetricDefinitions.PURE_ELO,
+                infoTooltip = if (showStatsInsights) MetricDefinitions.PURE_ELO else null,
                 modifier = Modifier.weight(1f),
             )
             DetailMetricTile(
                 label = "Hot Factor",
                 value = formatElo(breakdown.effectiveScore),
                 accentColor = studio.sky,
-                infoTooltip = MetricDefinitions.HOT_FACTOR,
+                infoTooltip = if (showStatsInsights) MetricDefinitions.HOT_FACTOR else null,
                 modifier = Modifier.weight(1f),
             )
             DetailMetricTile(
                 label = "RD",
                 value = entity.ratingDeviation.roundToInt().toString(),
                 accentColor = MaterialTheme.colorScheme.onSurface,
-                infoTooltip = MetricDefinitions.RD,
-                infoTitle = "Rating Deviation (RD)",
+                infoTooltip = if (showStatsInsights) MetricDefinitions.RD else null,
+                infoTitle = if (showStatsInsights) "Rating Deviation (RD)" else null,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -1363,164 +1363,182 @@ fun TrackDetailBottomSheet(
             )
         }
 
-        // Career Peak & Elo Trajectory
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            DetailMetricTile(
-                label = if (peakDateLabel != null) "Peak Elo ($peakDateLabel)" else "Peak Elo",
-                value = formatElo(effectivePeakElo),
-                accentColor = studio.amber,
-                modifier = Modifier.weight(1f),
-            )
-            DetailMetricTile(
-                label = "Peak Rank",
-                value = reliablePeakRank?.let { "#$it" } ?: "—",
-                accentColor = studio.violet,
-                infoTooltip = "Highest live Leaderboard position recorded since peak tracking began.",
-                modifier = Modifier.weight(1f),
-            )
-            DetailMetricTile(
-                label = "Release",
-                value = entity.releaseYear?.toString() ?: "—",
-                accentColor = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-            )
-        }
+        if (showStatsInsights) {
+            val genres = remember(entity.genresSerialized) { entity.parsedGenres() }
+            val historyPoints = remember(entity.eloHistorySerialized, entity.elo) {
+                TrackPeakTracker.parseHistory(entity.eloHistorySerialized)
+            }
+            val effectivePeakElo = entity.effectivePeakElo
+            val isAtPeakNow = (effectivePeakElo - entity.elo) < 1.0
+            val reliablePeakRank: Int? = when {
+                isAtPeakNow -> entity.peakRank?.takeIf { it > 0 }?.let { minOf(it, row.globalRank) } ?: row.globalRank
+                entity.peakRank != null && entity.peakRank in 1 until row.globalRank -> entity.peakRank
+                else -> null
+            }
+            val peakDateLabel = remember(entity.peakEloAt) {
+                val ts = entity.peakEloAt ?: return@remember null
+                SimpleDateFormat("MMM d, yyyy", Locale.US).format(Date(ts))
+            }
 
-        Surface(
-            color = studio.surfaceElevated,
-            shape = MaterialTheme.shapes.small,
-            border = BorderStroke(1.dp, studio.border),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+            // Career Peak & Elo Trajectory
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "CAREER ELO TRAJECTORY",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = studio.muted,
-                    )
-                    val dropFromPeak = (effectivePeakElo - entity.elo).roundToInt()
-                    Text(
-                        text = if (dropFromPeak <= 0) "At All-Time High" else "−$dropFromPeak from peak",
-                        style = MonoTabularStyle.copy(
-                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                        color = if (dropFromPeak <= 0) studio.emerald else studio.amber,
-                    )
-                }
-                EloSparklineChart(
-                    points = historyPoints,
-                    peakElo = effectivePeakElo,
-                    currentElo = entity.elo,
-                    height = 68.dp,
+                DetailMetricTile(
+                    label = if (peakDateLabel != null) "Peak Elo ($peakDateLabel)" else "Peak Elo",
+                    value = formatElo(effectivePeakElo),
+                    accentColor = studio.amber,
+                    modifier = Modifier.weight(1f),
+                )
+                DetailMetricTile(
+                    label = "Peak Rank",
+                    value = reliablePeakRank?.let { "#$it" } ?: "—",
+                    accentColor = studio.violet,
+                    infoTooltip = "Highest live Leaderboard position recorded since peak tracking began.",
+                    modifier = Modifier.weight(1f),
+                )
+                DetailMetricTile(
+                    label = "Release",
+                    value = entity.releaseYear?.toString() ?: "—",
+                    accentColor = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
                 )
             }
-        }
 
-        // Genres & Manual Tag Editor Entry
-        Surface(
-            color = studio.surfaceElevated,
-            shape = MaterialTheme.shapes.small,
-            border = BorderStroke(1.dp, studio.border),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+            Surface(
+                color = studio.surfaceElevated,
+                shape = MaterialTheme.shapes.small,
+                border = BorderStroke(1.dp, studio.border),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = "GENRES",
+                            text = "CAREER ELO TRAJECTORY",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = studio.muted,
                         )
-                        if (entity.genresManualOverride) {
-                            Surface(
-                                color = studio.emeraldContainer,
-                                shape = MaterialTheme.shapes.extraSmall,
+                        val dropFromPeak = (effectivePeakElo - entity.elo).roundToInt()
+                        Text(
+                            text = if (dropFromPeak <= 0) "At All-Time High" else "−$dropFromPeak from peak",
+                            style = MonoTabularStyle.copy(
+                                fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = if (dropFromPeak <= 0) studio.emerald else studio.amber,
+                        )
+                    }
+                    EloSparklineChart(
+                        points = historyPoints,
+                        peakElo = effectivePeakElo,
+                        currentElo = entity.elo,
+                        height = 68.dp,
+                    )
+                }
+            }
+
+            // Genres & Manual Tag Editor Entry
+            Surface(
+                color = studio.surfaceElevated,
+                shape = MaterialTheme.shapes.small,
+                border = BorderStroke(1.dp, studio.border),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "GENRES",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = studio.muted,
+                            )
+                            if (entity.genresManualOverride) {
+                                Surface(
+                                    color = studio.emeraldContainer,
+                                    shape = MaterialTheme.shapes.extraSmall,
+                                ) {
+                                    Text(
+                                        text = "Manual",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = studio.emerald,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (onEditGenresClick != null) {
+                            TextButton(
+                                onClick = onEditGenresClick,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("detail_edit_genres_button"),
                             ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Edit,
+                                    contentDescription = null,
+                                    tint = studio.emerald,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = "Manual",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = "Edit",
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = studio.emerald,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                                 )
                             }
                         }
                     }
-                    if (onEditGenresClick != null) {
-                        TextButton(
-                            onClick = onEditGenresClick,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("detail_edit_genres_button"),
+                    if (genres.isEmpty()) {
+                        Text(
+                            text = if (onEditGenresClick != null) {
+                                "No genres tagged yet — tap Edit or enrich in the Stats tab."
+                            } else {
+                                "No genres tagged yet — enrich or edit in the Stats tab."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Edit,
-                                contentDescription = null,
-                                tint = studio.emerald,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Edit",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = studio.emerald,
-                            )
-                        }
-                    }
-                }
-                if (genres.isEmpty()) {
-                    Text(
-                        text = if (onEditGenresClick != null) {
-                            "No genres tagged yet — tap Edit or enrich in the Stats tab."
-                        } else {
-                            "No genres tagged yet — enrich or edit in the Stats tab."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        genres.forEach { genre ->
-                            Surface(
-                                color = studio.violetContainer.copy(alpha = 0.7f),
-                                shape = MaterialTheme.shapes.extraSmall,
-                                border = BorderStroke(1.dp, studio.violet.copy(alpha = 0.35f)),
-                            ) {
-                                Text(
-                                    text = genre,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                    color = studio.violet,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                )
+                            genres.forEach { genre ->
+                                Surface(
+                                    color = studio.violetContainer.copy(alpha = 0.7f),
+                                    shape = MaterialTheme.shapes.extraSmall,
+                                    border = BorderStroke(1.dp, studio.violet.copy(alpha = 0.35f)),
+                                ) {
+                                    Text(
+                                        text = genre,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = studio.violet,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1542,15 +1560,18 @@ fun TrackDetailBottomSheet(
                         "$fatigueLabel · fresh"
                     },
                     accentColor = if (breakdown.isOverplayed) studio.amber else MaterialTheme.colorScheme.onSurface,
-                    infoTooltip = MetricDefinitions.EAR_FATIGUE,
-                    infoTitle = "Ear Fatigue Shield",
+                    infoTooltip = if (showStatsInsights) MetricDefinitions.EAR_FATIGUE else null,
+                    infoTitle = if (showStatsInsights) "Ear Fatigue Shield" else null,
                     modifier = Modifier.weight(1f),
                 )
             }
         }
 
         if (recentForm != null) {
-            RecentFormDetailRow(recentForm = recentForm)
+            RecentFormDetailRow(
+                recentForm = recentForm,
+                showInfoTooltip = showStatsInsights,
+            )
         }
     }
 }

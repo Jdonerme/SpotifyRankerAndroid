@@ -94,8 +94,6 @@ import com.example.ui.favorites.FavoriteEntitySuggestionsView
 import com.example.ui.favorites.FavoriteLeaderboardSubView
 import com.example.ui.favorites.RankingCategorySubTabBar
 import com.example.ui.favorites.RankingCategoryTab
-import com.example.ui.stats.GenreEditorDialog
-import com.example.ui.stats.StatsUiState
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
 import kotlinx.coroutines.delay
@@ -125,7 +123,6 @@ fun RankingsScreen(
     var preserveHistoryChecked by remember { mutableStateOf(true) }
     var alsoSeedFavoritesChecked by remember { mutableStateOf(true) }
     var detailTrackRow by remember { mutableStateOf<RankedTrackRow?>(null) }
-    var editingGenresForTrack by remember { mutableStateOf<com.example.data.db.TrackEloEntity?>(null) }
     val triggerLibrarySync = rememberSyncActionWithNotificationPermission { viewModel.checkLibrarySync() }
 
     LaunchedEffect(resetToTopEpoch) {
@@ -437,37 +434,9 @@ fun RankingsScreen(
             recentBoostWindowDays = state.settings.phase3Config.recentBoostWindowDays,
             earFatigueWindowDays = state.settings.phase3Config.earFatigueWindowDays,
             recentForm = detailRecentForm,
-            onEditGenresClick = if (!isDbFrozen) {
-                { editingGenresForTrack = freshRow.entity }
-            } else {
-                null
-            },
             onRankSongClick = { viewModel.startBinarySearchRank(freshRow.entity.trackId) },
             onLocateClick = { viewModel.locateTrackInFullList(freshRow.entity.trackId) },
             onDismiss = { detailTrackRow = null },
-        )
-    }
-
-    editingGenresForTrack?.let { target ->
-        val suggested = remember(state.displayedTracks) {
-            val libraryGenres = state.displayedTracks.asSequence()
-                .flatMap { it.entity.parsedGenres().asSequence() }
-                .distinct()
-                .toList()
-            (libraryGenres + StatsUiState.DEFAULT_SUGGESTED_GENRES).distinctBy { it.lowercase() }
-        }
-        GenreEditorDialog(
-            track = target,
-            suggestedGenres = suggested,
-            onSave = { genres, applyToArtist ->
-                editingGenresForTrack = null
-                viewModel.saveManualGenres(
-                    trackId = target.trackId,
-                    genres = genres,
-                    applyToArtist = applyToArtist,
-                )
-            },
-            onDismiss = { editingGenresForTrack = null },
         )
     }
 
@@ -1042,8 +1011,10 @@ fun RankingsScreen(
                             onValueChange = { viewModel.updateSearchQuery(it) },
                             placeholder = {
                                 Text(
-                                    "Search tracks by title or artist…",
+                                    "Search title, artist, album (or album:…)",
                                     style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             },
                             leadingIcon = {
@@ -1061,6 +1032,12 @@ fun RankingsScreen(
                                             contentDescription = "Clear search",
                                         )
                                     }
+                                } else {
+                                    InlineInfoTooltipIcon(
+                                        title = "Search Tips",
+                                        description = "Type anything to match song titles, artists, or albums. Narrow results with tags like album:Hush, artist:Weezer, title:Pyramids, genre:Indie, or year:1990s. Combine tags freely (use quotes if needed, e.g. album:\"Channel Orange\" ocean).",
+                                        contentDescription = "Search syntax tips",
+                                    )
                                 }
                             },
                             singleLine = true,
