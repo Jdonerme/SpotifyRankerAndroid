@@ -37,6 +37,27 @@ data class FavoriteCandidateSyncDiff(
         get() = addedCandidates.isEmpty() && updatedExisting.isEmpty() && removableCandidates.isEmpty()
 }
 
+data class FavoritePlaylistSyncPlan(
+    val toUpsert: List<FavoriteEntityElo> = emptyList(),
+    val keysToDelete: List<String> = emptyList(),
+    val addedToPlaylist: Int = 0,
+    val removedFromPlaylist: Int = 0,
+    val positionsUpdated: Int = 0,
+    val candidatesAdded: Int = 0,
+) {
+    val hasChanges: Boolean
+        get() = toUpsert.isNotEmpty() || keysToDelete.isNotEmpty()
+}
+
+data class FavoritePlaylistSyncSummary(
+    val addedToPlaylist: Int,
+    val removedFromPlaylist: Int,
+    val positionsUpdated: Int,
+    val candidatesAdded: Int,
+    val summaryMessage: String,
+    val usedMockData: Boolean = false,
+)
+
 /**
  * Seeds Favorite Albums and Favorite Artists Elo databases without disturbing existing Song Elo.
  *
@@ -172,6 +193,110 @@ class FavoriteEntitySeedingEngine(
             artistCandidates = artistEntities.count { !it.inPlaylist },
             tracksBackfilledCount = backfilledCount,
             songEloPreserved = true,
+            usedMockData = mockDevModeEnabled,
+        )
+    }
+
+    /**
+     * Non-destructively reads the configured Favorite Albums & Favorite Artists playlists and
+     * updates playlist membership, positions, representative tracks, and library candidates while
+     * strictly preserving all existing Album & Artist Elo ratings, RD, match counts, and history.
+     */
+    suspend fun syncFavoritePlaylists(
+        accessToken: String?,
+        config: FavoriteEntitiesConfig,
+        cacheModeEnabled: Boolean,
+        mockDevModeEnabled: Boolean,
+        freezeLocalDb: Boolean,
+        onProgress: suspend (String) -> Unit = {},
+    ): FavoritePlaylistSyncSummary {
+        if (freezeLocalDb) {
+            throw IllegalStateException(
+                "Local Room DB is frozen in Settings. Unlock it to sync Favorite playlists.",
+            )
+        }
+
+        val cleanConfig = config.sanitized()
+        val hasAlbumsConfigured = mockDevModeEnabled || cleanConfig.favoriteAlbumsPlaylistId.isNotBlank()
+        val hasArtistsConfigured = mockDevModeEnabled || cleanConfig.favoriteArtistsPlaylistId.isNotBlank()
+        if (!hasAlbumsConfigured && !hasArtistsConfigured) {
+            throw IllegalStateException(
+                "Configure your Favorite Albums or Favorite Artists playlist ID in Settings first.",
+            )
+        }
+
+        val existingEntities = rankerDao.getAllFavoriteEntitiesOnce()
+        val libraryTracks = rankerDao.getAllTracksOnce()
+
+        val favAlbumTracks: List<NormalizedTrack>? = if (mockDevModeEnabled) {
+            onProgress("Reading mock Favorite Albums playlist…")
+            delay(50L)
+            mockDataProvider.getFavoritePlaylistTracks(isAlbum = true)
+        } else if (cleanConfig.favoriteAlbumsPlaylistId.isNotBlank()) {
+            onProgress("Reading Favorite Albums playlist…")
+            fetchPlaylistTracks(
+                accessToken = accessToken,
+                playlistId = cleanConfig.favoriteAlbumsPlaylistId,
+                cacheModeEnabled = cacheModeEnabled,
+                onProgress = { page, count -> onProgress("Favorite Albums · page $page ($count tracks)…") },
+            )
+        } else {
+            null
+        }
+
+        val favArtistTracks: List<NormalizedTrack>? = if (mockDevModeEnabled) {
+            onProgress("Reading mock Favorite Artists playlist…")
+            delay(50L)
+            mockDataProvider.getFavoritePlaylistTracks(isAlbum = false)
+        } else if (cleanConfig.favoriteArtistsPlaylistId.isNotBlank()) {
+            onProgress("Reading Favorite Artists playlist…")
+            fetchPlaylistTracks(
+                accessToken = accessToken,
+                playlistId = cleanConfig.favoriteArtistsPlaylistId,
+                cacheModeEnabled = cacheModeEnabled,
+                onProgress = { page, count -> onProgress("Favorite Artists · page $page ($count tracks)…") },
+            )
+        } else {
+            null
+        }
+
+        onProgress("Syncing playlist changes (preserving Elo)…")
+        val plan = computeFavoritePlaylistSync(
+            existingEntities = existingEntities,
+            libraryTracks = libraryTracks,
+            favoriteAlbumPlaylistTracks = favAlbumTracks,
+            favoriteArtistPlaylistTracks = favArtistTracks,
+            config = cleanConfig,
+            nowMs = System.currentTimeMillis(),
+        )
+
+        if (plan.hasChanges) {
+            rankerDao.migrateFavoriteEntityKeys(
+                keyMigrations = emptyMap(),
+                entitiesToUpsert = plan.toUpsert,
+                keysToDelete = plan.keysToDelete,
+            )
+        }
+        refreshArtistArtworksFromAlbums()
+
+        val parts = buildList {
+            if (plan.addedToPlaylist > 0) add("+${plan.addedToPlaylist} in playlist")
+            if (plan.removedFromPlaylist > 0) add("${plan.removedFromPlaylist} removed from playlist")
+            if (plan.positionsUpdated > 0) add("${plan.positionsUpdated} moved")
+            if (plan.candidatesAdded > 0) add("+${plan.candidatesAdded} candidate${if (plan.candidatesAdded == 1) "" else "s"}")
+        }
+        val summaryMessage = if (parts.isEmpty()) {
+            "Favorite playlists are up to date — Elo preserved."
+        } else {
+            "Synced Favorite playlists (${parts.joinToString(", ")}) — Elo preserved."
+        }
+
+        return FavoritePlaylistSyncSummary(
+            addedToPlaylist = plan.addedToPlaylist,
+            removedFromPlaylist = plan.removedFromPlaylist,
+            positionsUpdated = plan.positionsUpdated,
+            candidatesAdded = plan.candidatesAdded,
+            summaryMessage = summaryMessage,
             usedMockData = mockDevModeEnabled,
         )
     }
@@ -1170,6 +1295,455 @@ class FavoriteEntitySeedingEngine(
                 keyMigrations = keyMigrations,
                 entitiesToUpsert = upsertsByKey.values.toList(),
                 keysToDelete = keysToDelete.toList(),
+            )
+        }
+
+        /**
+         * Pure non-destructive sync of Favorite Albums & Favorite Artists against the current
+         * Spotify playlists and library tracks.
+         *
+         * Guarantees:
+         * - Existing entities ALWAYS preserve their exact `elo`, `ratingDeviation`, `baseElo`, and
+         *   `matchCount` — whether they stay in the playlist, move position, join the playlist from
+         *   Candidates, or leave the playlist.
+         * - A `null` playlist argument means that playlist is unconfigured or was skipped, so
+         *   existing `inPlaylist` membership for that entity type is untouched.
+         * - Removed playlist entries that still have library tracks or match history are demoted
+         *   to non-playlist entries (`inPlaylist = false`, `playlistPosition = null`) with Elo intact;
+         *   only entries with 0 library tracks and 0 matches are marked for deletion.
+         */
+        fun computeFavoritePlaylistSync(
+            existingEntities: List<FavoriteEntityElo>,
+            libraryTracks: List<TrackEloEntity>,
+            favoriteAlbumPlaylistTracks: List<NormalizedTrack>?,
+            favoriteArtistPlaylistTracks: List<NormalizedTrack>?,
+            config: FavoriteEntitiesConfig,
+            nowMs: Long = System.currentTimeMillis(),
+        ): FavoritePlaylistSyncPlan {
+            val clean = config.sanitized()
+            val existingAlbumsByKey = existingEntities
+                .filter { it.type == FavoriteEntityType.ALBUM }
+                .associateBy { it.entityKey }
+            val existingArtistsByKey = existingEntities
+                .filter { it.type == FavoriteEntityType.ARTIST }
+                .associateBy { it.entityKey }
+
+            // 1. Aggregate Library Albums
+            val albumBuckets = LinkedHashMap<String, MutableList<TrackEloEntity>>()
+            for (track in libraryTracks) {
+                val key = FavoriteEntityNormalizer.canonicalAlbumKeyForTrack(track) ?: continue
+                albumBuckets.getOrPut(key) { mutableListOf() }.add(track)
+            }
+            val albumAggByKey = albumBuckets.mapValues { (key, tracks) ->
+                val sorted = tracks.sortedByDescending { it.elo }
+                val cleanTitles = tracks.mapNotNull {
+                    FavoriteEntityNormalizer.effectiveAlbumName(it)?.let(FavoriteEntityNormalizer::stripEditionSuffixes)
+                }.filter { it.isNotBlank() }
+                val displayTitle = cleanTitles.minByOrNull { it.length }
+                    ?: FavoriteEntityNormalizer.effectiveAlbumName(sorted.first()).orEmpty()
+                val albumArtist = FavoriteEntityNormalizer.resolveAlbumArtist(sorted.first())
+                val art = sorted.firstNotNullOfOrNull { FavoriteEntityNormalizer.effectiveAlbumArtUrl(it) }
+                val metrics = EntityScoreCalculator.computeAlbumMetrics(tracks = sorted)
+                AlbumAggregate(
+                    key = key,
+                    displayTitle = displayTitle,
+                    albumArtist = albumArtist,
+                    tracks = sorted,
+                    artworkUrl = art,
+                    metrics = metrics,
+                )
+            }
+
+            // 2. Aggregate Library Artists
+            val artistBuckets = LinkedHashMap<String, MutableList<Pair<String, TrackEloEntity>>>()
+            for (track in libraryTracks) {
+                val credited = FavoriteEntityNormalizer.extractCreditedArtists(track)
+                val seenKeysForTrack = HashSet<String>(credited.size)
+                for (name in credited) {
+                    val key = FavoriteEntityNormalizer.canonicalArtistKey(name)
+                    if (seenKeysForTrack.add(key)) {
+                        artistBuckets.getOrPut(key) { mutableListOf() }.add(name to track)
+                    }
+                }
+            }
+            val artistAggByKey = artistBuckets.mapValues { (key, pairs) ->
+                val displayName = pairs.groupingBy { it.first }.eachCount().maxByOrNull { it.value }?.key
+                    ?: pairs.first().first
+                val sortedTracks = pairs.map { it.second }.sortedByDescending { it.elo }
+                val metrics = EntityScoreCalculator.computeArtistMetrics(tracks = sortedTracks)
+                ArtistAggregate(
+                    key = key,
+                    displayName = displayName,
+                    tracks = sortedTracks,
+                    metrics = metrics,
+                )
+            }
+
+            val upsertsByKey = LinkedHashMap<String, FavoriteEntityElo>()
+            val keysToDelete = LinkedHashSet<String>()
+            var addedToPlaylist = 0
+            var removedFromPlaylist = 0
+            var positionsUpdated = 0
+            var candidatesAdded = 0
+
+            // 3. Reconcile Albums
+            val projectedAlbumsByKey = LinkedHashMap(existingAlbumsByKey)
+            val albumHandledKeys = HashSet<String>()
+
+            if (favoriteAlbumPlaylistTracks != null) {
+                val uniqueFavAlbums = mutableListOf<Pair<String, NormalizedTrack>>()
+                val seenFavAlbumKeys = HashSet<String>()
+                for (track in favoriteAlbumPlaylistTracks) {
+                    val key = FavoriteEntityNormalizer.canonicalAlbumKeyForTrack(track) ?: continue
+                    if (seenFavAlbumKeys.add(key)) {
+                        uniqueFavAlbums.add(key to track)
+                    }
+                }
+                val totalFavAlbums = uniqueFavAlbums.size
+                uniqueFavAlbums.forEachIndexed { pos, (key, repTrack) ->
+                    albumHandledKeys.add(key)
+                    val agg = albumAggByKey[key]
+                    val metrics = agg?.let {
+                        EntityScoreCalculator.computeAlbumMetrics(
+                            tracks = it.tracks,
+                            fallbackTotalTracks = repTrack.albumTotalTracks,
+                        )
+                    }
+                    val resolvedTotalTracks = metrics?.totalAlbumTracks ?: repTrack.albumTotalTracks
+                    val existing = existingAlbumsByKey[key]
+                    if (existing != null) {
+                        if (!existing.inPlaylist) {
+                            addedToPlaylist += 1
+                        } else if (existing.playlistPosition != pos) {
+                            positionsUpdated += 1
+                        }
+                        val nextRankedCount = agg?.tracks?.size ?: existing.rankedSongCount
+                        val nextTotal = resolvedTotalTracks ?: existing.totalAlbumTracks
+                        val nextAvg = agg?.metrics?.avgSongElo ?: existing.avgSongElo
+                        val nextArt = existing.artworkUrl?.takeIf { it.isNotBlank() }
+                            ?: agg?.artworkUrl
+                            ?: repTrack.albumImageUrl
+                        val changed = !existing.inPlaylist ||
+                            existing.playlistPosition != pos ||
+                            existing.representativeTrackId != repTrack.id ||
+                            existing.representativeTrackUri != repTrack.uri ||
+                            existing.representativeTrackTitle != repTrack.name ||
+                            existing.rankedSongCount != nextRankedCount ||
+                            existing.totalAlbumTracks != nextTotal ||
+                            kotlin.math.abs(existing.avgSongElo - nextAvg) > 0.01 ||
+                            existing.artworkUrl != nextArt
+                        val updated = existing.copy(
+                            inPlaylist = true,
+                            playlistPosition = pos,
+                            representativeTrackId = repTrack.id,
+                            representativeTrackUri = repTrack.uri,
+                            representativeTrackTitle = repTrack.name,
+                            rankedSongCount = nextRankedCount,
+                            totalAlbumTracks = nextTotal,
+                            avgSongElo = nextAvg,
+                            artworkUrl = nextArt,
+                            updatedAt = if (changed) nowMs else existing.updatedAt,
+                        )
+                        projectedAlbumsByKey[key] = updated
+                        if (changed) upsertsByKey[key] = updated
+                    } else {
+                        val seedElo = computePlaylistSeedElo(position = pos, totalInPlaylist = totalFavAlbums)
+                        val cleanTitle = agg?.displayTitle
+                            ?: FavoriteEntityNormalizer.stripEditionSuffixes(repTrack.albumName)
+                                .ifBlank { repTrack.albumName }
+                        val artistLabel = agg?.albumArtist
+                            ?: FavoriteEntityNormalizer.resolveAlbumArtist(repTrack)
+                        val art = agg?.artworkUrl ?: repTrack.albumImageUrl
+                        val created = FavoriteEntityElo(
+                            entityKey = key,
+                            entityType = FavoriteEntityType.ALBUM.dbValue,
+                            displayName = cleanTitle,
+                            subtitle = artistLabel,
+                            artworkUrl = art,
+                            inPlaylist = true,
+                            playlistPosition = pos,
+                            representativeTrackId = repTrack.id,
+                            representativeTrackUri = repTrack.uri,
+                            representativeTrackTitle = repTrack.name,
+                            elo = seedElo,
+                            ratingDeviation = FavoriteEntityElo.DEFAULT_RATING_DEVIATION,
+                            baseElo = seedElo,
+                            matchCount = 0,
+                            rankedSongCount = agg?.tracks?.size ?: 0,
+                            totalAlbumTracks = resolvedTotalTracks,
+                            avgSongElo = agg?.metrics?.avgSongElo ?: seedElo,
+                            updatedAt = nowMs,
+                        )
+                        addedToPlaylist += 1
+                        projectedAlbumsByKey[key] = created
+                        upsertsByKey[key] = created
+                    }
+                }
+
+                // Albums removed from the Favorite Albums playlist
+                for (existing in existingAlbumsByKey.values) {
+                    if (!existing.inPlaylist || existing.entityKey in seenFavAlbumKeys) continue
+                    albumHandledKeys.add(existing.entityKey)
+                    removedFromPlaylist += 1
+                    val agg = albumAggByKey[existing.entityKey]
+                    val songCount = agg?.tracks?.size ?: 0
+                    if (songCount == 0 && existing.matchCount == 0) {
+                        projectedAlbumsByKey.remove(existing.entityKey)
+                        keysToDelete.add(existing.entityKey)
+                    } else {
+                        val demoted = existing.copy(
+                            inPlaylist = false,
+                            playlistPosition = null,
+                            representativeTrackId = null,
+                            representativeTrackUri = null,
+                            representativeTrackTitle = null,
+                            rankedSongCount = songCount,
+                            totalAlbumTracks = agg?.metrics?.totalAlbumTracks ?: existing.totalAlbumTracks,
+                            avgSongElo = agg?.metrics?.avgSongElo ?: existing.avgSongElo,
+                            artworkUrl = existing.artworkUrl?.takeIf { it.isNotBlank() } ?: agg?.artworkUrl,
+                            updatedAt = nowMs,
+                        )
+                        projectedAlbumsByKey[existing.entityKey] = demoted
+                        upsertsByKey[existing.entityKey] = demoted
+                    }
+                }
+            }
+
+            // Add newly qualifying library album candidates & refresh non-playlist album stats
+            for ((key, agg) in albumAggByKey) {
+                val existing = projectedAlbumsByKey[key]
+                if (existing == null) {
+                    if (agg.tracks.size < clean.minSongsForAlbum) continue
+                    val seedElo = computeCandidateSeedEloFromScore(agg.metrics.score)
+                    val candidate = FavoriteEntityElo(
+                        entityKey = key,
+                        entityType = FavoriteEntityType.ALBUM.dbValue,
+                        displayName = agg.displayTitle,
+                        subtitle = agg.albumArtist,
+                        artworkUrl = agg.artworkUrl,
+                        inPlaylist = false,
+                        playlistPosition = null,
+                        representativeTrackId = null,
+                        representativeTrackUri = null,
+                        representativeTrackTitle = null,
+                        elo = seedElo,
+                        ratingDeviation = FavoriteEntityElo.CANDIDATE_RATING_DEVIATION,
+                        baseElo = seedElo,
+                        matchCount = 0,
+                        rankedSongCount = agg.tracks.size,
+                        totalAlbumTracks = agg.metrics.totalAlbumTracks,
+                        avgSongElo = agg.metrics.avgSongElo,
+                        updatedAt = nowMs,
+                    )
+                    candidatesAdded += 1
+                    projectedAlbumsByKey[key] = candidate
+                    upsertsByKey[key] = candidate
+                } else if (key !in albumHandledKeys) {
+                    val nextTotal = agg.metrics.totalAlbumTracks ?: existing.totalAlbumTracks
+                    val nextArt = existing.artworkUrl?.takeIf { it.isNotBlank() } ?: agg.artworkUrl
+                    val changed = existing.rankedSongCount != agg.tracks.size ||
+                        existing.totalAlbumTracks != nextTotal ||
+                        kotlin.math.abs(existing.avgSongElo - agg.metrics.avgSongElo) > 0.01 ||
+                        existing.artworkUrl != nextArt
+                    if (changed) {
+                        val refreshed = existing.copy(
+                            rankedSongCount = agg.tracks.size,
+                            totalAlbumTracks = nextTotal,
+                            avgSongElo = agg.metrics.avgSongElo,
+                            artworkUrl = nextArt,
+                            updatedAt = nowMs,
+                        )
+                        projectedAlbumsByKey[key] = refreshed
+                        upsertsByKey[key] = refreshed
+                    }
+                }
+            }
+
+            // 4. Compute dynamic artist artwork & top album titles from projected albums
+            val projectedAlbums = projectedAlbumsByKey.values.toList()
+            val bestArtByArtistKey = computeBestArtistArtworkMap(projectedAlbums, libraryTracks)
+            val topAlbumTitleByArtistKey = computeTopAlbumTitleByArtist(projectedAlbums)
+
+            // 5. Reconcile Artists
+            val projectedArtistsByKey = LinkedHashMap(existingArtistsByKey)
+            val artistHandledKeys = HashSet<String>()
+
+            if (favoriteArtistPlaylistTracks != null) {
+                val uniqueFavArtists = mutableListOf<Triple<String, String, NormalizedTrack>>()
+                val seenFavArtistKeys = HashSet<String>()
+                for (track in favoriteArtistPlaylistTracks) {
+                    val primaryArtist = FavoriteEntityNormalizer.extractCreditedArtists(track).firstOrNull()
+                        ?: continue
+                    val key = FavoriteEntityNormalizer.canonicalArtistKey(primaryArtist)
+                    if (seenFavArtistKeys.add(key)) {
+                        uniqueFavArtists.add(Triple(key, primaryArtist, track))
+                    }
+                }
+                val totalFavArtists = uniqueFavArtists.size
+                uniqueFavArtists.forEachIndexed { pos, (key, rawName, repTrack) ->
+                    artistHandledKeys.add(key)
+                    val agg = artistAggByKey[key]
+                    val existing = existingArtistsByKey[key]
+                    val dynamicArt = bestArtByArtistKey[key] ?: repTrack.albumImageUrl
+                    val topAlbumSubtitle = topAlbumTitleByArtistKey[key]
+                        ?.let { "Top album: $it" }
+                        ?: repTrack.albumName.takeIf { it.isNotBlank() }?.let { "Via $it" }
+                        ?: ""
+                    if (existing != null) {
+                        if (!existing.inPlaylist) {
+                            addedToPlaylist += 1
+                        } else if (existing.playlistPosition != pos) {
+                            positionsUpdated += 1
+                        }
+                        val nextRankedCount = agg?.tracks?.size ?: existing.rankedSongCount
+                        val nextAvg = agg?.metrics?.avgSongElo ?: existing.avgSongElo
+                        val nextArt = dynamicArt ?: existing.artworkUrl
+                        val nextSubtitle = topAlbumTitleByArtistKey[key]?.let { "Top album: $it" }
+                            ?: existing.subtitle.ifBlank { topAlbumSubtitle }
+                        val changed = !existing.inPlaylist ||
+                            existing.playlistPosition != pos ||
+                            existing.representativeTrackId != repTrack.id ||
+                            existing.representativeTrackUri != repTrack.uri ||
+                            existing.representativeTrackTitle != repTrack.name ||
+                            existing.rankedSongCount != nextRankedCount ||
+                            kotlin.math.abs(existing.avgSongElo - nextAvg) > 0.01 ||
+                            existing.artworkUrl != nextArt ||
+                            existing.subtitle != nextSubtitle
+                        val updated = existing.copy(
+                            inPlaylist = true,
+                            playlistPosition = pos,
+                            representativeTrackId = repTrack.id,
+                            representativeTrackUri = repTrack.uri,
+                            representativeTrackTitle = repTrack.name,
+                            rankedSongCount = nextRankedCount,
+                            avgSongElo = nextAvg,
+                            artworkUrl = nextArt,
+                            subtitle = nextSubtitle,
+                            updatedAt = if (changed) nowMs else existing.updatedAt,
+                        )
+                        projectedArtistsByKey[key] = updated
+                        if (changed) upsertsByKey[key] = updated
+                    } else {
+                        val seedElo = computePlaylistSeedElo(position = pos, totalInPlaylist = totalFavArtists)
+                        val displayName = agg?.displayName ?: rawName
+                        val created = FavoriteEntityElo(
+                            entityKey = key,
+                            entityType = FavoriteEntityType.ARTIST.dbValue,
+                            displayName = displayName,
+                            subtitle = topAlbumSubtitle,
+                            artworkUrl = dynamicArt,
+                            inPlaylist = true,
+                            playlistPosition = pos,
+                            representativeTrackId = repTrack.id,
+                            representativeTrackUri = repTrack.uri,
+                            representativeTrackTitle = repTrack.name,
+                            elo = seedElo,
+                            ratingDeviation = FavoriteEntityElo.DEFAULT_RATING_DEVIATION,
+                            baseElo = seedElo,
+                            matchCount = 0,
+                            rankedSongCount = agg?.tracks?.size ?: 0,
+                            totalAlbumTracks = null,
+                            avgSongElo = agg?.metrics?.avgSongElo ?: seedElo,
+                            updatedAt = nowMs,
+                        )
+                        addedToPlaylist += 1
+                        projectedArtistsByKey[key] = created
+                        upsertsByKey[key] = created
+                    }
+                }
+
+                // Artists removed from the Favorite Artists playlist
+                for (existing in existingArtistsByKey.values) {
+                    if (!existing.inPlaylist || existing.entityKey in seenFavArtistKeys) continue
+                    artistHandledKeys.add(existing.entityKey)
+                    removedFromPlaylist += 1
+                    val agg = artistAggByKey[existing.entityKey]
+                    val songCount = agg?.tracks?.size ?: 0
+                    if (songCount == 0 && existing.matchCount == 0) {
+                        projectedArtistsByKey.remove(existing.entityKey)
+                        keysToDelete.add(existing.entityKey)
+                    } else {
+                        val nextArt = bestArtByArtistKey[existing.entityKey] ?: existing.artworkUrl
+                        val nextSubtitle = topAlbumTitleByArtistKey[existing.entityKey]
+                            ?.let { "Top album: $it" }
+                            ?: existing.subtitle
+                        val demoted = existing.copy(
+                            inPlaylist = false,
+                            playlistPosition = null,
+                            representativeTrackId = null,
+                            representativeTrackUri = null,
+                            representativeTrackTitle = null,
+                            rankedSongCount = songCount,
+                            avgSongElo = agg?.metrics?.avgSongElo ?: existing.avgSongElo,
+                            artworkUrl = nextArt,
+                            subtitle = nextSubtitle,
+                            updatedAt = nowMs,
+                        )
+                        projectedArtistsByKey[existing.entityKey] = demoted
+                        upsertsByKey[existing.entityKey] = demoted
+                    }
+                }
+            }
+
+            // Add newly qualifying library artist candidates & refresh non-playlist artist stats
+            for ((key, agg) in artistAggByKey) {
+                val existing = projectedArtistsByKey[key]
+                if (existing == null) {
+                    if (agg.tracks.size < clean.minSongsForArtist) continue
+                    val seedElo = computeCandidateSeedEloFromScore(agg.metrics.score)
+                    val dynamicArt = bestArtByArtistKey[key]
+                    val topAlbumSubtitle = topAlbumTitleByArtistKey[key]?.let { "Top album: $it" } ?: ""
+                    val candidate = FavoriteEntityElo(
+                        entityKey = key,
+                        entityType = FavoriteEntityType.ARTIST.dbValue,
+                        displayName = agg.displayName,
+                        subtitle = topAlbumSubtitle,
+                        artworkUrl = dynamicArt,
+                        inPlaylist = false,
+                        playlistPosition = null,
+                        representativeTrackId = null,
+                        representativeTrackUri = null,
+                        representativeTrackTitle = null,
+                        elo = seedElo,
+                        ratingDeviation = FavoriteEntityElo.CANDIDATE_RATING_DEVIATION,
+                        baseElo = seedElo,
+                        matchCount = 0,
+                        rankedSongCount = agg.tracks.size,
+                        totalAlbumTracks = null,
+                        avgSongElo = agg.metrics.avgSongElo,
+                        updatedAt = nowMs,
+                    )
+                    candidatesAdded += 1
+                    projectedArtistsByKey[key] = candidate
+                    upsertsByKey[key] = candidate
+                } else if (key !in artistHandledKeys) {
+                    val nextArt = bestArtByArtistKey[key] ?: existing.artworkUrl
+                    val nextSubtitle = topAlbumTitleByArtistKey[key]?.let { "Top album: $it" } ?: existing.subtitle
+                    val changed = existing.rankedSongCount != agg.tracks.size ||
+                        kotlin.math.abs(existing.avgSongElo - agg.metrics.avgSongElo) > 0.01 ||
+                        existing.artworkUrl != nextArt ||
+                        existing.subtitle != nextSubtitle
+                    if (changed) {
+                        val refreshed = existing.copy(
+                            rankedSongCount = agg.tracks.size,
+                            avgSongElo = agg.metrics.avgSongElo,
+                            artworkUrl = nextArt,
+                            subtitle = nextSubtitle,
+                            updatedAt = nowMs,
+                        )
+                        projectedArtistsByKey[key] = refreshed
+                        upsertsByKey[key] = refreshed
+                    }
+                }
+            }
+
+            return FavoritePlaylistSyncPlan(
+                toUpsert = upsertsByKey.values.toList(),
+                keysToDelete = keysToDelete.toList(),
+                addedToPlaylist = addedToPlaylist,
+                removedFromPlaylist = removedFromPlaylist,
+                positionsUpdated = positionsUpdated,
+                candidatesAdded = candidatesAdded,
             )
         }
     }

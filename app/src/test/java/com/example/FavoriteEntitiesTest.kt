@@ -1202,5 +1202,218 @@ class FavoriteEntitiesTest {
         }
         assertEquals(12, EntityScoreCalculator.resolveTotalAlbumTracks(resolvedToStandard))
     }
+
+    @Test
+    fun favoritePlaylistSyncPreservesEloAcrossAdditionsRemovalsReordersAndNullPlaylists() {
+        val config = FavoriteEntitiesConfig(minSongsForAlbum = 2, minSongsForArtist = 2)
+        val keptKey = FavoriteEntityNormalizer.canonicalAlbumKey("Band A", "Alpha LP")
+        val movedKey = FavoriteEntityNormalizer.canonicalAlbumKey("Band B", "Beta LP")
+        val removedWithSongsKey = FavoriteEntityNormalizer.canonicalAlbumKey("Band C", "Gamma LP")
+        val removedZeroKey = FavoriteEntityNormalizer.canonicalAlbumKey("Band D", "Delta LP")
+        val promotedCandidateKey = FavoriteEntityNormalizer.canonicalAlbumKey("Band E", "Epsilon LP")
+        val brandNewKey = FavoriteEntityNormalizer.canonicalAlbumKey("Band F", "Zeta LP")
+
+        val keptArtistKey = FavoriteEntityNormalizer.canonicalArtistKey("Band A")
+        val removedArtistKey = FavoriteEntityNormalizer.canonicalArtistKey("Band D")
+
+        val existingEntities = listOf(
+            FavoriteEntityElo(
+                entityKey = keptKey,
+                entityType = FavoriteEntityType.ALBUM.dbValue,
+                displayName = "Alpha LP",
+                subtitle = "Band A",
+                inPlaylist = true,
+                playlistPosition = 0,
+                representativeTrackId = "a1",
+                elo = 1842.5,
+                ratingDeviation = 95.0,
+                baseElo = 1800.0,
+                matchCount = 14,
+                rankedSongCount = 2,
+                totalAlbumTracks = 10,
+                avgSongElo = 1710.0,
+                updatedAt = 100L,
+            ),
+            FavoriteEntityElo(
+                entityKey = movedKey,
+                entityType = FavoriteEntityType.ALBUM.dbValue,
+                displayName = "Beta LP",
+                subtitle = "Band B",
+                inPlaylist = true,
+                playlistPosition = 1,
+                representativeTrackId = "b1",
+                elo = 1765.0,
+                ratingDeviation = 110.0,
+                baseElo = 1750.0,
+                matchCount = 8,
+                rankedSongCount = 2,
+                totalAlbumTracks = 10,
+                avgSongElo = 1650.0,
+                updatedAt = 100L,
+            ),
+            FavoriteEntityElo(
+                entityKey = removedWithSongsKey,
+                entityType = FavoriteEntityType.ALBUM.dbValue,
+                displayName = "Gamma LP",
+                subtitle = "Band C",
+                inPlaylist = true,
+                playlistPosition = 2,
+                representativeTrackId = "c1",
+                elo = 1690.0,
+                ratingDeviation = 125.0,
+                baseElo = 1700.0,
+                matchCount = 5,
+                rankedSongCount = 2,
+                totalAlbumTracks = 10,
+                avgSongElo = 1600.0,
+                updatedAt = 100L,
+            ),
+            FavoriteEntityElo(
+                entityKey = removedZeroKey,
+                entityType = FavoriteEntityType.ALBUM.dbValue,
+                displayName = "Delta LP",
+                subtitle = "Band D",
+                inPlaylist = true,
+                playlistPosition = 3,
+                representativeTrackId = "d1",
+                elo = 1600.0,
+                ratingDeviation = 150.0,
+                baseElo = 1600.0,
+                matchCount = 0,
+                rankedSongCount = 0,
+                totalAlbumTracks = 10,
+                avgSongElo = 1600.0,
+                updatedAt = 100L,
+            ),
+            FavoriteEntityElo(
+                entityKey = promotedCandidateKey,
+                entityType = FavoriteEntityType.ALBUM.dbValue,
+                displayName = "Epsilon LP",
+                subtitle = "Band E",
+                inPlaylist = false,
+                playlistPosition = null,
+                elo = 1599.0,
+                ratingDeviation = 140.0,
+                baseElo = 1520.0,
+                matchCount = 6,
+                rankedSongCount = 2,
+                totalAlbumTracks = 10,
+                avgSongElo = 1620.0,
+                updatedAt = 100L,
+            ),
+            FavoriteEntityElo(
+                entityKey = keptArtistKey,
+                entityType = FavoriteEntityType.ARTIST.dbValue,
+                displayName = "Band A",
+                inPlaylist = true,
+                playlistPosition = 0,
+                representativeTrackId = "a1",
+                elo = 1888.0,
+                ratingDeviation = 88.0,
+                baseElo = 1800.0,
+                matchCount = 20,
+                rankedSongCount = 2,
+                avgSongElo = 1710.0,
+                updatedAt = 100L,
+            ),
+            FavoriteEntityElo(
+                entityKey = removedArtistKey,
+                entityType = FavoriteEntityType.ARTIST.dbValue,
+                displayName = "Band D",
+                inPlaylist = true,
+                playlistPosition = 1,
+                representativeTrackId = "d1",
+                elo = 1650.0,
+                ratingDeviation = 150.0,
+                baseElo = 1650.0,
+                matchCount = 0,
+                rankedSongCount = 0,
+                avgSongElo = 1650.0,
+                updatedAt = 100L,
+            ),
+        )
+
+        val libraryTracks = listOf(
+            makeTrack("a1", "A1", listOf("Band A"), "Alpha LP", elo = 1720.0, albumTotalTracks = 10),
+            makeTrack("a2", "A2", listOf("Band A"), "Alpha LP", elo = 1700.0, albumTotalTracks = 10),
+            makeTrack("b1", "B1", listOf("Band B"), "Beta LP", elo = 1660.0, albumTotalTracks = 10),
+            makeTrack("b2", "B2", listOf("Band B"), "Beta LP", elo = 1640.0, albumTotalTracks = 10),
+            makeTrack("c1", "C1", listOf("Band C"), "Gamma LP", elo = 1610.0, albumTotalTracks = 10),
+            makeTrack("c2", "C2", listOf("Band C"), "Gamma LP", elo = 1590.0, albumTotalTracks = 10),
+            makeTrack("e1", "E1", listOf("Band E"), "Epsilon LP", elo = 1630.0, albumTotalTracks = 10),
+            makeTrack("e2", "E2", listOf("Band E"), "Epsilon LP", elo = 1610.0, albumTotalTracks = 10),
+        )
+
+        // New Favorite Albums playlist: Beta moved to #0, Alpha moved to #1, Epsilon promoted to #2, Zeta newly added at #3.
+        // Gamma & Delta were removed from the playlist.
+        val updatedAlbumPlaylist = listOf(
+            makePlaylistTrack("b2", "B2", listOf("Band B"), "Beta LP"),
+            makePlaylistTrack("a1", "A1", listOf("Band A"), "Alpha LP"),
+            makePlaylistTrack("e1", "E1", listOf("Band E"), "Epsilon LP"),
+            makePlaylistTrack("f1", "F1", listOf("Band F"), "Zeta LP"),
+        )
+
+        // Pass null for favoriteArtistPlaylistTracks -> existing in-playlist artists must NOT be demoted or deleted!
+        val plan = FavoriteEntitySeedingEngine.computeFavoritePlaylistSync(
+            existingEntities = existingEntities,
+            libraryTracks = libraryTracks,
+            favoriteAlbumPlaylistTracks = updatedAlbumPlaylist,
+            favoriteArtistPlaylistTracks = null,
+            config = config,
+            nowMs = 9999L,
+        )
+
+        val upsertedByKey = plan.toUpsert.associateBy { it.entityKey }
+
+        // Alpha & Beta moved positions -> exact Elo, RD, baseElo, and matchCount preserved!
+        val alpha = upsertedByKey[keptKey]!!
+        assertEquals(1842.5, alpha.elo, 0.001)
+        assertEquals(95.0, alpha.ratingDeviation, 0.001)
+        assertEquals(1800.0, alpha.baseElo, 0.001)
+        assertEquals(14, alpha.matchCount)
+        assertTrue(alpha.inPlaylist)
+        assertEquals(1, alpha.playlistPosition)
+
+        val beta = upsertedByKey[movedKey]!!
+        assertEquals(1765.0, beta.elo, 0.001)
+        assertEquals(110.0, beta.ratingDeviation, 0.001)
+        assertEquals(8, beta.matchCount)
+        assertEquals(0, beta.playlistPosition)
+        assertEquals("b2", beta.representativeTrackId)
+
+        // Epsilon promoted from Candidate -> inPlaylist = true, exact Elo & matchCount preserved!
+        val epsilon = upsertedByKey[promotedCandidateKey]!!
+        assertTrue(epsilon.inPlaylist)
+        assertEquals(2, epsilon.playlistPosition)
+        assertEquals(1599.0, epsilon.elo, 0.001)
+        assertEquals(140.0, epsilon.ratingDeviation, 0.001)
+        assertEquals(6, epsilon.matchCount)
+
+        // Zeta is brand new -> added inPlaylist = true at position 3
+        val zeta = upsertedByKey[brandNewKey]!!
+        assertTrue(zeta.inPlaylist)
+        assertEquals(3, zeta.playlistPosition)
+        assertEquals(0, zeta.matchCount)
+
+        // Gamma removed from playlist but has library songs & matches -> demoted with Elo preserved!
+        val gamma = upsertedByKey[removedWithSongsKey]!!
+        assertFalse(gamma.inPlaylist)
+        assertNull(gamma.playlistPosition)
+        assertEquals(1690.0, gamma.elo, 0.001)
+        assertEquals(125.0, gamma.ratingDeviation, 0.001)
+        assertEquals(5, gamma.matchCount)
+
+        // Delta removed from playlist with 0 songs & 0 matches -> queued for deletion
+        assertTrue(removedZeroKey in plan.keysToDelete)
+        assertFalse(removedWithSongsKey in plan.keysToDelete)
+
+        // Artists playlist was null -> Band D (0 songs, 0 matches) must NOT be deleted or demoted!
+        assertFalse(removedArtistKey in plan.keysToDelete)
+        assertFalse(keptArtistKey in plan.keysToDelete)
+
+        assertEquals(2, plan.addedToPlaylist) // Epsilon promoted + Zeta new
+        assertEquals(2, plan.removedFromPlaylist) // Gamma + Delta
+        assertEquals(2, plan.positionsUpdated) // Alpha + Beta
+    }
 }
 

@@ -23,13 +23,13 @@ object VersionDuplicateDetector {
 
     // Keywords indicating a genuinely different musical recording (must never be stripped as packaging)
     private val DIFFERENT_RECORDING_KEYWORDS = Regex(
-        """\b(live|concert|unplugged|tiny\s+desk|tour|acoustic|stripped|remix|mix|vip|dub|club|demo|sessions?|bbc|instrumental|karaoke|a\s*cappella|acapella|orchestral|symphonic|piano\s+version|extended|radio\s+edit|sped\s+up|slowed|reverb|chopped|alt(?:ernate)?\s+version|commentary|cover|tribute|re-?recorded|taylor['’]s\s+version)\b""",
+        """\b(live|concert|unplugged|tiny\s+desk|tour|acoustic|stripped|remix|mix|vip|dub|club|demo|sessions?|bbc|instrumental|karaoke|a\s*cappella|acapella|orchestral|symphonic|piano\s+version|extended|radio\s+edit|sped\s+up|slowed|reverb|chopped|alt(?:ernate)?\s+version|commentary|cover|tribute|re-?recorded|taylor['’]s\s+version|(?:chinese|mandarin|cantonese|japanese|korean|english|spanish|french)\s+ver(?:sion)?\.?)\b""",
         RegexOption.IGNORE_CASE,
     )
 
     // Packaging-only descriptors safe to strip when normalizing base title
     private val PACKAGING_ONLY_REGEX = Regex(
-        """\b(remaster(?:ed)?(?:\s+\d{4})?|\d{4}\s+remaster(?:ed)?|single\s+version|album\s+version|explicit|clean|bonus\s+track|deluxe(?:\s+edition)?|anniversary(?:\s+edition)?|mono|stereo|(?:feat|ft)\.?\s+.+)\b""",
+        """\b(remaster(?:ed)?(?:\s+\d{4})?|\d{4}\s+remaster(?:ed)?|single\s+version|album\s+version|original(?:\s+(?:version|mix))?|explicit|clean|bonus\s+track|deluxe(?:\s+edition)?|anniversary(?:\s+edition)?|mono|stereo|(?:feat|ft)\.?\s+.+)\b""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -43,6 +43,11 @@ object VersionDuplicateDetector {
         "edit" to Regex("""\bextended\b|\bradio\s+edit\b|\bsped\s+up\b|\bslowed\b|\breverb\b|\bchopped\b""", RegexOption.IGNORE_CASE),
         "alternate" to Regex("""\balt(?:ernate)?\s+version\b|\bcommentary\b|\bcover\b|\btribute\b""", RegexOption.IGNORE_CASE),
         "rerecorded" to Regex("""\bre-?recorded\b|\btaylor['’]s\s+version\b""", RegexOption.IGNORE_CASE),
+        "lang_zh" to Regex("""\b(?:chinese|mandarin|cantonese)\s+ver(?:sion)?\.?\b""", RegexOption.IGNORE_CASE),
+        "lang_ja" to Regex("""\bjapanese\s+ver(?:sion)?\.?\b""", RegexOption.IGNORE_CASE),
+        "lang_ko" to Regex("""\bkorean\s+ver(?:sion)?\.?\b""", RegexOption.IGNORE_CASE),
+        "lang_en" to Regex("""\benglish\s+ver(?:sion)?\.?\b""", RegexOption.IGNORE_CASE),
+        "lang_es" to Regex("""\bspanish\s+ver(?:sion)?\.?\b""", RegexOption.IGNORE_CASE),
     )
 
     private val ALBUM_LIVE_REGEX = Regex(
@@ -325,6 +330,48 @@ object VersionDuplicateDetector {
         val lower = working.lowercase(Locale.US)
         val cleaned = NON_ALNUM_REGEX.replace(lower, " ")
         return MULTI_SPACE_REGEX.replace(cleaned, " ").trim()
+    }
+
+    /**
+     * Checks whether two track titles refer to the same base song, including bilingual dual-script
+     * parentheticals common in K-pop/J-pop/C-pop catalogs (e.g. `"Touch"` matching `"Touch (터치)"`
+     * or `"터치 (Touch)"`), while strictly keeping distinct language versions (`Chinese Ver.`) and
+     * recording variants (`Remix`, `Live`, `Acoustic`) separate.
+     */
+    internal fun titlesMatch(titleA: String, titleB: String): Boolean {
+        val baseA = normalizeBaseTitle(titleA)
+        val baseB = normalizeBaseTitle(titleB)
+        if (baseA.isEmpty() || baseB.isEmpty()) return false
+        if (baseA == baseB) return true
+        val aliasesA = extractBilingualTitleAliases(titleA, baseA)
+        val aliasesB = extractBilingualTitleAliases(titleB, baseB)
+        return aliasesA.any { it in aliasesB }
+    }
+
+    internal fun extractBilingualTitleAliases(title: String, baseNorm: String = normalizeBaseTitle(title)): Set<String> {
+        val aliases = LinkedHashSet<String>(3)
+        if (baseNorm.isNotEmpty()) aliases.add(baseNorm)
+        val stripped = stripDiacritics(title).trim()
+        val match = PAREN_BLOCK_REGEX.find(stripped) ?: return aliases
+        val inside = match.groupValues[1].trim()
+        if (inside.isEmpty() || DIFFERENT_RECORDING_KEYWORDS.containsMatchIn(inside)) return aliases
+        val outside = (stripped.substring(0, match.range.first) + " " + stripped.substring(match.range.last + 1)).trim()
+        if (outside.isEmpty()) return aliases
+
+        val outsideHasLatin = outside.any { it in 'a'..'z' || it in 'A'..'Z' }
+        val outsideHasNonLatin = outside.any { Character.isLetter(it) && it !in 'a'..'z' && it !in 'A'..'Z' }
+        val insideHasLatin = inside.any { it in 'a'..'z' || it in 'A'..'Z' }
+        val insideHasNonLatin = inside.any { Character.isLetter(it) && it !in 'a'..'z' && it !in 'A'..'Z' }
+
+        val isCrossScriptPair = (outsideHasLatin && !outsideHasNonLatin && insideHasNonLatin && !insideHasLatin) ||
+            (outsideHasNonLatin && !outsideHasLatin && insideHasLatin && !insideHasNonLatin)
+        if (isCrossScriptPair) {
+            val normOut = normalizeBaseTitle(outside)
+            val normIn = normalizeBaseTitle(inside)
+            if (normOut.isNotEmpty()) aliases.add(normOut)
+            if (normIn.isNotEmpty()) aliases.add(normIn)
+        }
+        return aliases
     }
 
     internal fun extractVariantSignature(title: String, albumName: String): String {

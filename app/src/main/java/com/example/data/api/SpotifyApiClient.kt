@@ -383,8 +383,11 @@ class SpotifyApiClient(
             onRateLimitWait = onRateLimitWait,
             parse = { albumTracksAdapter.fromJson(it) },
         )
-        val total = dto.total?.takeIf { it > 0 } ?: parentAlbumTrack.albumTotalTracks
-        return dto.items.orEmpty().mapNotNull { raw ->
+        val items = dto.items.orEmpty()
+        val total = dto.total?.takeIf { it > 0 }
+            ?: parentAlbumTrack.albumTotalTracks?.takeIf { it > 0 }
+            ?: items.size.takeIf { it > 0 }
+        return items.mapNotNull { raw ->
             val base = normalizeTrackDto(raw) ?: return@mapNotNull null
             base.copy(
                 albumId = cleanId,

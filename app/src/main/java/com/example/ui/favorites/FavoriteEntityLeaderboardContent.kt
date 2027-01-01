@@ -139,6 +139,7 @@ fun FavoriteEntityLeaderboardContent(
     onOpenSuggestions: () -> Unit,
     onOpenReorder: () -> Unit,
     onSeedFavoritesOnly: () -> Unit,
+    onSyncFavoritePlaylists: () -> Unit = {},
     onManualAddCandidate: (FavoriteEntityElo) -> Unit,
     onNavigateToSettings: () -> Unit,
     onReconnectSpotify: () -> Unit,
@@ -442,17 +443,17 @@ fun FavoriteEntityLeaderboardContent(
                         }
 
                         OutlinedButton(
-                            onClick = onSeedFavoritesOnly,
+                            onClick = onSyncFavoritePlaylists,
                             enabled = !state.isSeeding && !isDbFrozen,
                             border = BorderStroke(1.dp, studio.borderStrong),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .height(48.dp)
-                                .testTag("entity_leaderboard_reseed_${entityType.name.lowercase()}"),
+                                .testTag("entity_leaderboard_sync_${entityType.name.lowercase()}"),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Refresh,
-                                contentDescription = "Re-seed ${entityType.pluralLabel}",
+                                contentDescription = "Sync Favorite ${entityType.pluralLabel} Playlist",
                                 modifier = Modifier.size(16.dp),
                             )
                         }

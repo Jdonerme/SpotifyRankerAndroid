@@ -120,8 +120,6 @@ fun RankingsScreen(
     val favoriteSearchQuery by favoriteEntitiesViewModel.leaderboardSearchState.collectAsStateWithLifecycle()
     val studio = LocalStudioColors.current
     var lastHandledSubViewResetEpoch by rememberSaveable { mutableLongStateOf(resetToTopEpoch) }
-    var showReseedDialog by remember { mutableStateOf(false) }
-    var preserveHistoryChecked by remember { mutableStateOf(true) }
     var alsoSeedFavoritesChecked by remember { mutableStateOf(true) }
     var detailTrackRow by remember { mutableStateOf<RankedTrackRow?>(null) }
     val triggerLibrarySync = rememberSyncActionWithNotificationPermission { viewModel.checkLibrarySync() }
@@ -279,94 +277,6 @@ fun RankingsScreen(
             onStageSwap = { viewModel.stageLiveVersionSwap(it) },
             onRetry = { viewModel.findLiveVersionsForTrack(lookup.track) },
             onDismiss = { viewModel.dismissLiveVersionLookup() },
-        )
-    }
-
-    if (showReseedDialog) {
-        AlertDialog(
-            onDismissRequest = { showReseedDialog = false },
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = {
-                Text(
-                    text = if (state.allTrackCount == 0) "Seed Elo Database?" else "Re-Seed Elo Database?",
-                    style = MaterialTheme.typography.titleLarge,
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = when {
-                            isSinglePlaylistMode && isMockMode ->
-                                "Seeds your mock single playlist (0 API calls) using your selected Single-Playlist seed style (Playlist Order: 2000 → 1600, pre-calibrated RD 120 / 15m; Neutral: 1500, RD 200 / 0m)."
-                            isSinglePlaylistMode ->
-                                "Fetches your configured single playlist using your selected seed style (Neutral 1500 / RD 200 or Playlist Order 2000 → 1600 / pre-calibrated RD 120, 15m)."
-                            isMockMode ->
-                                "Uses deterministic Offline Mock Dev Mode playlists (0 API calls) for your ${state.settings.tierCount}-tier setup and ${state.settings.modifierRules.size} modifier rule(s). Tier 1 seeds 2000 → 1600 pre-calibrated (RD 120, 15m); Tiers 2–${state.settings.tierCount} start at RD 200, 0m."
-                            else ->
-                                "Fetches Tiers 1–${state.settings.tierCount} and ${state.settings.modifierRules.size} modifier rule(s) to compute fresh baseline Elo ratings. Tier 1 seeds 2000 → 1600 pre-calibrated (RD 120, 15m); Tiers 2–${state.settings.tierCount} start at RD 200, 0m."
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (state.allTrackCount > 0) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Checkbox(
-                                checked = preserveHistoryChecked,
-                                onCheckedChange = { preserveHistoryChecked = it },
-                                modifier = Modifier.testTag("reseed_preserve_history_checkbox"),
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Preserve listening history (PlayEvent & sessions)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Checkbox(
-                            checked = alsoSeedFavoritesChecked,
-                            onCheckedChange = { alsoSeedFavoritesChecked = it },
-                            modifier = Modifier.testTag("reseed_also_favorites_checkbox"),
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Also seed Favorite Albums & Artists together",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showReseedDialog = false
-                        viewModel.seedEloDatabase(
-                            wipeHistory = !preserveHistoryChecked,
-                            alsoSeedFavorites = alsoSeedFavoritesChecked,
-                        )
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = studio.emerald,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                    ),
-                    modifier = Modifier.testTag("confirm_seed_elo_button"),
-                ) {
-                    Text("Seed Database")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showReseedDialog = false }) {
-                    Text("Cancel")
-                }
-            },
         )
     }
 
@@ -601,6 +511,7 @@ fun RankingsScreen(
                     onOpenSuggestions = { favoriteEntitiesViewModel.openSuggestionsView() },
                     onOpenReorder = { favoriteEntitiesViewModel.openReorderView(activeEntityType) },
                     onSeedFavoritesOnly = { favoriteEntitiesViewModel.seedFavoritesOnly(wipeEntityLogs = false) },
+                    onSyncFavoritePlaylists = { favoriteEntitiesViewModel.syncFavoritePlaylists() },
                     onManualAddCandidate = { favoriteEntitiesViewModel.manualAddCandidateToPlaylist(it) },
                     onNavigateToSettings = onNavigateToSettings,
                     onReconnectSpotify = onReconnectSpotify,
@@ -746,29 +657,6 @@ fun RankingsScreen(
                                     )
                                 }
                             }
-                            OutlinedButton(
-                                onClick = {
-                                    preserveHistoryChecked = true
-                                    showReseedDialog = true
-                                },
-                                enabled = !state.isSeeding && !librarySyncState.isChecking && !isDbFrozen,
-                                border = BorderStroke(1.dp, if (isDbFrozen) studio.amber.copy(alpha = 0.5f) else studio.borderStrong),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("rankings_reseed_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Re-Seed",
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                            }
                         }
                     }
                 }
@@ -870,7 +758,6 @@ fun RankingsScreen(
                         modifierRuleCount = state.settings.modifierRules.size,
                         seedStyle = state.settings.singlePlaylistSeedStyle,
                         onSeed = {
-                            preserveHistoryChecked = true
                             viewModel.seedEloDatabase(
                                 wipeHistory = false,
                                 alsoSeedFavorites = alsoSeedFavoritesChecked,

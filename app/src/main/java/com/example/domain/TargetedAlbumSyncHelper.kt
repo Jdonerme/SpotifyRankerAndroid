@@ -272,6 +272,8 @@ class TargetedAlbumSyncHelper(
         for (t in albumLibraryTracks) {
             albumPool.add(with(upgradeEngine) { t.toNormalizedTrack() })
         }
+        var fetchedTrackCount = 0
+        var fetchErrorMessage: String? = null
         if (targetAlbumId != null && targetParentTrack != null && !settings.mockDevModeEnabled && !accessToken.isNullOrBlank()) {
             runCatching {
                 delay(SingleToAlbumUpgradeEngine.SEARCH_PACE_DELAY_MS)
@@ -282,15 +284,75 @@ class TargetedAlbumSyncHelper(
                     parentAlbumTrack = targetParentTrack,
                 )
             }.onSuccess { fetched ->
+                fetchedTrackCount = fetched.size
                 albumPool.addAll(fetched)
+            }.onFailure { err ->
+                fetchErrorMessage = err.message
             }
         }
 
+        // Fallback: if the stored albumId failed or returned fewer than 4 tracks (e.g. obsolete or
+        // regional upload), look up the current live studio LP via Spotify search and fetch its tracklist.
+        if (fetchedTrackCount < 4 && !settings.mockDevModeEnabled && !accessToken.isNullOrBlank() && albumArtist.isNotBlank()) {
+            val liveAlb = runCatching {
+                delay(SingleToAlbumUpgradeEngine.SEARCH_PACE_DELAY_MS)
+                apiCalls += 1
+                apiClient.searchAlbums(accessToken = accessToken, query = "$cleanAlbumName $albumArtist")
+            }.getOrDefault(emptyList())
+                .filter { cand ->
+                    cand.id != targetAlbumId &&
+                        cand.albumType.equals("album", ignoreCase = true) &&
+                        (cand.totalTracks ?: 0) >= 4 &&
+                        FavoriteEntityNormalizer.canonicalAlbumKey(
+                            cand.albumArtist.ifBlank { albumArtist },
+                            cand.name,
+                        ) == albumEntity.entityKey
+                }
+                .sortedWith(
+                    compareBy<com.example.data.api.NormalizedAlbum> {
+                        FavoriteEntityNormalizer.isExpandedEditionTitle(it.name)
+                    }.thenByDescending { it.totalTracks ?: 0 },
+                )
+                .firstOrNull()
+
+            if (liveAlb != null) {
+                val liveParent = NormalizedTrack(
+                    id = "alb_${liveAlb.id}",
+                    uri = "spotify:album:${liveAlb.id}",
+                    name = liveAlb.name,
+                    artists = liveAlb.albumArtist.ifBlank { albumArtist },
+                    artistNames = listOf(liveAlb.albumArtist.ifBlank { albumArtist }),
+                    albumName = liveAlb.name,
+                    albumArtist = liveAlb.albumArtist.ifBlank { albumArtist },
+                    albumId = liveAlb.id,
+                    albumTotalTracks = liveAlb.totalTracks,
+                    albumType = "album",
+                    albumImageUrl = liveAlb.imageUrl ?: albumEntity.artworkUrl,
+                )
+                runCatching {
+                    delay(SingleToAlbumUpgradeEngine.SEARCH_PACE_DELAY_MS)
+                    apiCalls += 1
+                    apiClient.fetchAlbumTracks(
+                        accessToken = accessToken,
+                        albumId = liveAlb.id,
+                        parentAlbumTrack = liveParent,
+                    )
+                }.onSuccess { fetched ->
+                    fetchedTrackCount = maxOf(fetchedTrackCount, fetched.size)
+                    fetchErrorMessage = null
+                    albumPool.addAll(fetched)
+                }
+            }
+        }
+
+        // Check ALL non-local library tracks by this artist not already grouped into this album
+        // (including EPs, 7+ track special editions, compilations, or rows missing albumTotalTracks).
+        // `matchSingleToAlbumTrack` enforces strictly larger target track count, variant safety, and
+        // title/artist/duration matching.
         val albumArtistKey = VersionDuplicateDetector.normalizePrimaryArtist(albumArtist)
         val candidateOccurrences = mergedOccurrences.filter { occ ->
-            val effectiveKey = dbById[occ.track.id]?.let { FavoriteEntityNormalizer.canonicalAlbumKeyForTrack(it) }
-            effectiveKey != albumEntity.entityKey &&
-                SingleToAlbumUpgradeEngine.isSmallReleaseCandidateForLocalPass(occ.track) &&
+            !occ.track.isLocal &&
+                dbById[occ.track.id]?.let { FavoriteEntityNormalizer.canonicalAlbumKeyForTrack(it) } != albumEntity.entityKey &&
                 (albumArtistKey.isEmpty() || matchesArtistKey(occ.track, albumArtistKey))
         }
 
@@ -301,6 +363,7 @@ class TargetedAlbumSyncHelper(
             dbById = dbById,
             nowMs = nowMs,
             isLocalMatch = false,
+            allowMissingDuration = true,
             outCandidates = newlyLinkedCandidates,
             outDbUpdates = dbUpdates,
         )
@@ -315,8 +378,12 @@ class TargetedAlbumSyncHelper(
                     append("Linked $linkedCount missing song(s) to $cleanAlbumName — review in Audit to swap playlists.")
                 resolvedStandardTotal != null ->
                     append("Resolved $cleanAlbumName standard edition ($resolvedStandardTotal tracks).")
-                else ->
-                    append("Checked $cleanAlbumName ($apiCalls API call${if (apiCalls == 1) "" else "s"}) — no missing singles or alternate standard edition found.")
+                !fetchErrorMessage.isNullOrBlank() && fetchedTrackCount == 0 ->
+                    append("Could not fetch $cleanAlbumName tracklist from Spotify: $fetchErrorMessage")
+                else -> {
+                    val trackInfo = if (fetchedTrackCount > 0) "$fetchedTrackCount tracks checked, " else ""
+                    append("Checked $cleanAlbumName ($trackInfo$apiCalls API call${if (apiCalls == 1) "" else "s"}) — no missing singles or alternate standard edition found.")
+                }
             }
         }
         return TargetedAlbumSyncResult(
@@ -550,25 +617,32 @@ class TargetedAlbumSyncHelper(
         dbById: Map<String, TrackEloEntity>,
         settings: AppSettings,
     ): List<SingleToAlbumUpgradeEngine.TierTrackEntry> {
-        if (tierEntries.isEmpty()) {
-            return dbTracks.map { entity ->
-                SingleToAlbumUpgradeEngine.TierTrackEntry(
-                    tierKey = "tier${entity.currentTier}",
-                    tierLabel = "Tier ${entity.currentTier}",
-                    tierPlaylistId = upgradeEngine.tierPlaylistIdForNumber(entity.currentTier, settings),
-                    track = with(upgradeEngine) { entity.toNormalizedTrack() },
+        val result = ArrayList<SingleToAlbumUpgradeEngine.TierTrackEntry>(maxOf(tierEntries.size, dbTracks.size))
+        val seenTrackIds = HashSet<String>(tierEntries.size)
+        for (entry in tierEntries) {
+            seenTrackIds.add(entry.track.id)
+            val dbRow = dbById[entry.track.id]
+            if (dbRow == null) {
+                result.add(entry)
+            } else {
+                val merged = SingleToAlbumUpgradeEngine.mergeTrackWithDbMetadata(entry.track, dbRow)
+                result.add(if (merged === entry.track) entry else entry.copy(track = merged))
+            }
+        }
+        // Always include any Room DB tracks absent from cached tier snapshots so no library song is skipped.
+        for (entity in dbTracks) {
+            if (entity.trackId !in seenTrackIds && !VersionDuplicateDetector.isLocalTrack(entity)) {
+                result.add(
+                    SingleToAlbumUpgradeEngine.TierTrackEntry(
+                        tierKey = "tier${entity.currentTier}",
+                        tierLabel = if (settings.isSinglePlaylistMode) "Main Playlist" else "Tier ${entity.currentTier}",
+                        tierPlaylistId = upgradeEngine.tierPlaylistIdForNumber(entity.currentTier, settings),
+                        track = with(upgradeEngine) { entity.toNormalizedTrack() },
+                    ),
                 )
             }
         }
-        return tierEntries.map { entry ->
-            val dbRow = dbById[entry.track.id]
-            if (dbRow == null) {
-                entry
-            } else {
-                val merged = SingleToAlbumUpgradeEngine.mergeTrackWithDbMetadata(entry.track, dbRow)
-                if (merged === entry.track) entry else entry.copy(track = merged)
-            }
-        }
+        return result
     }
 
     private fun matchesArtistKey(track: NormalizedTrack, artistKey: String): Boolean {
@@ -588,6 +662,7 @@ class TargetedAlbumSyncHelper(
         nowMs: Long,
         isLocalMatch: Boolean,
         preferredAlbumKeys: Set<String> = emptySet(),
+        allowMissingDuration: Boolean = false,
         outCandidates: MutableMap<String, SingleToAlbumCandidate>,
         outDbUpdates: MutableMap<String, TrackEloEntity>,
     ) {
@@ -599,6 +674,7 @@ class TargetedAlbumSyncHelper(
                 single = rep,
                 pool = albumPool,
                 preferredAlbumKeys = preferredAlbumKeys,
+                allowMissingDuration = allowMissingDuration,
             ) ?: continue
             recordCandidateAndDbUpdate(
                 occs = occs,

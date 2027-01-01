@@ -997,6 +997,7 @@ class SingleToAlbumUpgradeEngine(
         fun matchSingleToAlbumTrack(
             single: NormalizedTrack,
             candidate: NormalizedTrack,
+            allowMissingDuration: Boolean = false,
         ): SingleToAlbumMatchBasis? {
             if (single.id == candidate.id) return null
             if (!single.albumId.isNullOrBlank() && single.albumId == candidate.albumId) return null
@@ -1043,6 +1044,7 @@ class SingleToAlbumUpgradeEngine(
                 source = single,
                 candidate = candidate,
                 durationToleranceMs = durationToleranceMs,
+                allowMissingDuration = allowMissingDuration && !(singleIsrc != null && candIsrc != null),
             )
         }
 
@@ -1050,10 +1052,9 @@ class SingleToAlbumUpgradeEngine(
             source: NormalizedTrack,
             candidate: NormalizedTrack,
             durationToleranceMs: Long = DURATION_TOLERANCE_MS,
+            allowMissingDuration: Boolean = false,
         ): SingleToAlbumMatchBasis? {
-            val singleTitle = VersionDuplicateDetector.normalizeBaseTitle(source.name)
-            val candTitle = VersionDuplicateDetector.normalizeBaseTitle(candidate.name)
-            if (singleTitle.isEmpty() || singleTitle != candTitle) return null
+            if (!VersionDuplicateDetector.titlesMatch(source.name, candidate.name)) return null
 
             val singleVariant = VersionDuplicateDetector.extractVariantSignature(source.name, source.albumName)
             val candVariant = VersionDuplicateDetector.extractVariantSignature(candidate.name, candidate.albumName)
@@ -1076,8 +1077,11 @@ class SingleToAlbumUpgradeEngine(
 
             val singleDur = source.durationMs
             val candDur = candidate.durationMs
-            if (singleDur == null || singleDur <= 0L || candDur == null || candDur <= 0L) return null
-            if (abs(singleDur - candDur) > durationToleranceMs) return null
+            if (singleDur == null || singleDur <= 0L || candDur == null || candDur <= 0L) {
+                if (!allowMissingDuration) return null
+            } else if (abs(singleDur - candDur) > durationToleranceMs) {
+                return null
+            }
 
             return SingleToAlbumMatchBasis.TITLE_DURATION
         }
@@ -1165,9 +1169,14 @@ class SingleToAlbumUpgradeEngine(
             single: NormalizedTrack,
             pool: List<NormalizedTrack>,
             preferredAlbumKeys: Set<String> = emptySet(),
+            allowMissingDuration: Boolean = false,
         ): Pair<NormalizedTrack, SingleToAlbumMatchBasis>? {
             val matches = pool.mapNotNull { candidate ->
-                val basis = matchSingleToAlbumTrack(single, candidate) ?: return@mapNotNull null
+                val basis = matchSingleToAlbumTrack(
+                    single = single,
+                    candidate = candidate,
+                    allowMissingDuration = allowMissingDuration,
+                ) ?: return@mapNotNull null
                 candidate to basis
             }
             if (matches.isEmpty()) return null

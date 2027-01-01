@@ -11,6 +11,7 @@ import com.example.domain.EntityScoreCalculator
 import com.example.domain.FavoriteEntityNormalizer
 import com.example.domain.SingleToAlbumUpgradeEngine
 import com.example.domain.StagedAuditCommitEngine
+import com.example.domain.VersionDuplicateDetector
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1051,6 +1052,63 @@ class SingleToAlbumUpgradeTest {
         assertNull(SingleToAlbumUpgradeEngine.matchLiveVersionCandidate(olderUpload, sameAlbumId))
         assertNull(SingleToAlbumUpgradeEngine.matchLiveVersionCandidate(olderUpload, compilation))
         assertNull(SingleToAlbumUpgradeEngine.matchLiveVersionCandidate(olderUpload, remix))
+    }
+
+    @Test
+    fun `bilingual parenthetical titles match across scripts while rejecting distinct language versions`() {
+        assertTrue(VersionDuplicateDetector.titlesMatch("Touch", "Touch (터치)"))
+        assertTrue(VersionDuplicateDetector.titlesMatch("터치 (Touch)", "Touch"))
+        assertTrue(VersionDuplicateDetector.titlesMatch("Touch", "Touch (Original Version)"))
+        assertTrue(VersionDuplicateDetector.titlesMatch("Hush", "Hush (허쉬)"))
+
+        // Explicit language versions are distinct recordings and must never match
+        assertFalse(VersionDuplicateDetector.titlesMatch("Touch", "Touch (Chinese Ver.)"))
+        assertFalse(VersionDuplicateDetector.titlesMatch("Touch", "Touch (Japanese Version)"))
+        assertFalse(VersionDuplicateDetector.titlesMatch("Touch", "Touch (English Ver.)"))
+        // Distinct recording variants must never match
+        assertFalse(VersionDuplicateDetector.titlesMatch("Touch", "Touch (Acoustic Ver.)"))
+        assertFalse(VersionDuplicateDetector.titlesMatch("Touch", "Touch (Remix)"))
+
+        // Targeted album matching with bilingual title + missing duration (from legacy cached track)
+        val epTrack = normalized(
+            id = "ep_touch",
+            name = "Touch (터치)",
+            artists = "miss A",
+            albumId = "alb_touch_ep",
+            albumName = "Touch",
+            albumType = "album",
+            albumTotalTracks = 7,
+            isrc = null,
+            durationMs = null,
+        )
+        val lpTrack = normalized(
+            id = "lp_touch",
+            name = "Touch",
+            artists = "miss A",
+            albumId = "alb_hush_lp",
+            albumName = "Hush",
+            albumType = "album",
+            albumTotalTracks = 13,
+            isrc = null,
+            durationMs = 238_000L,
+        )
+        val lpChineseTrack = lpTrack.copy(id = "lp_touch_zh", name = "Touch (Chinese Ver.)")
+
+        // Strict mode without duration rejects, while targeted album pass with allowMissingDuration matches
+        assertNull(SingleToAlbumUpgradeEngine.matchSingleToAlbumTrack(epTrack, lpTrack, allowMissingDuration = false))
+        assertEquals(
+            SingleToAlbumMatchBasis.TITLE_DURATION,
+            SingleToAlbumUpgradeEngine.matchSingleToAlbumTrack(epTrack, lpTrack, allowMissingDuration = true),
+        )
+        assertNull(
+            SingleToAlbumUpgradeEngine.matchSingleToAlbumTrack(epTrack, lpChineseTrack, allowMissingDuration = true),
+        )
+
+        // When both durations exist and diverge beyond tolerance, allowMissingDuration still rejects
+        val wrongDurationEp = epTrack.copy(durationMs = 180_000L)
+        assertNull(
+            SingleToAlbumUpgradeEngine.matchSingleToAlbumTrack(wrongDurationEp, lpTrack, allowMissingDuration = true),
+        )
     }
 }
 

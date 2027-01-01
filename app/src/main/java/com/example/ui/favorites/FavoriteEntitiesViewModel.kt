@@ -734,6 +734,45 @@ class FavoriteEntitiesViewModel(
         }
     }
 
+    /**
+     * Non-destructively reads the Favorite Albums & Favorite Artists playlists to update playlist
+     * membership, positions, representative tracks, and library candidates while preserving all
+     * existing Album & Artist Elo ratings, RD, match counts, and history.
+     */
+    fun syncFavoritePlaylists() {
+        if (isSeeding.value) return
+        container.leaderboardRefreshTracker.recordExternalAction()
+        viewModelScope.launch {
+            isSeeding.value = true
+            seedingStepText.value = "Syncing Favorite Albums & Artists playlists…"
+            try {
+                val settings = container.settingsStore.current()
+                val token = if (!settings.mockDevModeEnabled && container.authManager.authState.value.isConnected) {
+                    container.authManager.getValidAccessToken(settings.clientId)
+                } else {
+                    null
+                }
+                val summary = container.favoriteEntitySeedingEngine.syncFavoritePlaylists(
+                    accessToken = token,
+                    config = settings.favoriteEntitiesConfig,
+                    cacheModeEnabled = settings.cacheModeEnabled,
+                    mockDevModeEnabled = settings.mockDevModeEnabled,
+                    freezeLocalDb = settings.freezeLocalDb,
+                    onProgress = { text -> seedingStepText.value = text },
+                )
+                dismissedSuggestions.value = emptySet()
+                emitNotice(summary.summaryMessage)
+            } catch (err: Exception) {
+                if (!isSurfacedGlobally(err)) {
+                    emitNotice(err.message ?: "Failed to sync Favorite playlists.", isError = true)
+                }
+            } finally {
+                isSeeding.value = false
+                seedingStepText.value = null
+            }
+        }
+    }
+
     // ---- Pairwise Comparison Arena ----
 
     fun selectCompareScope(type: FavoriteEntityType, scope: EntityCompareScope) {

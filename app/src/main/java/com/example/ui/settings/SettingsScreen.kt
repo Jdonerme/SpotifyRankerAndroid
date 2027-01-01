@@ -261,6 +261,7 @@ fun SettingsScreen(
     }
 
     var showSeedConfirm by remember { mutableStateOf(false) }
+    var showSeedFavoritesConfirm by remember { mutableStateOf(false) }
     var preserveHistory by remember { mutableStateOf(true) }
     var alsoSeedFavorites by remember { mutableStateOf(true) }
     var showAdvancedClientId by rememberSaveable { mutableStateOf(false) }
@@ -331,12 +332,25 @@ fun SettingsScreen(
     }
 
     if (showSeedConfirm) {
+        val isReseedingExisting = state.trackCount > 0
         AlertDialog(
             onDismissRequest = { showSeedConfirm = false },
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("Seed / Reset Elo Database?", style = MaterialTheme.typography.titleLarge) },
+            title = {
+                Text(
+                    text = if (isReseedingExisting) "Are You Sure? Re-Seed Elo" else "Seed Elo Database?",
+                    style = MaterialTheme.typography.titleLarge,
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (isReseedingExisting) {
+                        Text(
+                            text = "Are you sure you want to re-seed? This overwrites all existing Song Elo ratings and resets match counts to 0. To read playlist changes without losing Elo, use Sync Library on the Leaderboard instead.",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = studio.amber,
+                        )
+                    }
                     Text(
                         text = when {
                             isSinglePlaylist && state.settings.mockDevModeEnabled ->
@@ -371,7 +385,7 @@ fun SettingsScreen(
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = "Also seed Favorite Albums & Artists together",
+                            text = "Also re-seed Favorite Albums & Artists together",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -384,16 +398,58 @@ fun SettingsScreen(
                         onSeedDatabaseRequested(!preserveHistory, alsoSeedFavorites)
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = studio.emerald,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        containerColor = if (isReseedingExisting) studio.amber else studio.emerald,
+                        contentColor = MaterialTheme.colorScheme.background,
                     ),
                     modifier = Modifier.testTag("settings_confirm_seed_button"),
                 ) {
-                    Text("Seed Now")
+                    Text(if (isReseedingExisting) "Yes, Re-Seed" else "Seed Now")
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showSeedConfirm = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (showSeedFavoritesConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSeedFavoritesConfirm = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Are You Sure? Re-Seed Albums & Artists", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Are you sure you want to re-seed? This overwrites existing Album and Artist Elo ratings and resets their match counts to 0 based on your Favorite playlists (Song Elo stays untouched).",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = studio.amber,
+                    )
+                    Text(
+                        text = "To read playlist additions, removals, or reordering without losing Elo, use the refresh icon on the Albums or Artists Leaderboard instead.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSeedFavoritesConfirm = false
+                        onSeedFavoritesOnlyRequested()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = studio.amber,
+                        contentColor = MaterialTheme.colorScheme.background,
+                    ),
+                    modifier = Modifier.testTag("settings_confirm_seed_favorites_button"),
+                ) {
+                    Text("Yes, Re-Seed")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSeedFavoritesConfirm = false }) {
                     Text("Cancel")
                 }
             },
@@ -1458,7 +1514,7 @@ fun SettingsScreen(
                     if (state.trackCount > 0) {
                         Spacer(modifier = Modifier.height(10.dp))
                         OutlinedButton(
-                            onClick = onSeedFavoritesOnlyRequested,
+                            onClick = { showSeedFavoritesConfirm = true },
                             enabled = !state.isBusy && !state.settings.freezeLocalDb,
                             border = BorderStroke(1.dp, studio.emerald.copy(alpha = 0.55f)),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.emerald),
@@ -1469,7 +1525,7 @@ fun SettingsScreen(
                         ) {
                             Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Seed Albums & Artists Only (Keep Song Elo)", style = MaterialTheme.typography.labelLarge)
+                            Text("Re-Seed Albums & Artists Only (Keep Song Elo)", style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
