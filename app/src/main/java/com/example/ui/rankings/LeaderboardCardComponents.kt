@@ -526,6 +526,8 @@ object MetricDefinitions {
         "Blends Bayesian-smoothed Avg Song Elo (damping small-sample flukes) with a quality-weighted catalog depth bonus for artists with more ranked songs."
     const val GENRE_SCORE =
         "Uses Artist-style Bayesian smoothing plus a catalog depth bonus, balancing high average song Elo with how many songs you love in that genre."
+    const val CREDIT_SCORE =
+        "Blends Bayesian-smoothed Avg Song Elo with a quality-weighted catalog depth bonus across all songs written or produced by each person. Toggle Behind the Scenes to highlight non-performing writers and producers."
     const val ERA_SCORE =
         "Blends each decade's Bayesian-smoothed average song Elo with catalog depth to identify your Golden Era."
     const val UPSET_RATE =
@@ -785,5 +787,190 @@ fun InlineInfoTooltipIcon(
                 )
             }
         }
+    }
+}
+
+data class SearchTagHelpEntry(
+    val tagPrefix: String,
+    val example: String,
+    val description: String,
+)
+
+object LeaderboardSearchTagSets {
+    val SONGS = listOf(
+        SearchTagHelpEntry("genre:", "genre:pop", "Filter by tagged genre (also g:)"),
+        SearchTagHelpEntry("writer:", "writer:\"Max Martin\"", "Filter by songwriter / composer (also songwriter:)"),
+        SearchTagHelpEntry("producer:", "producer:\"Dan Nigro\"", "Filter by producer (also prod:)"),
+        SearchTagHelpEntry("credit:", "credit:\"Jack Antonoff\"", "Match either songwriter or producer"),
+        SearchTagHelpEntry("album:", "album:Hush", "Filter by album name (also alb:)"),
+        SearchTagHelpEntry("artist:", "artist:Weezer", "Filter by performing artist (also art:)"),
+        SearchTagHelpEntry("title:", "title:Touch", "Filter by song title (also song:, track:)"),
+        SearchTagHelpEntry("year:", "year:2010s", "Match exact year (year:2023) or decade (year:1990s)"),
+    )
+
+    val ALBUMS = listOf(
+        SearchTagHelpEntry("genre:", "genre:indie", "Albums whose library songs carry this genre"),
+        SearchTagHelpEntry("writer:", "writer:\"Max Martin\"", "Albums with songs written by this person"),
+        SearchTagHelpEntry("producer:", "producer:\"Dan Nigro\"", "Albums with songs produced by this person"),
+        SearchTagHelpEntry("credit:", "credit:Antonoff", "Match any songwriter or producer on the album"),
+        SearchTagHelpEntry("artist:", "artist:\"Taylor Swift\"", "Filter by album artist"),
+        SearchTagHelpEntry("album:", "album:Hush", "Filter by album title"),
+        SearchTagHelpEntry("year:", "year:2010s", "Albums with songs from a year or decade"),
+    )
+
+    val ARTISTS = listOf(
+        SearchTagHelpEntry("genre:", "genre:rock", "Artists whose library songs carry this genre"),
+        SearchTagHelpEntry("writer:", "writer:\"Max Martin\"", "Artists with songs written by this person"),
+        SearchTagHelpEntry("producer:", "producer:\"Dan Nigro\"", "Artists with songs produced by this person"),
+        SearchTagHelpEntry("credit:", "credit:Antonoff", "Match any songwriter or producer across their songs"),
+        SearchTagHelpEntry("artist:", "artist:Radiohead", "Filter by artist name"),
+        SearchTagHelpEntry("year:", "year:2000s", "Artists with library songs from a year or decade"),
+    )
+
+    val STATS_LOOKUP = listOf(
+        SearchTagHelpEntry("genre:", "genre:pop", "Filter songs, albums, and artists by genre"),
+        SearchTagHelpEntry("writer:", "writer:\"Max Martin\"", "Filter by songwriter / composer"),
+        SearchTagHelpEntry("producer:", "producer:\"Dan Nigro\"", "Filter by producer"),
+        SearchTagHelpEntry("credit:", "credit:Antonoff", "Match either songwriter or producer"),
+        SearchTagHelpEntry("album:", "album:Hush", "Filter by album title"),
+        SearchTagHelpEntry("artist:", "artist:Weezer", "Filter by artist name"),
+        SearchTagHelpEntry("title:", "title:Touch", "Filter by song title"),
+        SearchTagHelpEntry("year:", "year:2010s", "Filter by release year or decade"),
+    )
+}
+
+/**
+ * Accessible 48dp Info (`i`) button placed next to leaderboard search bars that opens a clear
+ * reference dialog of supported search tags. Tapping any tag row inserts that tag prefix directly
+ * into the search bar if [onInsertTag] is supplied.
+ */
+@Composable
+fun SearchTagsInfoButton(
+    title: String,
+    subtitle: String,
+    entries: List<SearchTagHelpEntry>,
+    onInsertTag: ((String) -> Unit)? = null,
+    contentDescription: String = "Supported search tags",
+    testTag: String = "search_tags_info_button",
+    modifier: Modifier = Modifier,
+) {
+    val studio = LocalStudioColors.current
+    var showDialog by remember { mutableStateOf(false) }
+
+    IconButton(
+        onClick = { showDialog = true },
+        modifier = modifier.testTag(testTag),
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Info,
+            contentDescription = contentDescription,
+            tint = studio.sky,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+
+    if (showDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    entries.forEach { entry ->
+                        Surface(
+                            onClick = {
+                                if (onInsertTag != null) {
+                                    onInsertTag(entry.tagPrefix)
+                                    showDialog = false
+                                }
+                            },
+                            enabled = onInsertTag != null,
+                            color = studio.surfaceElevated,
+                            border = BorderStroke(1.dp, studio.border),
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Surface(
+                                        color = studio.skyContainer,
+                                        border = BorderStroke(1.dp, studio.sky.copy(alpha = 0.4f)),
+                                        shape = MaterialTheme.shapes.extraSmall,
+                                    ) {
+                                        Text(
+                                            text = entry.tagPrefix,
+                                            style = MonoTabularStyle.copy(
+                                                fontSize = MaterialTheme.typography.labelMedium.fontSize,
+                                                fontWeight = FontWeight.Bold,
+                                            ),
+                                            color = studio.sky,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = entry.example,
+                                        style = MonoTabularStyle.copy(
+                                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                        ),
+                                        color = studio.emerald,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text(
+                                    text = entry.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = if (onInsertTag != null) {
+                            "Combine multiple tags freely and wrap multi-word values in quotes. Tap any tag above to insert it."
+                        } else {
+                            "Combine multiple tags freely and wrap multi-word values in quotes (e.g. writer:\"Max Martin\" genre:pop)."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = studio.muted,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Got it", color = studio.emerald)
+                }
+            },
+        )
     }
 }

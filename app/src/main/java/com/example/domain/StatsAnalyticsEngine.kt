@@ -34,6 +34,42 @@ data class GenreStatsRow(
     val roundedAvgElo: Int get() = avgElo.roundToInt()
 }
 
+enum class CreditSortMode(val label: String) {
+    CREDIT_SCORE("Writer Score"),
+    AVG_ELO("Avg Elo"),
+    SONG_COUNT("Most Songs"),
+    ARTIST_REACH("Most Artists"),
+}
+
+enum class CreditRoleFilter(val label: String) {
+    SONGWRITERS("Songwriters"),
+    PRODUCERS("Producers"),
+    ALL_CREDITS("All Credits"),
+}
+
+data class CreditStatsRow(
+    val personName: String,
+    val creditScore: Double,
+    val avgElo: Double,
+    val smoothedAvgElo: Double,
+    val depthBonus: Double,
+    val songCount: Int,
+    val writtenCount: Int,
+    val producedCount: Int,
+    val distinctArtistCount: Int,
+    val collaboratorArtists: List<String>,
+    val topTracks: List<TrackEloEntity>,
+) {
+    val roundedScore: Int get() = creditScore.roundToInt()
+    val roundedAvgElo: Int get() = avgElo.roundToInt()
+    val rolesLabel: String
+        get() = when {
+            writtenCount > 0 && producedCount > 0 -> "Writer · Producer"
+            writtenCount > 0 -> "Writer"
+            else -> "Producer"
+        }
+}
+
 data class EloHistogramBucket(
     val minElo: Int,
     val maxElo: Int,
@@ -140,12 +176,21 @@ data class LibraryStatsSnapshot(
     val totalTracks: Int = 0,
     val rankedTracksCount: Int = 0,
     val taggedTracksCount: Int = 0,
+    val creditsTaggedTracksCount: Int = 0,
+    val creditsCheckedTracksCount: Int = 0,
     val releaseYearTracksCount: Int = 0,
     val meanElo: Double = 0.0,
     val medianElo: Double = 0.0,
     val topGenre: GenreStatsRow? = null,
+    val topSongwriter: CreditStatsRow? = null,
     val goldenEra: EraStatsRow? = null,
     val genreRows: List<GenreStatsRow> = emptyList(),
+    val songwriterRows: List<CreditStatsRow> = emptyList(),
+    val behindTheScenesSongwriterRows: List<CreditStatsRow> = emptyList(),
+    val producerRows: List<CreditStatsRow> = emptyList(),
+    val behindTheScenesProducerRows: List<CreditStatsRow> = emptyList(),
+    val allCreditRows: List<CreditStatsRow> = emptyList(),
+    val behindTheScenesAllCreditRows: List<CreditStatsRow> = emptyList(),
     val histogramBuckets: List<EloHistogramBucket> = emptyList(),
     val tierCutoffs: List<Int> = emptyList(),
     val scatterPoints: List<QuadrantTrackPoint> = emptyList(),
@@ -178,6 +223,11 @@ object StatsAnalyticsEngine {
     const val ERA_DEPTH_K = 70.0
     const val ERA_DEPTH_SCALE = 10.0
 
+    const val CREDIT_PRIOR_WEIGHT = 4.0
+    const val CREDIT_PRIOR_ELO = 1320.0
+    const val CREDIT_DEPTH_K = 85.0
+    const val CREDIT_DEPTH_SCALE = 5.0
+
     const val CALIBRATION_MATCHES_SKIPPED = 5
     const val MIN_MOVER_DELTA_ELO = 8.0
 
@@ -185,6 +235,22 @@ object StatsAnalyticsEngine {
     private const val PLACEMENT_SESSION_DRAG = "__drag_reorder__"
     private const val DAY_MS = 86_400_000L
     private const val WEEK_MS = 7L * DAY_MS
+
+    fun computeCreditScore(
+        songCount: Int,
+        avgElo: Double,
+    ): Triple<Double, Double, Double> {
+        if (songCount <= 0) return Triple(EntityScoreCalculator.BASELINE_ELO, EntityScoreCalculator.BASELINE_ELO, 0.0)
+        val k = songCount.toDouble()
+        val smoothedAvg = (avgElo * k + CREDIT_PRIOR_WEIGHT * CREDIT_PRIOR_ELO) / (k + CREDIT_PRIOR_WEIGHT)
+        val qualityFactor = ((smoothedAvg - EntityScoreCalculator.BASELINE_ELO) / 600.0).coerceIn(0.25, 1.15)
+        val depthBonus = (CREDIT_DEPTH_K * ln(1.0 + k / CREDIT_DEPTH_SCALE)) * qualityFactor
+        val score = (smoothedAvg + depthBonus).coerceIn(
+            EntityScoreCalculator.MIN_SCORE_ELO,
+            EntityScoreCalculator.ARTIST_MAX_SCORE_ELO,
+        )
+        return Triple(score, smoothedAvg, depthBonus)
+    }
 
     fun computeGenreScore(
         songCount: Int,
@@ -244,11 +310,20 @@ object StatsAnalyticsEngine {
         val medianElo = medianOfSorted(elosAsc)
         val rankedTracksCount = sortedTracks.count { it.matchCount > 0 }
         val taggedTracksCount = sortedTracks.count { it.parsedGenres().isNotEmpty() }
+        val creditsTaggedTracksCount = sortedTracks.count { it.parsedAllCredits().isNotEmpty() }
+        val creditsCheckedTracksCount = sortedTracks.count { it.creditsEnrichedAt != null }
         val releaseYearTracksCount = sortedTracks.count { it.releaseYear != null }
 
-        // 1. Genre Leaderboard
+        // 1. Genre & Songwriter/Producer Leaderboards
         val genreRows = buildGenreRows(sortedTracks)
         val topGenre = genreRows.firstOrNull()
+        val songwriterRows = buildCreditRows(sortedTracks, CreditRoleFilter.SONGWRITERS, behindTheScenesOnly = false)
+        val btsSongwriterRows = buildCreditRows(sortedTracks, CreditRoleFilter.SONGWRITERS, behindTheScenesOnly = true)
+        val producerRows = buildCreditRows(sortedTracks, CreditRoleFilter.PRODUCERS, behindTheScenesOnly = false)
+        val btsProducerRows = buildCreditRows(sortedTracks, CreditRoleFilter.PRODUCERS, behindTheScenesOnly = true)
+        val allCreditRows = buildCreditRows(sortedTracks, CreditRoleFilter.ALL_CREDITS, behindTheScenesOnly = false)
+        val btsAllCreditRows = buildCreditRows(sortedTracks, CreditRoleFilter.ALL_CREDITS, behindTheScenesOnly = true)
+        val topSongwriter = btsSongwriterRows.firstOrNull() ?: songwriterRows.firstOrNull()
 
         // 2. Elo Distribution Histogram
         val histogramBuckets = buildEloHistogram(sortedTracks)
@@ -374,12 +449,21 @@ object StatsAnalyticsEngine {
             totalTracks = sortedTracks.size,
             rankedTracksCount = rankedTracksCount,
             taggedTracksCount = taggedTracksCount,
+            creditsTaggedTracksCount = creditsTaggedTracksCount,
+            creditsCheckedTracksCount = creditsCheckedTracksCount,
             releaseYearTracksCount = releaseYearTracksCount,
             meanElo = meanElo,
             medianElo = medianElo,
             topGenre = topGenre,
+            topSongwriter = topSongwriter,
             goldenEra = goldenEra,
             genreRows = genreRows,
+            songwriterRows = songwriterRows,
+            behindTheScenesSongwriterRows = btsSongwriterRows,
+            producerRows = producerRows,
+            behindTheScenesProducerRows = btsProducerRows,
+            allCreditRows = allCreditRows,
+            behindTheScenesAllCreditRows = btsAllCreditRows,
             histogramBuckets = histogramBuckets,
             tierCutoffs = tierCutoffs,
             scatterPoints = scatterPoints,
@@ -544,6 +628,116 @@ object StatsAnalyticsEngine {
                 topArtists = topArtists,
             )
         }.sortedWith(compareByDescending<GenreStatsRow> { it.genreScore }.thenByDescending { it.songCount })
+    }
+
+    internal fun buildCreditRows(
+        sortedTracks: List<TrackEloEntity>,
+        roleFilter: CreditRoleFilter,
+        behindTheScenesOnly: Boolean,
+    ): List<CreditStatsRow> {
+        data class PersonAcc(
+            val displayName: String,
+            val tracks: MutableList<TrackEloEntity> = mutableListOf(),
+            val seenTrackIds: MutableSet<String> = HashSet(),
+            var writtenCount: Int = 0,
+            var producedCount: Int = 0,
+        )
+
+        val byPerson = LinkedHashMap<String, PersonAcc>()
+
+        for (track in sortedTracks) {
+            val writers = track.parsedSongwriters()
+            val producers = track.parsedProducers()
+            if (writers.isEmpty() && producers.isEmpty()) continue
+
+            val performerKeys: Set<String> = if (behindTheScenesOnly) {
+                FavoriteEntityNormalizer.extractCreditedArtists(track)
+                    .mapTo(HashSet()) { SongwriterMetadataResolver.normalizeForMatch(it) }
+                    .apply { add(SongwriterMetadataResolver.normalizeForMatch(track.artist)) }
+            } else {
+                emptySet()
+            }
+
+            fun matchesPerformer(personNorm: String): Boolean {
+                if (!behindTheScenesOnly || personNorm.isBlank()) return false
+                return performerKeys.any { perf ->
+                    perf == personNorm ||
+                        (personNorm.length >= 5 && perf.contains(personNorm)) ||
+                        (perf.length >= 5 && personNorm.contains(perf))
+                }
+            }
+
+            val includeWriters = roleFilter == CreditRoleFilter.SONGWRITERS || roleFilter == CreditRoleFilter.ALL_CREDITS
+            val includeProducers = roleFilter == CreditRoleFilter.PRODUCERS || roleFilter == CreditRoleFilter.ALL_CREDITS
+
+            val trackWritersNorm = HashSet<String>()
+            if (includeWriters) {
+                for (writer in writers) {
+                    val key = SongwriterMetadataResolver.normalizeForMatch(writer)
+                    if (key.isBlank() || matchesPerformer(key)) continue
+                    if (trackWritersNorm.add(key)) {
+                        val acc = byPerson.getOrPut(key) { PersonAcc(displayName = writer) }
+                        if (acc.seenTrackIds.add(track.trackId)) {
+                            acc.tracks.add(track)
+                        }
+                        acc.writtenCount++
+                    }
+                }
+            }
+
+            val trackProducersNorm = HashSet<String>()
+            if (includeProducers) {
+                for (producer in producers) {
+                    val key = SongwriterMetadataResolver.normalizeForMatch(producer)
+                    if (key.isBlank() || matchesPerformer(key)) continue
+                    if (trackProducersNorm.add(key)) {
+                        val acc = byPerson.getOrPut(key) { PersonAcc(displayName = producer) }
+                        if (acc.seenTrackIds.add(track.trackId)) {
+                            acc.tracks.add(track)
+                        }
+                        acc.producedCount++
+                    }
+                }
+            }
+        }
+
+        return byPerson.values.map { acc ->
+            val avg = acc.tracks.map { it.elo }.average()
+            val (score, smoothed, bonus) = computeCreditScore(acc.tracks.size, avg)
+            val artistScores = HashMap<String, MutableList<Double>>()
+            val artistDisplay = HashMap<String, String>()
+            for (t in acc.tracks) {
+                val primary = FavoriteEntityNormalizer.extractCreditedArtists(t).firstOrNull() ?: t.artist
+                val aKey = FavoriteEntityNormalizer.canonicalArtistKey(primary)
+                artistDisplay.putIfAbsent(aKey, primary)
+                artistScores.getOrPut(aKey) { mutableListOf() }.add(t.elo)
+            }
+            val topCollaborators = artistScores.entries
+                .sortedWith(
+                    compareByDescending<Map.Entry<String, MutableList<Double>>> { it.value.size }
+                        .thenByDescending { it.value.average() },
+                )
+                .take(4)
+                .map { artistDisplay.getValue(it.key) }
+
+            CreditStatsRow(
+                personName = acc.displayName,
+                creditScore = score,
+                avgElo = avg,
+                smoothedAvgElo = smoothed,
+                depthBonus = bonus,
+                songCount = acc.tracks.size,
+                writtenCount = acc.writtenCount,
+                producedCount = acc.producedCount,
+                distinctArtistCount = artistScores.size,
+                collaboratorArtists = topCollaborators,
+                topTracks = acc.tracks,
+            )
+        }.sortedWith(
+            compareByDescending<CreditStatsRow> { it.creditScore }
+                .thenByDescending { it.songCount }
+                .thenBy { it.personName.lowercase(Locale.US) },
+        )
     }
 
     private fun buildEloHistogram(sortedTracks: List<TrackEloEntity>): List<EloHistogramBucket> {

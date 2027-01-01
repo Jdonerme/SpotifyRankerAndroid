@@ -48,6 +48,7 @@ class AlbumSwapPlanner(
         accessToken: String?,
         protectedPlaylistIds: Set<String> = emptySet(),
         nowMs: Long = System.currentTimeMillis(),
+        preferLocalCache: Boolean = false,
     ): AlbumSwapPlanResult? {
         if (candidates.isEmpty()) return null
 
@@ -77,6 +78,7 @@ class AlbumSwapPlanner(
             accessToken = accessToken,
             protectedPlaylistIds = protectedPlaylistIds,
             nowMs = nowMs,
+            preferLocalCache = preferLocalCache,
         )
 
         val ops = mutableListOf<StagedTrackOp>()
@@ -262,6 +264,7 @@ class AlbumSwapPlanner(
         accessToken: String?,
         protectedPlaylistIds: Set<String>,
         nowMs: Long,
+        preferLocalCache: Boolean = false,
     ): Map<String, List<NormalizedTrack>> {
         val clean = settings.playlistConfig.sanitized()
         val result = HashMap<String, List<NormalizedTrack>>(playlists.size)
@@ -284,7 +287,7 @@ class AlbumSwapPlanner(
                 continue
             }
 
-            if (settings.cacheModeEnabled) {
+            if (settings.cacheModeEnabled || preferLocalCache) {
                 val local = cacheCoordinator.getFreshestLocalTracks(pid, preferCacheStoreForStagedEdits = false)
                 if (local != null) {
                     result[pid] = local
@@ -390,7 +393,7 @@ class AlbumSwapPlanner(
     }
 
     companion object {
-        const val SNAPSHOT_FRESH_WINDOW_MS: Long = 60_000L
+        const val SNAPSHOT_FRESH_WINDOW_MS: Long = 10 * 60_000L
 
         fun collectConfiguredAppPlaylists(settings: AppSettings): List<Pair<String, String>> {
             val clean = settings.playlistConfig.sanitized()

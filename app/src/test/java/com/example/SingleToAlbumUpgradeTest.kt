@@ -1133,6 +1133,84 @@ class SingleToAlbumUpgradeTest {
         assertFalse(SingleToAlbumUpgradeEngine.isValidUpgradeCandidate(invalidLanguageCand))
         assertFalse(SingleToAlbumUpgradeEngine.isValidUpgradeCandidate(invalidDurationCand))
     }
+
+    @Test
+    fun `targeted album matcher stays aligned with live-version lookup while rejecting same-album deluxe swaps`() {
+        // Cross-album track from a release with >= tracks (e.g. repackage/compilation or equal track count)
+        val sourceTrack = normalized(
+            id = "src_touch",
+            name = "Touch",
+            artists = "miss A",
+            albumId = "alb_touch_special",
+            albumName = "Touch Special Edition",
+            albumType = "album",
+            albumTotalTracks = 14,
+            isrc = "US5TA1200001",
+            durationMs = 238_000L,
+        )
+        val targetAlbumTrack = normalized(
+            id = "lp_hush_touch",
+            name = "Touch",
+            artists = "miss A",
+            albumId = "alb_hush",
+            albumName = "Hush",
+            albumType = "album",
+            albumTotalTracks = 13,
+            isrc = "US5TA1200001",
+            durationMs = 238_000L,
+        )
+
+        // Global automatic scan rejects candTotal <= srcTotal, while targeted album & live-version matchers both match
+        assertNull(SingleToAlbumUpgradeEngine.matchSingleToAlbumTrack(sourceTrack, targetAlbumTrack))
+        assertEquals(
+            SingleToAlbumMatchBasis.ISRC,
+            SingleToAlbumUpgradeEngine.matchLiveVersionCandidate(sourceTrack, targetAlbumTrack),
+        )
+        assertEquals(
+            SingleToAlbumMatchBasis.ISRC,
+            SingleToAlbumUpgradeEngine.matchTargetedAlbumCandidate(sourceTrack, targetAlbumTrack),
+        )
+
+        // Audit candidate validation retains this cross-album targeted candidate
+        val hushKey = FavoriteEntityNormalizer.canonicalAlbumKey("miss A", "Hush")
+        val targetedCand = com.example.data.store.SingleToAlbumCandidate(
+            id = "src_touch:tier1:lp_hush_touch",
+            singleTrack = sourceTrack,
+            albumTrack = targetAlbumTrack,
+            matchBasis = SingleToAlbumMatchBasis.ISRC,
+            tierKey = "tier1",
+            tierLabel = "Tier 1",
+            targetAlbumCanonicalKey = hushKey,
+        )
+        assertTrue(SingleToAlbumUpgradeEngine.isValidUpgradeCandidate(targetedCand))
+
+        // Same-album deluxe swap (Purple Rain 9 -> Purple Rain Deluxe 14) remains strictly rejected by Audit
+        val purpleStd = normalized(
+            id = "pr_std",
+            name = "Purple Rain",
+            artists = "Prince",
+            albumId = "pr_alb_std",
+            albumName = "Purple Rain",
+            albumType = "album",
+            albumTotalTracks = 9,
+            isrc = "USWB18400001",
+            durationMs = 520_000L,
+        )
+        val purpleDlx = purpleStd.copy(
+            id = "pr_dlx",
+            albumId = "pr_alb_dlx",
+            albumName = "Purple Rain (Deluxe Edition)",
+            albumTotalTracks = 14,
+        )
+        val sameAlbumDeluxeCand = targetedCand.copy(
+            id = "pr_std:tier1:pr_dlx",
+            singleTrack = purpleStd,
+            albumTrack = purpleDlx,
+            targetAlbumCanonicalKey = FavoriteEntityNormalizer.canonicalAlbumKey("Prince", "Purple Rain"),
+        )
+        assertFalse(SingleToAlbumUpgradeEngine.isValidUpgradeCandidate(sameAlbumDeluxeCand))
+    }
 }
+
 
 

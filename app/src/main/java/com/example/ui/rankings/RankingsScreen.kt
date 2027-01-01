@@ -911,52 +911,63 @@ fun RankingsScreen(
 
                 item(key = "controls") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { viewModel.updateSearchQuery(it) },
-                            placeholder = {
-                                Text(
-                                    "Search title, artist, album (or album:…)",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.Search,
-                                    contentDescription = "Search rankings",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            },
-                            trailingIcon = {
-                                if (searchQuery.isNotEmpty()) {
-                                    IconButton(onClick = { viewModel.updateSearchQuery("") }) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Clear search",
-                                        )
-                                    }
-                                } else {
-                                    InlineInfoTooltipIcon(
-                                        title = "Search Tips",
-                                        description = "Type anything to match song titles, artists, or albums. Narrow results with tags like album:Hush, artist:Weezer, title:Pyramids, genre:Indie, or year:1990s. Combine tags freely (use quotes if needed, e.g. album:\"Channel Orange\" ocean).",
-                                        contentDescription = "Search syntax tips",
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { viewModel.updateSearchQuery(it) },
+                                placeholder = {
+                                    Text(
+                                        "Search songs, genre:, writer:, album:…",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
-                                }
-                            },
-                            singleLine = true,
-                            shape = MaterialTheme.shapes.medium,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                unfocusedBorderColor = studio.borderStrong,
-                                focusedBorderColor = studio.emerald,
-                                unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                                focusedContainerColor = MaterialTheme.colorScheme.surface,
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("rankings_search_input"),
-                        )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Search,
+                                        contentDescription = "Search rankings",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                                trailingIcon = {
+                                    if (searchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { viewModel.updateSearchQuery("") }) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Clear search",
+                                            )
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                shape = MaterialTheme.shapes.medium,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    unfocusedBorderColor = studio.borderStrong,
+                                    focusedBorderColor = studio.emerald,
+                                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                                    focusedContainerColor = MaterialTheme.colorScheme.surface,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("rankings_search_input"),
+                            )
+                            SearchTagsInfoButton(
+                                title = "Songs Search Tags",
+                                subtitle = "Type freely or filter by genre, songwriter, producer, album, artist, or year.",
+                                entries = LeaderboardSearchTagSets.SONGS,
+                                onInsertTag = { prefix ->
+                                    val trimmed = searchQuery.trimEnd()
+                                    viewModel.updateSearchQuery(if (trimmed.isEmpty()) prefix else "$trimmed $prefix")
+                                },
+                                contentDescription = "Songs search syntax tips",
+                                testTag = "rankings_search_info_button",
+                            )
+                        }
 
                         if (!isSinglePlaylistMode) {
                             Row(

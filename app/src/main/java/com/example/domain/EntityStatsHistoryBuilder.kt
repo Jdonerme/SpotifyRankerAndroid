@@ -146,6 +146,41 @@ object EntityStatsHistoryBuilder {
             .map { it.first }
     }
 
+    fun aggregateTopWriters(
+        tracks: List<TrackEloEntity>,
+        limit: Int = 8,
+    ): List<String> = aggregateCountedStrings(tracks, limit) { it.parsedSongwriters() }
+
+    fun aggregateTopProducers(
+        tracks: List<TrackEloEntity>,
+        limit: Int = 8,
+    ): List<String> = aggregateCountedStrings(tracks, limit) { it.parsedProducers() }
+
+    private fun aggregateCountedStrings(
+        tracks: List<TrackEloEntity>,
+        limit: Int,
+        extractor: (TrackEloEntity) -> List<String>,
+    ): List<String> {
+        if (tracks.isEmpty()) return emptyList()
+        val counts = LinkedHashMap<String, Pair<String, Int>>()
+        for (track in tracks) {
+            for (value in extractor(track)) {
+                val norm = value.trim().lowercase(Locale.US)
+                if (norm.isBlank()) continue
+                val existing = counts[norm]
+                if (existing == null) {
+                    counts[norm] = value.trim() to 1
+                } else {
+                    counts[norm] = existing.first to (existing.second + 1)
+                }
+            }
+        }
+        return counts.values
+            .sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first.lowercase(Locale.US) })
+            .take(limit)
+            .map { it.first }
+    }
+
     fun releaseYearLabel(
         tracks: List<TrackEloEntity>,
         isAlbum: Boolean,
@@ -168,13 +203,18 @@ object EntityStatsHistoryBuilder {
     }
 
     /**
-     * Matches a Favorite Album or Favorite Artist against a user search query in Stats Lookup.
-     * Supports plain free-text tokens as well as `album:`, `artist:`, and `genre:` tags.
+     * Matches a Favorite Album or Favorite Artist against a user search query across Album/Artist
+     * Leaderboards and Stats Lookup.
+     * Supports plain free-text tokens as well as `album:`, `artist:`, `genre:`, `writer:`,
+     * `producer:`, `credit:`, and `year:` tags.
      */
     fun matchesEntityQuery(
         entity: FavoriteEntityElo,
         rawQuery: String,
         entityGenres: List<String> = emptyList(),
+        entityWriters: List<String> = emptyList(),
+        entityProducers: List<String> = emptyList(),
+        entityYears: Set<Int> = emptySet(),
     ): Boolean {
         val parsed = TrackSearchQuery.parse(rawQuery)
         if (parsed.isEmpty) return true
@@ -184,6 +224,8 @@ object EntityStatsHistoryBuilder {
         val subtitleNorm = entity.subtitle.lowercase(Locale.US)
         val repTrackNorm = entity.representativeTrackTitle?.lowercase(Locale.US).orEmpty()
         val genresNorm = entityGenres.map { it.lowercase(Locale.US) }
+        val writersNorm = entityWriters.map { it.lowercase(Locale.US) }
+        val producersNorm = entityProducers.map { it.lowercase(Locale.US) }
 
         for (filter in parsed.tagFilters) {
             val matched = when (filter.field) {
@@ -194,9 +236,14 @@ object EntityStatsHistoryBuilder {
                     nameNorm.contains(filter.value)
                 }
                 TrackSearchQuery.Field.GENRE -> genresNorm.any { it.contains(filter.value) }
-                TrackSearchQuery.Field.TITLE,
-                TrackSearchQuery.Field.YEAR,
-                -> false
+                TrackSearchQuery.Field.WRITER -> writersNorm.any { it.contains(filter.value) }
+                TrackSearchQuery.Field.PRODUCER -> producersNorm.any { it.contains(filter.value) }
+                TrackSearchQuery.Field.CREDIT ->
+                    writersNorm.any { it.contains(filter.value) } ||
+                        producersNorm.any { it.contains(filter.value) }
+                TrackSearchQuery.Field.YEAR ->
+                    entityYears.any { yr -> TrackSearchQuery.matchesYear(yr, filter.value) }
+                TrackSearchQuery.Field.TITLE -> false
             }
             if (!matched) return false
         }
@@ -206,7 +253,9 @@ object EntityStatsHistoryBuilder {
                 nameNorm.contains(needle) ||
                     subtitleNorm.contains(needle) ||
                     repTrackNorm.contains(needle) ||
-                    genresNorm.any { it.contains(needle) }
+                    genresNorm.any { it.contains(needle) } ||
+                    writersNorm.any { it.contains(needle) } ||
+                    producersNorm.any { it.contains(needle) }
 
             for (term in parsed.freeTextTerms) {
                 if (anyFieldContains(term)) continue

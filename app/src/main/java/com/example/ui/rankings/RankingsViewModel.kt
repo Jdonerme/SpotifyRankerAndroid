@@ -46,9 +46,11 @@ import com.example.ui.components.SnippetPlaybackState
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -283,6 +285,8 @@ class RankingsViewModel(
     val librarySyncState: StateFlow<LibrarySyncUiState> = _librarySyncState.asStateFlow()
     private val _liveVersionLookupState = MutableStateFlow<LiveVersionLookupUiState?>(null)
     val liveVersionLookupState: StateFlow<LiveVersionLookupUiState?> = _liveVersionLookupState.asStateFlow()
+    private var liveVersionLookupJob: Job? = null
+    private var liveVersionStageJob: Job? = null
     val snippetPlaybackState: StateFlow<SnippetPlaybackState> = container.snippetAudioPlayer.state
 
     init {
@@ -1945,8 +1949,10 @@ class RankingsViewModel(
     }
 
     fun findLiveVersionsForTrack(track: TrackEloEntity) {
+        liveVersionLookupJob?.cancel()
+        liveVersionStageJob?.cancel()
         _liveVersionLookupState.value = LiveVersionLookupUiState(track = track, isLoading = true)
-        viewModelScope.launch {
+        liveVersionLookupJob = viewModelScope.launch {
             try {
                 val settings = container.settingsStore.current()
                 if (settings.mockDevModeEnabled) {
@@ -1980,6 +1986,8 @@ class RankingsViewModel(
                     isLoading = false,
                     candidates = candidates,
                 )
+            } catch (err: CancellationException) {
+                throw err
             } catch (err: Exception) {
                 if (isSurfacedGlobally(err)) {
                     _liveVersionLookupState.value = null
@@ -1995,7 +2003,8 @@ class RankingsViewModel(
     }
 
     fun dismissLiveVersionLookup() {
-        if (_liveVersionLookupState.value?.isStaging == true) return
+        liveVersionLookupJob?.cancel()
+        liveVersionStageJob?.cancel()
         _liveVersionLookupState.value = null
     }
 
@@ -2003,23 +2012,22 @@ class RankingsViewModel(
         val current = _liveVersionLookupState.value ?: return
         if (current.isStaging) return
         _liveVersionLookupState.value = current.copy(isStaging = true, errorMessage = null)
-        viewModelScope.launch {
+        liveVersionStageJob?.cancel()
+        liveVersionStageJob = viewModelScope.launch {
             try {
                 val settings = container.settingsStore.current()
-                val token = if (settings.mockDevModeEnabled || settings.cacheModeEnabled) {
-                    null
-                } else {
-                    runCatching { container.authManager.getValidAccessToken(settings.clientId) }.getOrNull()
-                }
                 val protectedIds = container.stagedAuditCommitStore.protectedPlaylistIds()
                 val label = "Swap \"${candidate.singleTrack.name}\" to ${candidate.albumTrack.albumName}"
+                // Use cached local playlists (0 network calls) so staging from the Songs Leaderboard
+                // is instant and never stalls re-fetching every configured playlist.
                 val plan = withContext(Dispatchers.IO) {
                     container.albumSwapPlanner.buildSwapAction(
                         candidates = listOf(candidate),
                         label = label,
                         settings = settings,
-                        accessToken = token,
+                        accessToken = null,
                         protectedPlaylistIds = protectedIds,
+                        preferLocalCache = true,
                     )
                 }
                 if (plan == null) {
@@ -2035,6 +2043,8 @@ class RankingsViewModel(
                 emitTransientNotice(
                     "Staged swap to ${candidate.albumTrack.albumName} ($pendingCount pending in Audit) — Elo & history kept.",
                 )
+            } catch (err: CancellationException) {
+                throw err
             } catch (err: Exception) {
                 _liveVersionLookupState.value = current.copy(
                     isStaging = false,

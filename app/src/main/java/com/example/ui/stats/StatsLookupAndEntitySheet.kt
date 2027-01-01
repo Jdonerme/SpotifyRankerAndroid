@@ -58,10 +58,11 @@ import com.example.ui.components.StudioCard
 import com.example.ui.components.formatElo
 import com.example.ui.favorites.FavoriteEntityArtwork
 import com.example.ui.rankings.DetailMetricTile
-import com.example.ui.rankings.InlineInfoTooltipIcon
 import com.example.ui.rankings.LeaderboardDetailSheetShell
+import com.example.ui.rankings.LeaderboardSearchTagSets
 import com.example.ui.rankings.MetricDefinitions
 import com.example.ui.rankings.RecentFormDetailRow
+import com.example.ui.rankings.SearchTagsInfoButton
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
 import java.text.SimpleDateFormat
@@ -105,6 +106,9 @@ internal fun LazyListScope.statsLookupItems(
                 entity = item.entity,
                 rawQuery = trimmedQuery,
                 entityGenres = item.topGenres,
+                entityWriters = item.topWriters,
+                entityProducers = item.topProducers,
+                entityYears = item.releaseYears,
             )
         }
     }
@@ -116,6 +120,9 @@ internal fun LazyListScope.statsLookupItems(
                 entity = item.entity,
                 rawQuery = trimmedQuery,
                 entityGenres = item.topGenres,
+                entityWriters = item.topWriters,
+                entityProducers = item.topProducers,
+                entityYears = item.releaseYears,
             )
         }
     }
@@ -170,7 +177,7 @@ internal fun LazyListScope.statsLookupItems(
                         text = if (trimmedQuery.isEmpty()) {
                             "Seed your library or Favorite Albums / Artists in Settings to inspect their career stats."
                         } else {
-                            "Try another name or use tags like album:Hush, artist:Weezer, or genre:rock."
+                            "Try another name or use tags like genre:pop, writer:\"Max Martin\", album:Hush, or artist:Weezer."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -288,26 +295,30 @@ private fun StatsLookupControlsCard(
             )
         }
 
-        OutlinedTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            placeholder = {
-                Text(
-                    text = "Search song, album, or artist… (or album:, artist:, genre:)",
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Outlined.Search,
-                    contentDescription = "Search stats cards",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
-            trailingIcon = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                placeholder = {
+                    Text(
+                        text = "Search song, album, artist, genre:, writer:…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.Search,
+                        contentDescription = "Search stats cards",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                trailingIcon = {
                     if (query.isNotEmpty()) {
                         IconButton(
                             onClick = { onQueryChange("") },
@@ -319,25 +330,31 @@ private fun StatsLookupControlsCard(
                             )
                         }
                     }
-                    InlineInfoTooltipIcon(
-                        title = "Lookup Search Tags",
-                        description = "Type freely to match any song, album, or artist, or narrow with tags like album:Hush, artist:\"Radiohead\", genre:rock, or year:2022.",
-                        contentDescription = "Lookup search tips",
-                    )
-                }
-            },
-            singleLine = true,
-            shape = MaterialTheme.shapes.medium,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = studio.emerald,
-                unfocusedBorderColor = studio.borderStrong,
-                focusedContainerColor = MaterialTheme.colorScheme.surface,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("stats_lookup_search_input"),
-        )
+                },
+                singleLine = true,
+                shape = MaterialTheme.shapes.medium,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = studio.emerald,
+                    unfocusedBorderColor = studio.borderStrong,
+                    focusedContainerColor = MaterialTheme.colorScheme.surface,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("stats_lookup_search_input"),
+            )
+            SearchTagsInfoButton(
+                title = "Lookup Search Tags",
+                subtitle = "Type freely or combine tags to narrow songs, albums, and artists.",
+                entries = LeaderboardSearchTagSets.STATS_LOOKUP,
+                onInsertTag = { prefix ->
+                    val trimmed = query.trimEnd()
+                    onQueryChange(if (trimmed.isEmpty()) prefix else "$trimmed $prefix")
+                },
+                contentDescription = "Stats lookup search tag tips",
+                testTag = "stats_lookup_search_info_button",
+            )
+        }
 
         Row(
             modifier = Modifier
@@ -932,6 +949,76 @@ fun EntityStatsDetailBottomSheet(
                                     color = studio.violet,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Aggregated Songwriters & Producers Card (when credits have been fetched)
+        if (snapshot.topWriters.isNotEmpty() || snapshot.topProducers.isNotEmpty()) {
+            Surface(
+                color = studio.surfaceElevated,
+                shape = MaterialTheme.shapes.small,
+                border = BorderStroke(1.dp, studio.border),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (snapshot.topWriters.isNotEmpty()) {
+                        Text(
+                            text = "TOP SONGWRITERS",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = studio.muted,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            snapshot.topWriters.forEach { writer ->
+                                Surface(
+                                    color = studio.amberContainer.copy(alpha = 0.7f),
+                                    shape = MaterialTheme.shapes.extraSmall,
+                                    border = BorderStroke(1.dp, studio.amber.copy(alpha = 0.35f)),
+                                ) {
+                                    Text(
+                                        text = writer,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = studio.amber,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (snapshot.topProducers.isNotEmpty()) {
+                        Text(
+                            text = "TOP PRODUCERS",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = studio.muted,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            snapshot.topProducers.forEach { producer ->
+                                Surface(
+                                    color = studio.skyContainer.copy(alpha = 0.7f),
+                                    shape = MaterialTheme.shapes.extraSmall,
+                                    border = BorderStroke(1.dp, studio.sky.copy(alpha = 0.35f)),
+                                ) {
+                                    Text(
+                                        text = producer,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = studio.sky,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
                             }
                         }
                     }

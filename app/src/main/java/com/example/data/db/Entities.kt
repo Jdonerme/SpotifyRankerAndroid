@@ -52,6 +52,9 @@ data class TrackEloEntity(
     val peakRank: Int? = null,
     val peakRankAt: Long? = null,
     val eloHistorySerialized: String? = null,
+    val songwritersSerialized: String? = null,
+    val producersSerialized: String? = null,
+    val creditsEnrichedAt: Long? = null,
 ) {
     fun parsedGenres(): List<String> =
         genresSerialized
@@ -60,6 +63,25 @@ data class TrackEloEntity(
             ?.filter { it.isNotEmpty() }
             ?.distinctBy { it.lowercase() }
             ?: emptyList()
+
+    fun parsedSongwriters(): List<String> =
+        songwritersSerialized
+            ?.split('\n')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.distinctBy { it.lowercase() }
+            ?: emptyList()
+
+    fun parsedProducers(): List<String> =
+        producersSerialized
+            ?.split('\n')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.distinctBy { it.lowercase() }
+            ?: emptyList()
+
+    fun parsedAllCredits(): List<String> =
+        (parsedSongwriters() + parsedProducers()).distinctBy { it.lowercase() }
 
     val effectivePeakElo: Double
         get() = maxOf(peakElo ?: elo, elo)
@@ -74,6 +96,15 @@ data class TrackEloEntity(
                 .filter { it.isNotEmpty() }
                 .distinctBy { it.lowercase() }
                 .take(8)
+            return if (clean.isEmpty()) null else clean.joinToString("\n")
+        }
+
+        fun encodeCredits(names: Iterable<String>, maxCount: Int = 24): String? {
+            val clean = names
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase() }
+                .take(maxCount)
             return if (clean.isEmpty()) null else clean.joinToString("\n")
         }
 

@@ -102,7 +102,9 @@ import com.example.ui.rankings.FloatingDragOverlay
 import com.example.ui.rankings.LeaderboardDetailSheetShell
 import com.example.ui.rankings.LeaderboardEditModeBar
 import com.example.ui.rankings.LeaderboardEntityCardShell
+import com.example.ui.rankings.LeaderboardSearchTagSets
 import com.example.ui.rankings.LeaderboardSortModeRow
+import com.example.ui.rankings.SearchTagsInfoButton
 import com.example.ui.rankings.LeaderboardSortOption
 import com.example.ui.rankings.MetricDefinitions
 import com.example.ui.rankings.RecentFormDetailRow
@@ -478,45 +480,72 @@ fun FavoriteEntityLeaderboardContent(
                         }
                     }
 
-                    // Live synchronous Search input (fixes IME text erasure)
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = onSearchChange,
-                        placeholder = {
-                            Text(
-                                text = if (isAlbum) "Search albums or artists…" else "Search artists or playlist tracks…",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.Search,
-                                contentDescription = "Search ${entityType.pluralLabel}",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        },
-                        trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { onSearchChange("") }) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Close,
-                                        contentDescription = "Clear search",
-                                    )
+                    // Live synchronous Search input with supported search tags info button
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchChange,
+                            placeholder = {
+                                Text(
+                                    text = if (isAlbum) {
+                                        "Search albums, genre:, writer:…"
+                                    } else {
+                                        "Search artists, genre:, writer:…"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Search,
+                                    contentDescription = "Search ${entityType.pluralLabel}",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { onSearchChange("") }) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Close,
+                                            contentDescription = "Clear search",
+                                        )
+                                    }
                                 }
-                            }
-                        },
-                        singleLine = true,
-                        shape = MaterialTheme.shapes.medium,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = studio.emerald,
-                            unfocusedBorderColor = studio.borderStrong,
-                            focusedContainerColor = MaterialTheme.colorScheme.surface,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("entity_leaderboard_search_${entityType.name.lowercase()}"),
-                    )
+                            },
+                            singleLine = true,
+                            shape = MaterialTheme.shapes.medium,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = studio.emerald,
+                                unfocusedBorderColor = studio.borderStrong,
+                                focusedContainerColor = MaterialTheme.colorScheme.surface,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("entity_leaderboard_search_${entityType.name.lowercase()}"),
+                        )
+                        SearchTagsInfoButton(
+                            title = if (isAlbum) "Albums Search Tags" else "Artists Search Tags",
+                            subtitle = if (isAlbum) {
+                                "Filter albums by genre, songwriter, producer, artist, title, or release year."
+                            } else {
+                                "Filter artists by genre, songwriter, producer, name, or release year."
+                            },
+                            entries = if (isAlbum) LeaderboardSearchTagSets.ALBUMS else LeaderboardSearchTagSets.ARTISTS,
+                            onInsertTag = { prefix ->
+                                val trimmed = searchQuery.trimEnd()
+                                onSearchChange(if (trimmed.isEmpty()) prefix else "$trimmed $prefix")
+                            },
+                            contentDescription = "${entityType.pluralLabel} search tag tips",
+                            testTag = "entity_leaderboard_search_info_${entityType.name.lowercase()}",
+                        )
+                    }
 
                     // Filter chips (matching Songs horizontal row style)
                     Row(

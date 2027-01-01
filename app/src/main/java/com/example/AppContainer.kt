@@ -134,6 +134,9 @@ class AppContainer(context: Context) {
     val genreMetadataResolver: com.example.domain.GenreMetadataResolver =
         com.example.domain.GenreMetadataResolver(appContext, okHttpClient, rankerDao)
 
+    val songwriterMetadataResolver: com.example.domain.SongwriterMetadataResolver =
+        com.example.domain.SongwriterMetadataResolver(appContext, okHttpClient, rankerDao)
+
     val apiClient: SpotifyApiClient = SpotifyApiClient(
         okHttpClient = okHttpClient,
         moshi = moshi,

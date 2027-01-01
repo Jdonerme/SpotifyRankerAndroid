@@ -1095,6 +1095,7 @@ class SingleToAlbumUpgradeEngine(
         fun matchLiveVersionCandidate(
             source: NormalizedTrack,
             candidate: NormalizedTrack,
+            allowMissingDuration: Boolean = true,
         ): SingleToAlbumMatchBasis? {
             if (source.id == candidate.id) return null
             if (!source.albumId.isNullOrBlank() && source.albumId == candidate.albumId) return null
@@ -1114,8 +1115,26 @@ class SingleToAlbumUpgradeEngine(
                 source = source,
                 candidate = candidate,
                 durationToleranceMs = DURATION_TOLERANCE_MS,
+                allowMissingDuration = allowMissingDuration,
             )
         }
+
+        /**
+         * Matcher for user-triggered Targeted Album Sync on a specific studio album: matches
+         * library tracks from other releases into the targeted studio album using the same
+         * ISRC + title/artist/variant/duration (±5s) rules as [matchLiveVersionCandidate],
+         * without rejecting tracks just because their source release had >= tracks or an
+         * alternate ISRC.
+         */
+        fun matchTargetedAlbumCandidate(
+            source: NormalizedTrack,
+            candidate: NormalizedTrack,
+            allowMissingDuration: Boolean = true,
+        ): SingleToAlbumMatchBasis? = matchLiveVersionCandidate(
+            source = source,
+            candidate = candidate,
+            allowMissingDuration = allowMissingDuration,
+        )
 
         /**
          * Picks the best canonical non-expanded standard LP matching [baseAlbumName] & [albumArtist]
@@ -1174,6 +1193,35 @@ class SingleToAlbumUpgradeEngine(
             val matches = pool.mapNotNull { candidate ->
                 val basis = matchSingleToAlbumTrack(
                     single = single,
+                    candidate = candidate,
+                    allowMissingDuration = allowMissingDuration,
+                ) ?: return@mapNotNull null
+                candidate to basis
+            }
+            if (matches.isEmpty()) return null
+
+            return matches.sortedWith(
+                compareByDescending<Pair<NormalizedTrack, SingleToAlbumMatchBasis>> { it.second == SingleToAlbumMatchBasis.ISRC }
+                    .thenByDescending { it.first.albumType.equals("album", ignoreCase = true) }
+                    .thenBy { DELUXE_ALBUM_REGEX.containsMatchIn(it.first.albumName) }
+                    .thenByDescending {
+                        preferredAlbumKeys.isNotEmpty() &&
+                            FavoriteEntityNormalizer.canonicalAlbumKeyForTrack(it.first) in preferredAlbumKeys
+                    }
+                    .thenByDescending { it.first.albumTotalTracks ?: 0 }
+                    .thenBy { it.first.albumName.length },
+            ).first()
+        }
+
+        fun chooseBestTargetedAlbumCandidate(
+            source: NormalizedTrack,
+            pool: List<NormalizedTrack>,
+            preferredAlbumKeys: Set<String> = emptySet(),
+            allowMissingDuration: Boolean = true,
+        ): Pair<NormalizedTrack, SingleToAlbumMatchBasis>? {
+            val matches = pool.mapNotNull { candidate ->
+                val basis = matchTargetedAlbumCandidate(
+                    source = source,
                     candidate = candidate,
                     allowMissingDuration = allowMissingDuration,
                 ) ?: return@mapNotNull null
@@ -1315,12 +1363,32 @@ class SingleToAlbumUpgradeEngine(
          * Re-validates a cached upgrade candidate against the current studio-album and
          * same-album duplicate guards so stale matches disappear immediately without a rescan.
          */
-        fun isValidUpgradeCandidate(candidate: SingleToAlbumCandidate): Boolean =
-            matchSingleToAlbumTrack(
-                single = candidate.singleTrack,
+        fun isValidUpgradeCandidate(candidate: SingleToAlbumCandidate): Boolean {
+            if (
+                matchSingleToAlbumTrack(
+                    single = candidate.singleTrack,
+                    candidate = candidate.albumTrack,
+                    allowMissingDuration = true,
+                ) != null
+            ) {
+                return true
+            }
+            // Retain cross-album targeted matches (e.g. from Targeted Album Sync where source
+            // release had >= tracks or an alternate ISRC) while still rejecting same-album
+            // duplicates and deluxe-edition swaps.
+            val srcAlbumNorm = FavoriteEntityNormalizer.normalizeToken(
+                FavoriteEntityNormalizer.stripEditionSuffixes(candidate.singleTrack.albumName),
+            )
+            val candAlbumNorm = FavoriteEntityNormalizer.normalizeToken(
+                FavoriteEntityNormalizer.stripEditionSuffixes(candidate.albumTrack.albumName),
+            )
+            if (srcAlbumNorm.isNotEmpty() && srcAlbumNorm == candAlbumNorm) return false
+            return matchTargetedAlbumCandidate(
+                source = candidate.singleTrack,
                 candidate = candidate.albumTrack,
                 allowMissingDuration = true,
             ) != null
+        }
 
         /**
          * Returns only valid studio-album upgrades where at least one *other* distinct song from

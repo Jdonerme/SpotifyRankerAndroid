@@ -347,8 +347,7 @@ class TargetedAlbumSyncHelper(
 
         // Check ALL non-local library tracks by this artist not already grouped into this album
         // (including EPs, 7+ track special editions, compilations, or rows missing albumTotalTracks).
-        // `matchSingleToAlbumTrack` enforces strictly larger target track count, variant safety, and
-        // title/artist/duration matching.
+        // Uses the same ISRC + title/artist/variant/duration matcher as "Find Album / Live Version".
         val albumArtistKey = VersionDuplicateDetector.normalizePrimaryArtist(albumArtist)
         val candidateOccurrences = mergedOccurrences.filter { occ ->
             !occ.track.isLocal &&
@@ -364,9 +363,115 @@ class TargetedAlbumSyncHelper(
             nowMs = nowMs,
             isLocalMatch = false,
             allowMissingDuration = true,
+            useTargetedMatcher = true,
             outCandidates = newlyLinkedCandidates,
             outDbUpdates = dbUpdates,
         )
+
+        // Step 2B: Spotify's `/albums/{id}/tracks` returns simplified tracks without `isrc`.
+        // If unmatched tracks remain for this artist, try one quiet batch lookup to hydrate
+        // `isrc` & `durationMs` on the album tracks and re-check against the hydrated pool.
+        val afterPass1Matched = newlyLinkedCandidates.values.mapTo(HashSet()) { it.singleTrack.id }
+        val afterPass1Remaining = candidateOccurrences.filter { it.track.id !in afterPass1Matched }
+        if (afterPass1Remaining.isNotEmpty() && !settings.mockDevModeEnabled && !accessToken.isNullOrBlank()) {
+            val missingIsrcIds = albumPool
+                .asSequence()
+                .filter { it.isrc.isNullOrBlank() && !it.isLocal && it.id.isNotBlank() }
+                .map { it.id }
+                .distinct()
+                .take(SpotifyApiClient.MAX_BATCH_TRACK_LOOKUP)
+                .toList()
+            if (missingIsrcIds.isNotEmpty()) {
+                val hydratedById = runCatching {
+                    delay(SingleToAlbumUpgradeEngine.SEARCH_PACE_DELAY_MS)
+                    apiCalls += 1
+                    apiClient.fetchTracksMetadataBatch(
+                        accessToken = accessToken,
+                        trackIds = missingIsrcIds,
+                        reportNonBlockingError = false,
+                    )
+                }.getOrDefault(emptyMap())
+                if (hydratedById.isNotEmpty()) {
+                    val hydratedPool = albumPool.map { t ->
+                        val full = hydratedById[t.id] ?: return@map t
+                        t.copy(
+                            isrc = full.isrc?.takeIf { it.isNotBlank() } ?: t.isrc,
+                            durationMs = full.durationMs?.takeIf { it > 0L } ?: t.durationMs,
+                        )
+                    }
+                    linkOccurrencesAgainstAlbumPool(
+                        occurrences = afterPass1Remaining,
+                        albumPool = hydratedPool,
+                        trackIdsByTierKey = trackIdsByTierKey,
+                        dbById = dbById,
+                        nowMs = nowMs,
+                        isLocalMatch = false,
+                        allowMissingDuration = true,
+                        useTargetedMatcher = true,
+                        outCandidates = newlyLinkedCandidates,
+                        outDbUpdates = dbUpdates,
+                    )
+                }
+            }
+        }
+
+        // Step 2C: Live-search parity fallback with "Find Album / Live Version".
+        // Covers cases where `/v1/tracks?ids=` is restricted or the user's saved album tracks
+        // come from an older/regional edition of this album while Spotify's live edition has the
+        // missing song (e.g. Touch -> Hush). Prioritizes singles/EPs and caps calls tightly.
+        val afterPass2Matched = newlyLinkedCandidates.values.mapTo(HashSet()) { it.singleTrack.id }
+        val remainingBySingleId = candidateOccurrences
+            .filter { it.track.id !in afterPass2Matched }
+            .groupBy { it.track.id }
+        if (remainingBySingleId.isNotEmpty() && !settings.mockDevModeEnabled && !accessToken.isNullOrBlank()) {
+            val prioritized = remainingBySingleId.entries
+                .sortedWith(
+                    compareByDescending<Map.Entry<String, List<SingleToAlbumUpgradeEngine.TierTrackEntry>>> {
+                        SingleToAlbumUpgradeEngine.isSmallReleaseCandidateForLocalPass(it.value.first().track)
+                    }.thenByDescending { !it.value.first().track.isrc.isNullOrBlank() }
+                        .thenBy { it.value.first().track.albumTotalTracks ?: Int.MAX_VALUE },
+                )
+                .take(MAX_TARGETED_ALBUM_TRACK_SEARCHES)
+
+            for ((_, occs) in prioritized) {
+                val rep = occs.first().track
+                val queries = SingleToAlbumUpgradeEngine.buildSearchQueries(rep)
+                if (queries.isEmpty()) continue
+                val matchingAlbumHits = LinkedHashMap<String, NormalizedTrack>()
+                for ((qIdx, q) in queries.withIndex()) {
+                    delay(SingleToAlbumUpgradeEngine.SEARCH_PACE_DELAY_MS)
+                    apiCalls += 1
+                    val hits = runCatching {
+                        apiClient.searchTracks(
+                            accessToken = accessToken,
+                            query = q,
+                            limit = SpotifyApiClient.MAX_SEARCH_LIMIT,
+                        )
+                    }.getOrDefault(emptyList())
+                    hits.filter { hit ->
+                        FavoriteEntityNormalizer.canonicalAlbumKeyForTrack(hit) == albumEntity.entityKey
+                    }.forEach { matchingAlbumHits.putIfAbsent(it.id, it) }
+                    if (matchingAlbumHits.isNotEmpty() || qIdx >= 1) break
+                }
+                if (matchingAlbumHits.isEmpty()) continue
+                val best = SingleToAlbumUpgradeEngine.chooseBestTargetedAlbumCandidate(
+                    source = rep,
+                    pool = matchingAlbumHits.values.toList(),
+                    allowMissingDuration = true,
+                ) ?: continue
+                recordCandidateAndDbUpdate(
+                    occs = occs,
+                    albumTrack = best.first,
+                    basis = best.second,
+                    trackIdsByTierKey = trackIdsByTierKey,
+                    dbById = dbById,
+                    nowMs = nowMs,
+                    isLocalMatch = false,
+                    outCandidates = newlyLinkedCandidates,
+                    outDbUpdates = dbUpdates,
+                )
+            }
+        }
 
         persistLinks(newlyLinkedCandidates, dbUpdates)
         val linkedCount = newlyLinkedCandidates.values.map { it.singleTrack.id }.distinct().size
@@ -663,6 +768,7 @@ class TargetedAlbumSyncHelper(
         isLocalMatch: Boolean,
         preferredAlbumKeys: Set<String> = emptySet(),
         allowMissingDuration: Boolean = false,
+        useTargetedMatcher: Boolean = false,
         outCandidates: MutableMap<String, SingleToAlbumCandidate>,
         outDbUpdates: MutableMap<String, TrackEloEntity>,
     ) {
@@ -670,12 +776,21 @@ class TargetedAlbumSyncHelper(
         val bySingleId = occurrences.groupBy { it.track.id }
         for ((_, occs) in bySingleId) {
             val rep = occs.first().track
-            val best = SingleToAlbumUpgradeEngine.chooseBestAlbumCandidate(
-                single = rep,
-                pool = albumPool,
-                preferredAlbumKeys = preferredAlbumKeys,
-                allowMissingDuration = allowMissingDuration,
-            ) ?: continue
+            val best = if (useTargetedMatcher) {
+                SingleToAlbumUpgradeEngine.chooseBestTargetedAlbumCandidate(
+                    source = rep,
+                    pool = albumPool,
+                    preferredAlbumKeys = preferredAlbumKeys,
+                    allowMissingDuration = allowMissingDuration,
+                )
+            } else {
+                SingleToAlbumUpgradeEngine.chooseBestAlbumCandidate(
+                    single = rep,
+                    pool = albumPool,
+                    preferredAlbumKeys = preferredAlbumKeys,
+                    allowMissingDuration = allowMissingDuration,
+                )
+            } ?: continue
             recordCandidateAndDbUpdate(
                 occs = occs,
                 albumTrack = best.first,
@@ -751,5 +866,9 @@ class TargetedAlbumSyncHelper(
                 newlyCheckedSingleIds = newCandidates.values.map { it.singleTrack.id }.toSet(),
             )
         }
+    }
+
+    companion object {
+        private const val MAX_TARGETED_ALBUM_TRACK_SEARCHES = 6
     }
 }

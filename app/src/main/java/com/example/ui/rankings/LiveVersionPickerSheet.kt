@@ -70,7 +70,7 @@ fun LiveVersionPickerSheet(
     val track = state.track
 
     ModalBottomSheet(
-        onDismissRequest = { if (!state.isStaging) onDismiss() },
+        onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
         modifier = Modifier.testTag("live_version_picker_sheet"),
@@ -188,11 +188,30 @@ fun LiveVersionPickerSheet(
                 }
 
                 else -> {
-                    Text(
-                        text = "Swaps are staged into Audit so your Elo, RD, and comparison history carry over untouched.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (state.isStaging) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = studio.emerald,
+                            )
+                            Text(
+                                text = "Staging swap into Audit…",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = studio.emerald,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "Swaps are staged into Audit so your Elo, RD, and comparison history carry over untouched.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier

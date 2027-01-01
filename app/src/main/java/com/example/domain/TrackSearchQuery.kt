@@ -10,8 +10,10 @@ import java.util.Locale
  *   Multi-word plain queries match if either the full phrase appears in a field or every word
  *   appears in at least one searchable field.
  * - Field tags restrict matching to a specific attribute:
- *   `album:` (`alb:`), `artist:` (`art:`), `title:` (`song:`, `track:`), `genre:`, `year:`.
- * - Tag values support both quoted phrases (`album:"Channel Orange" pyramids`) and
+ *   `album:` (`alb:`), `artist:` (`art:`), `title:` (`song:`, `track:`), `genre:` (`g:`),
+ *   `writer:` (`songwriter:`, `composer:`, `lyricist:`), `producer:` (`prod:`),
+ *   `credit:` (`credits:`), `year:` (`yr:`, `decade:`).
+ * - Tag values support both quoted phrases (`writer:"Max Martin" genre:pop`) and
  *   phone-friendly unquoted multi-word values up to the next tag (`album:Channel Orange artist:Frank`).
  */
 data class TrackSearchQuery(
@@ -24,6 +26,9 @@ data class TrackSearchQuery(
         TITLE,
         GENRE,
         YEAR,
+        WRITER,
+        PRODUCER,
+        CREDIT,
     }
 
     data class TagFilter(
@@ -45,6 +50,8 @@ data class TrackSearchQuery(
         val albumLower = track.albumName?.lowercase(Locale.US)
         val resolvedAlbumLower = track.resolvedAlbumName?.lowercase(Locale.US)
         val genresLower = track.genresSerialized?.lowercase(Locale.US)
+        val writersLower = track.songwritersSerialized?.lowercase(Locale.US)
+        val producersLower = track.producersSerialized?.lowercase(Locale.US)
 
         for (filter in tagFilters) {
             val matched = when (filter.field) {
@@ -62,6 +69,13 @@ data class TrackSearchQuery(
                     genresLower != null && genresLower.contains(filter.value)
                 Field.YEAR ->
                     matchesYear(track.releaseYear, filter.value)
+                Field.WRITER ->
+                    writersLower != null && writersLower.contains(filter.value)
+                Field.PRODUCER ->
+                    producersLower != null && producersLower.contains(filter.value)
+                Field.CREDIT ->
+                    (writersLower != null && writersLower.contains(filter.value)) ||
+                        (producersLower != null && producersLower.contains(filter.value))
             }
             if (!matched) return false
         }
@@ -74,7 +88,9 @@ data class TrackSearchQuery(
                     (albumLower != null && albumLower.contains(needle)) ||
                     (resolvedAlbumLower != null && resolvedAlbumLower.contains(needle)) ||
                     (albumArtistLower != null && albumArtistLower.contains(needle)) ||
-                    (resolvedAlbumArtistLower != null && resolvedAlbumArtistLower.contains(needle))
+                    (resolvedAlbumArtistLower != null && resolvedAlbumArtistLower.contains(needle)) ||
+                    (writersLower != null && writersLower.contains(needle)) ||
+                    (producersLower != null && producersLower.contains(needle))
 
             for (term in freeTextTerms) {
                 if (anyDefaultFieldContains(term)) continue
@@ -100,7 +116,19 @@ data class TrackSearchQuery(
             "song" to Field.TITLE,
             "track" to Field.TITLE,
             "genre" to Field.GENRE,
+            "g" to Field.GENRE,
             "year" to Field.YEAR,
+            "yr" to Field.YEAR,
+            "decade" to Field.YEAR,
+            "writer" to Field.WRITER,
+            "songwriter" to Field.WRITER,
+            "written" to Field.WRITER,
+            "composer" to Field.WRITER,
+            "lyricist" to Field.WRITER,
+            "producer" to Field.PRODUCER,
+            "prod" to Field.PRODUCER,
+            "credit" to Field.CREDIT,
+            "credits" to Field.CREDIT,
         )
 
         fun parse(rawQuery: String): TrackSearchQuery {
@@ -228,7 +256,7 @@ data class TrackSearchQuery(
             return field to (colonIdx + 1)
         }
 
-        private fun matchesYear(releaseYear: Int?, queryValue: String): Boolean {
+        internal fun matchesYear(releaseYear: Int?, queryValue: String): Boolean {
             val year = releaseYear ?: return false
             val q = queryValue.trim().lowercase(Locale.US)
             if (q.isEmpty()) return true

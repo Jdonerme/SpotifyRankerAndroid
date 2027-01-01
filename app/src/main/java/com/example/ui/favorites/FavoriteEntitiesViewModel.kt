@@ -20,6 +20,7 @@ import com.example.domain.EntityCompareScope
 import com.example.domain.EntityMatchup
 import com.example.domain.EntityScoreCalculator
 import com.example.domain.EntityScoreMetrics
+import com.example.domain.EntityStatsHistoryBuilder
 import com.example.domain.FavoriteEntityMatchmaker
 import com.example.domain.FavoriteEntityNormalizer
 import com.example.domain.FavoriteEntitySuggestion
@@ -164,6 +165,14 @@ data class FavoriteEntitiesUiState(
     val artistComparisonsCount: Int = 0,
     val albumTopSongsByKey: Map<String, List<String>> = emptyMap(),
     val artistTopSongsByKey: Map<String, List<String>> = emptyMap(),
+    val albumGenresByKey: Map<String, List<String>> = emptyMap(),
+    val artistGenresByKey: Map<String, List<String>> = emptyMap(),
+    val albumWritersByKey: Map<String, List<String>> = emptyMap(),
+    val artistWritersByKey: Map<String, List<String>> = emptyMap(),
+    val albumProducersByKey: Map<String, List<String>> = emptyMap(),
+    val artistProducersByKey: Map<String, List<String>> = emptyMap(),
+    val albumYearsByKey: Map<String, Set<Int>> = emptyMap(),
+    val artistYearsByKey: Map<String, Set<Int>> = emptyMap(),
     val albumMetricsByKey: Map<String, EntityScoreMetrics> = emptyMap(),
     val artistMetricsByKey: Map<String, EntityScoreMetrics> = emptyMap(),
     val albumSuggestions: List<FavoriteEntitySuggestion> = emptyList(),
@@ -239,7 +248,11 @@ data class FavoriteEntitiesUiState(
                     .thenBy { it.first.displayName.lowercase(Locale.US) },
             )
         }
-        val q = queryOverride.trim().lowercase(Locale.US)
+        val trimmedQuery = queryOverride.trim()
+        val genresMap = if (type == FavoriteEntityType.ALBUM) albumGenresByKey else artistGenresByKey
+        val writersMap = if (type == FavoriteEntityType.ALBUM) albumWritersByKey else artistWritersByKey
+        val producersMap = if (type == FavoriteEntityType.ALBUM) albumProducersByKey else artistProducersByKey
+        val yearsMap = if (type == FavoriteEntityType.ALBUM) albumYearsByKey else artistYearsByKey
         return sorted.mapIndexedNotNull { idx, (item, metrics) ->
             val passesFilter = when (leaderboardFilter) {
                 EntityLeaderboardFilter.ALL -> true
@@ -247,10 +260,15 @@ data class FavoriteEntitiesUiState(
                 EntityLeaderboardFilter.CANDIDATES -> !item.inPlaylist
             }
             if (!passesFilter) return@mapIndexedNotNull null
-            if (q.isNotEmpty()) {
-                val match = item.displayName.lowercase(Locale.US).contains(q) ||
-                    item.subtitle.lowercase(Locale.US).contains(q) ||
-                    (item.representativeTrackTitle?.lowercase(Locale.US)?.contains(q) == true)
+            if (trimmedQuery.isNotEmpty()) {
+                val match = EntityStatsHistoryBuilder.matchesEntityQuery(
+                    entity = item,
+                    rawQuery = trimmedQuery,
+                    entityGenres = genresMap[item.entityKey].orEmpty(),
+                    entityWriters = writersMap[item.entityKey].orEmpty(),
+                    entityProducers = producersMap[item.entityKey].orEmpty(),
+                    entityYears = yearsMap[item.entityKey].orEmpty(),
+                )
                 if (!match) return@mapIndexedNotNull null
             }
             RankedEntityRow(
@@ -434,6 +452,14 @@ class FavoriteEntitiesViewModel(
         val tracks: List<TrackEloEntity>,
         val albumTopSongsByKey: Map<String, List<String>>,
         val artistTopSongsByKey: Map<String, List<String>>,
+        val albumGenresByKey: Map<String, List<String>>,
+        val artistGenresByKey: Map<String, List<String>>,
+        val albumWritersByKey: Map<String, List<String>>,
+        val artistWritersByKey: Map<String, List<String>>,
+        val albumProducersByKey: Map<String, List<String>>,
+        val artistProducersByKey: Map<String, List<String>>,
+        val albumYearsByKey: Map<String, Set<Int>>,
+        val artistYearsByKey: Map<String, Set<Int>>,
     )
 
     private data class DerivedDbState(
@@ -446,6 +472,14 @@ class FavoriteEntitiesViewModel(
         val artistComps: Int,
         val albumTopSongsByKey: Map<String, List<String>>,
         val artistTopSongsByKey: Map<String, List<String>>,
+        val albumGenresByKey: Map<String, List<String>>,
+        val artistGenresByKey: Map<String, List<String>>,
+        val albumWritersByKey: Map<String, List<String>>,
+        val artistWritersByKey: Map<String, List<String>>,
+        val albumProducersByKey: Map<String, List<String>>,
+        val artistProducersByKey: Map<String, List<String>>,
+        val albumYearsByKey: Map<String, Set<Int>>,
+        val artistYearsByKey: Map<String, Set<Int>>,
         val albumMetricsByKey: Map<String, EntityScoreMetrics>,
         val artistMetricsByKey: Map<String, EntityScoreMetrics>,
         val albumSuggestions: List<FavoriteEntitySuggestion>,
@@ -489,15 +523,37 @@ class FavoriteEntitiesViewModel(
             val tracksByElo = tracks.sortedByDescending { it.elo }
             val albumTopMap = HashMap<String, MutableList<String>>()
             val artistTopMap = HashMap<String, MutableList<String>>()
+            val albumGenresAcc = HashMap<String, LinkedHashSet<String>>()
+            val artistGenresAcc = HashMap<String, LinkedHashSet<String>>()
+            val albumWritersAcc = HashMap<String, LinkedHashSet<String>>()
+            val artistWritersAcc = HashMap<String, LinkedHashSet<String>>()
+            val albumProducersAcc = HashMap<String, LinkedHashSet<String>>()
+            val artistProducersAcc = HashMap<String, LinkedHashSet<String>>()
+            val albumYearsAcc = HashMap<String, HashSet<Int>>()
+            val artistYearsAcc = HashMap<String, HashSet<Int>>()
+
             for (track in tracksByElo) {
+                val genres = track.parsedGenres()
+                val writers = track.parsedSongwriters()
+                val producers = track.parsedProducers()
+                val year = track.releaseYear
+
                 FavoriteEntityNormalizer.canonicalAlbumKeyForTrack(track)?.let { aKey ->
                     val list = albumTopMap.getOrPut(aKey) { mutableListOf() }
                     if (list.size < 3) list.add(track.title)
+                    if (genres.isNotEmpty()) albumGenresAcc.getOrPut(aKey) { LinkedHashSet() }.addAll(genres)
+                    if (writers.isNotEmpty()) albumWritersAcc.getOrPut(aKey) { LinkedHashSet() }.addAll(writers)
+                    if (producers.isNotEmpty()) albumProducersAcc.getOrPut(aKey) { LinkedHashSet() }.addAll(producers)
+                    if (year != null) albumYearsAcc.getOrPut(aKey) { HashSet() }.add(year)
                 }
                 for (artistName in FavoriteEntityNormalizer.extractCreditedArtists(track)) {
                     val artKey = FavoriteEntityNormalizer.canonicalArtistKey(artistName)
                     val list = artistTopMap.getOrPut(artKey) { mutableListOf() }
                     if (list.size < 3) list.add(track.title)
+                    if (genres.isNotEmpty()) artistGenresAcc.getOrPut(artKey) { LinkedHashSet() }.addAll(genres)
+                    if (writers.isNotEmpty()) artistWritersAcc.getOrPut(artKey) { LinkedHashSet() }.addAll(writers)
+                    if (producers.isNotEmpty()) artistProducersAcc.getOrPut(artKey) { LinkedHashSet() }.addAll(producers)
+                    if (year != null) artistYearsAcc.getOrPut(artKey) { HashSet() }.add(year)
                 }
             }
             cachedAlbumTopSongs = albumTopMap
@@ -506,6 +562,14 @@ class FavoriteEntitiesViewModel(
                 tracks = tracks,
                 albumTopSongsByKey = albumTopMap,
                 artistTopSongsByKey = artistTopMap,
+                albumGenresByKey = albumGenresAcc.mapValues { it.value.toList() },
+                artistGenresByKey = artistGenresAcc.mapValues { it.value.toList() },
+                albumWritersByKey = albumWritersAcc.mapValues { it.value.toList() },
+                artistWritersByKey = artistWritersAcc.mapValues { it.value.toList() },
+                albumProducersByKey = albumProducersAcc.mapValues { it.value.toList() },
+                artistProducersByKey = artistProducersAcc.mapValues { it.value.toList() },
+                albumYearsByKey = albumYearsAcc,
+                artistYearsByKey = artistYearsAcc,
             )
         }
         .flowOn(Dispatchers.Default)
@@ -576,6 +640,14 @@ class FavoriteEntitiesViewModel(
             artistComps = counts.artistComps,
             albumTopSongsByKey = trackCache.albumTopSongsByKey,
             artistTopSongsByKey = trackCache.artistTopSongsByKey,
+            albumGenresByKey = trackCache.albumGenresByKey,
+            artistGenresByKey = trackCache.artistGenresByKey,
+            albumWritersByKey = trackCache.albumWritersByKey,
+            artistWritersByKey = trackCache.artistWritersByKey,
+            albumProducersByKey = trackCache.albumProducersByKey,
+            artistProducersByKey = trackCache.artistProducersByKey,
+            albumYearsByKey = trackCache.albumYearsByKey,
+            artistYearsByKey = trackCache.artistYearsByKey,
             albumMetricsByKey = albumMetricsMap,
             artistMetricsByKey = artistMetricsMap,
             albumSuggestions = albumSuggestions,
@@ -640,6 +712,14 @@ class FavoriteEntitiesViewModel(
             artistComparisonsCount = db.artistComps + db.settings.prunedArtistComparisonsCount,
             albumTopSongsByKey = db.albumTopSongsByKey,
             artistTopSongsByKey = db.artistTopSongsByKey,
+            albumGenresByKey = db.albumGenresByKey,
+            artistGenresByKey = db.artistGenresByKey,
+            albumWritersByKey = db.albumWritersByKey,
+            artistWritersByKey = db.artistWritersByKey,
+            albumProducersByKey = db.albumProducersByKey,
+            artistProducersByKey = db.artistProducersByKey,
+            albumYearsByKey = db.albumYearsByKey,
+            artistYearsByKey = db.artistYearsByKey,
             albumMetricsByKey = db.albumMetricsByKey,
             artistMetricsByKey = db.artistMetricsByKey,
             albumSuggestions = db.albumSuggestions,

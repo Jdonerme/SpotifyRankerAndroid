@@ -58,6 +58,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class AuditFilterTab(val label: String) {
     ALL("All"),
@@ -1633,13 +1634,15 @@ class AuditViewModel(
                     runCatching { container.authManager.getValidAccessToken(settings.clientId) }.getOrNull()
                 }
                 val protectedIds = container.stagedAuditCommitStore.protectedPlaylistIds()
-                val plan = container.albumSwapPlanner.buildSwapAction(
-                    candidates = candidates,
-                    label = label,
-                    settings = settings,
-                    accessToken = token,
-                    protectedPlaylistIds = protectedIds,
-                ) ?: return@launch
+                val plan = withContext(Dispatchers.IO) {
+                    container.albumSwapPlanner.buildSwapAction(
+                        candidates = candidates,
+                        label = label,
+                        settings = settings,
+                        accessToken = token,
+                        protectedPlaylistIds = protectedIds,
+                    )
+                } ?: return@launch
 
                 container.stagedAuditCommitStore.enqueue(plan.action)
                 val pendingCount = container.stagedAuditCommitStore.actions.value.size

@@ -60,6 +60,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.db.FavoriteEntityElo
 import com.example.data.db.TrackEloEntity
+import com.example.domain.CreditRoleFilter
+import com.example.domain.CreditSortMode
+import com.example.domain.CreditStatsRow
 import com.example.domain.EraStatsRow
 import com.example.domain.GenreSortMode
 import com.example.domain.GenreStatsRow
@@ -87,6 +90,7 @@ import kotlinx.coroutines.launch
 private enum class StatsSubTab(val label: String, val testTag: String) {
     OVERVIEW("Overview", "stats_subtab_overview"),
     GENRES_ERAS("Genres", "stats_subtab_genres"),
+    CREDITS("Writers", "stats_subtab_credits"),
     PEAKS_ACTIVITY("Peaks", "stats_subtab_peaks"),
     LOOKUP("Lookup", "stats_subtab_lookup"),
 }
@@ -114,14 +118,19 @@ fun StatsScreen(
     var lookupQuery by rememberSaveable { mutableStateOf("") }
     var lookupCategory by rememberSaveable { mutableStateOf(StatsLookupCategory.ALL) }
     var genreSortMode by rememberSaveable { mutableStateOf(GenreSortMode.GENRE_SCORE) }
+    var creditRoleFilter by rememberSaveable { mutableStateOf(CreditRoleFilter.SONGWRITERS) }
+    var creditSortMode by rememberSaveable { mutableStateOf(CreditSortMode.CREDIT_SCORE) }
+    var creditBehindTheScenesOnly by rememberSaveable { mutableStateOf(true) }
     var activeQuadrant by rememberSaveable { mutableStateOf(TasteQuadrant.HIDDEN_GEMS) }
     var peaksFilter by rememberSaveable { mutableStateOf(PeaksFilterMode.HALL_OF_FAME) }
     var moverWindow by rememberSaveable { mutableStateOf(MoverTimeWindow.LAST_30D) }
     var userChoseMoverWindow by rememberSaveable { mutableStateOf(false) }
 
     var inspectedGenre by remember { mutableStateOf<GenreStatsRow?>(null) }
+    var inspectedCredit by remember { mutableStateOf<CreditStatsRow?>(null) }
     var inspectedEra by remember { mutableStateOf<EraStatsRow?>(null) }
     var showEnrichDialog by remember { mutableStateOf(false) }
+    var showCreditsEnrichDialog by remember { mutableStateOf(false) }
 
     var inspectedTrack by remember { mutableStateOf<TrackEloEntity?>(null) }
     var trackDetailSnapshot by remember { mutableStateOf<TrackDetailSnapshot?>(null) }
@@ -212,12 +221,12 @@ fun StatsScreen(
                 }
             }
 
-            // 4-Pill Segmented Sub-Tab Switcher
+            // 5-Pill Segmented Sub-Tab Switcher
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 StatsSubTab.entries.forEach { tab ->
                     val selected = activeSubTab == tab
@@ -234,7 +243,7 @@ fun StatsScreen(
                             .height(48.dp)
                             .testTag(tab.testTag),
                     ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
                             Text(
                                 text = tab.label,
                                 style = MaterialTheme.typography.labelMedium.copy(
@@ -338,6 +347,29 @@ fun StatsScreen(
                             }
                         }
 
+                        StatsSubTab.CREDITS -> {
+                            item(key = "credits_enrich_banner") {
+                                CreditsEnrichCard(
+                                    snapshot = snapshot,
+                                    enrichment = state.creditsEnrichment,
+                                    onOpenDialog = { showCreditsEnrichDialog = true },
+                                    onCancel = { viewModel.cancelCreditsEnrichment() },
+                                )
+                            }
+                            item(key = "top_credits_card") {
+                                TopCreditsLeaderboardCard(
+                                    snapshot = snapshot,
+                                    roleFilter = creditRoleFilter,
+                                    sortMode = creditSortMode,
+                                    behindTheScenesOnly = creditBehindTheScenesOnly,
+                                    onSelectRoleFilter = { creditRoleFilter = it },
+                                    onSelectSortMode = { creditSortMode = it },
+                                    onToggleBehindTheScenes = { creditBehindTheScenesOnly = it },
+                                    onSelectCredit = { inspectedCredit = it },
+                                )
+                            }
+                        }
+
                         StatsSubTab.PEAKS_ACTIVITY -> {
                             item(key = "peaks_card") {
                                 val effectiveWindow = if (userChoseMoverWindow) {
@@ -416,6 +448,42 @@ fun StatsScreen(
                 openTrackDetail(track)
             },
             onDismiss = { inspectedEra = null },
+        )
+    }
+
+    inspectedCredit?.let { credit ->
+        val pool = when (creditRoleFilter) {
+            CreditRoleFilter.SONGWRITERS ->
+                if (creditBehindTheScenesOnly) snapshot.behindTheScenesSongwriterRows else snapshot.songwriterRows
+            CreditRoleFilter.PRODUCERS ->
+                if (creditBehindTheScenesOnly) snapshot.behindTheScenesProducerRows else snapshot.producerRows
+            CreditRoleFilter.ALL_CREDITS ->
+                if (creditBehindTheScenesOnly) snapshot.behindTheScenesAllCreditRows else snapshot.allCreditRows
+        }
+        val freshCredit = pool.firstOrNull { it.personName.equals(credit.personName, ignoreCase = true) } ?: credit
+        CreditDetailBottomSheet(
+            credit = freshCredit,
+            onTrackClick = { track ->
+                inspectedCredit = null
+                openTrackDetail(track)
+            },
+            onDismiss = { inspectedCredit = null },
+        )
+    }
+
+    if (showCreditsEnrichDialog) {
+        CreditsEnrichDialog(
+            uncheckedCount = (snapshot.totalTracks - snapshot.creditsCheckedTracksCount).coerceAtLeast(0),
+            checkedCount = snapshot.creditsCheckedTracksCount,
+            onStart = { forceRefresh ->
+                showCreditsEnrichDialog = false
+                viewModel.startCreditsEnrichment(forceRefresh = forceRefresh)
+            },
+            onClearCredits = {
+                showCreditsEnrichDialog = false
+                viewModel.clearSongCredits()
+            },
+            onDismiss = { showCreditsEnrichDialog = false },
         )
     }
 

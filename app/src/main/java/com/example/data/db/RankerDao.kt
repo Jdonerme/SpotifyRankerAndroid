@@ -171,6 +171,11 @@ interface RankerDao {
     )
     suspend fun clearAutoTaggedGenres(): Int
 
+    @Query(
+        "UPDATE track_elo SET songwritersSerialized = NULL, producersSerialized = NULL, creditsEnrichedAt = NULL",
+    )
+    suspend fun clearSongCredits(): Int
+
     @Query("SELECT COUNT(*) FROM play_event WHERE trackId = :trackId AND playedAt >= :sinceMs")
     suspend fun countRecentPlays(trackId: String, sinceMs: Long): Int
 

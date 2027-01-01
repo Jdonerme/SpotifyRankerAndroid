@@ -7,6 +7,7 @@ import com.example.AppContainer
 import com.example.data.db.FavoriteEntityElo
 import com.example.data.db.FavoriteEntityType
 import com.example.data.db.TrackEloEntity
+import com.example.domain.CreditsEnrichmentState
 import com.example.domain.EntityEloHistorySummary
 import com.example.domain.EntityScoreCalculator
 import com.example.domain.EntityScoreMetrics
@@ -41,6 +42,9 @@ data class StatsLookupEntityItem(
     val entity: FavoriteEntityElo,
     val scoreMetrics: EntityScoreMetrics,
     val topGenres: List<String>,
+    val topWriters: List<String> = emptyList(),
+    val topProducers: List<String> = emptyList(),
+    val releaseYears: Set<Int> = emptySet(),
 )
 
 data class StatsLookupCatalog(
@@ -57,6 +61,8 @@ data class EntityStatsDetailSnapshot(
     val recentForm: TrackRecentForm,
     val libraryTracks: List<TrackEloEntity>,
     val topGenres: List<String>,
+    val topWriters: List<String> = emptyList(),
+    val topProducers: List<String> = emptyList(),
     val releaseYearLabel: String?,
     val totalPlays: Int,
     val tier1TrackCount: Int,
@@ -66,6 +72,7 @@ data class EntityStatsDetailSnapshot(
 data class StatsUiState(
     val snapshot: LibraryStatsSnapshot = LibraryStatsSnapshot(),
     val enrichment: MetadataEnrichmentState = MetadataEnrichmentState(),
+    val creditsEnrichment: CreditsEnrichmentState = CreditsEnrichmentState(),
     val showTierBadges: Boolean = true,
     val isLoading: Boolean = true,
     val suggestedGenres: List<String> = DEFAULT_SUGGESTED_GENRES,
@@ -125,10 +132,12 @@ class StatsViewModel(
     val uiState: StateFlow<StatsUiState> = combine(
         rawDataFlow,
         container.genreMetadataResolver.state,
-    ) { (snapshot, showTiers, suggested), enrichment ->
+        container.songwriterMetadataResolver.state,
+    ) { (snapshot, showTiers, suggested), enrichment, creditsEnrichment ->
         StatsUiState(
             snapshot = snapshot,
             enrichment = enrichment,
+            creditsEnrichment = creditsEnrichment,
             showTierBadges = showTiers,
             isLoading = false,
             suggestedGenres = suggested,
@@ -178,39 +187,39 @@ class StatsViewModel(
         }
 
         val rankedAlbums = albums.mapIndexed { idx, album ->
+            val entityTracks = albumTracksByKey[album.entityKey].orEmpty()
             val metrics = albumMetricsByKey[album.entityKey]
                 ?: EntityScoreCalculator.computeAlbumMetrics(
                     rankedSongCount = album.rankedSongCount,
                     avgSongElo = album.avgSongElo,
                     totalAlbumTracks = album.totalAlbumTracks,
                 )
-            val genres = EntityStatsHistoryBuilder.aggregateTopGenres(
-                tracks = albumTracksByKey[album.entityKey].orEmpty(),
-                limit = 4,
-            )
             StatsLookupEntityItem(
                 globalRank = idx + 1,
                 entity = album,
                 scoreMetrics = metrics,
-                topGenres = genres,
+                topGenres = EntityStatsHistoryBuilder.aggregateTopGenres(tracks = entityTracks, limit = 10),
+                topWriters = EntityStatsHistoryBuilder.aggregateTopWriters(tracks = entityTracks, limit = 24),
+                topProducers = EntityStatsHistoryBuilder.aggregateTopProducers(tracks = entityTracks, limit = 24),
+                releaseYears = entityTracks.mapNotNull { it.releaseYear }.toSet(),
             )
         }
 
         val rankedArtists = artists.mapIndexed { idx, artist ->
+            val entityTracks = artistTracksByKey[artist.entityKey].orEmpty()
             val metrics = artistMetricsByKey[artist.entityKey]
                 ?: EntityScoreCalculator.computeArtistMetrics(
                     rankedSongCount = artist.rankedSongCount,
                     avgSongElo = artist.avgSongElo,
                 )
-            val genres = EntityStatsHistoryBuilder.aggregateTopGenres(
-                tracks = artistTracksByKey[artist.entityKey].orEmpty(),
-                limit = 4,
-            )
             StatsLookupEntityItem(
                 globalRank = idx + 1,
                 entity = artist,
                 scoreMetrics = metrics,
-                topGenres = genres,
+                topGenres = EntityStatsHistoryBuilder.aggregateTopGenres(tracks = entityTracks, limit = 10),
+                topWriters = EntityStatsHistoryBuilder.aggregateTopWriters(tracks = entityTracks, limit = 32),
+                topProducers = EntityStatsHistoryBuilder.aggregateTopProducers(tracks = entityTracks, limit = 32),
+                releaseYears = entityTracks.mapNotNull { it.releaseYear }.toSet(),
             )
         }
 
@@ -250,6 +259,27 @@ class StatsViewModel(
                 "Cleared auto-tagged genres on $cleared song${if (cleared == 1) "" else "s"} (manual edits kept)."
             } else {
                 "No auto-tagged genres to clear."
+            }
+        }
+    }
+
+    fun startCreditsEnrichment(forceRefresh: Boolean) {
+        container.songwriterMetadataResolver.startEnrichment(forceRefresh = forceRefresh)
+    }
+
+    fun cancelCreditsEnrichment() {
+        container.songwriterMetadataResolver.cancelEnrichment()
+    }
+
+    fun clearSongCredits() {
+        viewModelScope.launch {
+            val cleared = runCatching {
+                container.songwriterMetadataResolver.clearCredits()
+            }.getOrDefault(0)
+            _statusBanner.value = if (cleared > 0) {
+                "Cleared songwriter & producer credits on $cleared song${if (cleared == 1) "" else "s"}."
+            } else {
+                "No songwriter credits to clear."
             }
         }
     }
@@ -333,6 +363,8 @@ class StatsViewModel(
             val history = EntityStatsHistoryBuilder.buildHistory(entity = fresh, logs = logs)
             val recentForm = TrackFormCalculator.fromEntityLogs(entity = fresh, logsForEntity = logs)
             val topGenres = EntityStatsHistoryBuilder.aggregateTopGenres(libraryTracks, limit = 8)
+            val topWriters = EntityStatsHistoryBuilder.aggregateTopWriters(libraryTracks, limit = 10)
+            val topProducers = EntityStatsHistoryBuilder.aggregateTopProducers(libraryTracks, limit = 8)
             val releaseYearLabel = EntityStatsHistoryBuilder.releaseYearLabel(libraryTracks, isAlbum = isAlbum)
             val totalPlays = libraryTracks.sumOf { it.playCount }
             val tier1Count = libraryTracks.count { it.currentTier == 1 }
@@ -346,6 +378,8 @@ class StatsViewModel(
                 recentForm = recentForm,
                 libraryTracks = libraryTracks,
                 topGenres = topGenres,
+                topWriters = topWriters,
+                topProducers = topProducers,
                 releaseYearLabel = releaseYearLabel,
                 totalPlays = totalPlays,
                 tier1TrackCount = tier1Count,

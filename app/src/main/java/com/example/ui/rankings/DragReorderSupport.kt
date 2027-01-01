@@ -1555,6 +1555,78 @@ fun TrackDetailBottomSheet(
                     }
                 }
             }
+
+            // Songwriters & Producers (fetched via MusicBrainz)
+            val songwriters = remember(entity.songwritersSerialized) { entity.parsedSongwriters() }
+            val producers = remember(entity.producersSerialized) { entity.parsedProducers() }
+            if (songwriters.isNotEmpty() || producers.isNotEmpty()) {
+                Surface(
+                    color = studio.surfaceElevated,
+                    shape = MaterialTheme.shapes.small,
+                    border = BorderStroke(1.dp, studio.border),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (songwriters.isNotEmpty()) {
+                            Text(
+                                text = "SONGWRITERS",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = studio.muted,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                songwriters.forEach { writer ->
+                                    Surface(
+                                        color = studio.amberContainer.copy(alpha = 0.7f),
+                                        shape = MaterialTheme.shapes.extraSmall,
+                                        border = BorderStroke(1.dp, studio.amber.copy(alpha = 0.35f)),
+                                    ) {
+                                        Text(
+                                            text = writer,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                            color = studio.amber,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (producers.isNotEmpty()) {
+                            Text(
+                                text = "PRODUCERS",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = studio.muted,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                producers.forEach { producer ->
+                                    Surface(
+                                        color = studio.skyContainer.copy(alpha = 0.7f),
+                                        shape = MaterialTheme.shapes.extraSmall,
+                                        border = BorderStroke(1.dp, studio.sky.copy(alpha = 0.35f)),
+                                    ) {
+                                        Text(
+                                            text = producer,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                            color = studio.sky,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if (breakdown.fatiguePlays > 0 || breakdown.isOverplayed) {

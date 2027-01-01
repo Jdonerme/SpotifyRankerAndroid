@@ -482,6 +482,9 @@ class EloSeedingEngine(
                 releaseYear = draft.track.releaseYear ?: prior?.releaseYear,
                 peakElo = finalElo,
                 peakEloAt = now,
+                songwritersSerialized = prior?.songwritersSerialized,
+                producersSerialized = prior?.producersSerialized,
+                creditsEnrichedAt = prior?.creditsEnrichedAt,
             )
         }
 
@@ -651,6 +654,9 @@ class EloSeedingEngine(
                 releaseYear = track.releaseYear ?: prior?.releaseYear,
                 peakElo = baseElo,
                 peakEloAt = now,
+                songwritersSerialized = prior?.songwritersSerialized,
+                producersSerialized = prior?.producersSerialized,
+                creditsEnrichedAt = prior?.creditsEnrichedAt,
             )
         }
 

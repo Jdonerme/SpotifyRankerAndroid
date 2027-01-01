@@ -262,6 +262,7 @@ class SpotifyApiClient(
         trackIds: List<String>,
         onBatchProgress: (suspend (batchIndex: Int, totalBatches: Int, fetchedCount: Int) -> Unit)? = null,
         onRateLimitWait: RateLimitWaitListener? = null,
+        reportNonBlockingError: Boolean = true,
     ): Map<String, NormalizedTrack> {
         val validIds = trackIds
             .asSequence()
@@ -282,6 +283,7 @@ class SpotifyApiClient(
                 url = "$SPOTIFY_API_BASE/tracks?ids=$idsParam",
                 accessToken = accessToken,
                 onRateLimitWait = onRateLimitWait,
+                reportNonBlockingError = reportNonBlockingError,
                 parse = { tracksBatchAdapter.fromJson(it) },
             )
             val rawTracks = dto.tracks.orEmpty()
