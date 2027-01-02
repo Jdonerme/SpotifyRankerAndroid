@@ -35,7 +35,7 @@ class HistorySyncWorker(
         val auth = container.authManager.authState.value
         if (!auth.isConnected || !auth.hasRecentlyPlayedScope) return Result.success()
 
-        val seededCount = container.rankerDao.getAllTracksOnce().size
+        val seededCount = container.rankerDao.getTrackCountOnce()
         if (seededCount == 0) return Result.success()
 
         return try {

@@ -7,15 +7,21 @@ import com.example.data.db.RankerDao
 import com.example.data.db.TrackEloEntity
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -25,6 +31,7 @@ import org.json.JSONObject
 
 data class CreditsEnrichmentState(
     val isRunning: Boolean = false,
+    val isPaused: Boolean = false,
     val processedTracks: Int = 0,
     val totalTracks: Int = 0,
     val matchedTracks: Int = 0,
@@ -69,57 +76,102 @@ class SongwriterMetadataResolver(
 
     @Volatile
     private var activeJob: Job? = null
+    private val activeRunId = AtomicLong(0L)
 
     @Volatile
     private var lastMusicBrainzCallMs: Long = 0L
 
     fun startEnrichment(forceRefresh: Boolean = false) {
-        if (activeJob?.isActive == true) return
+        if (activeJob?.isActive == true && _state.value.isRunning) return
+        val previousJob = activeJob
+        val runId = activeRunId.incrementAndGet()
+        _state.update { it.copy(isRunning = true, isPaused = false, isError = false) }
         activeJob = scope.launch {
-            runEnrichment(forceRefresh = forceRefresh)
+            previousJob?.cancelAndJoin()
+            runEnrichment(runId = runId, forceRefresh = forceRefresh)
         }
     }
 
+    fun resumeEnrichment() {
+        startEnrichment(forceRefresh = false)
+    }
+
     fun cancelEnrichment() {
+        activeRunId.incrementAndGet()
         activeJob?.cancel()
-        activeJob = null
-        val prev = _state.value
-        if (prev.isRunning) {
-            _state.value = prev.copy(
-                isRunning = false,
-                statusMessage = "Paused at ${prev.processedTracks}/${prev.totalTracks} songs (${prev.matchedTracks} credited). Progress saved.",
-                isError = false,
-            )
+        _state.update { prev ->
+            if (prev.isRunning) {
+                val progressNote = if (prev.totalTracks > 0) {
+                    "at ${prev.processedTracks}/${prev.totalTracks} songs"
+                } else {
+                    "in progress"
+                }
+                prev.copy(
+                    isRunning = false,
+                    isPaused = true,
+                    statusMessage = "Paused $progressNote (${prev.matchedTracks} credited). Progress saved.",
+                    isError = false,
+                )
+            } else {
+                prev
+            }
+        }
+    }
+
+    fun dismissPausedState() {
+        _state.update { prev ->
+            if (!prev.isRunning && prev.isPaused) prev.copy(isPaused = false) else prev
         }
     }
 
     suspend fun clearCredits(): Int = withContext(Dispatchers.IO) {
+        activeRunId.incrementAndGet()
+        activeJob?.cancelAndJoin()
+        activeJob = null
         val cleared = rankerDao.clearSongCredits()
         _state.value = CreditsEnrichmentState(
             isRunning = false,
+            isPaused = false,
             statusMessage = "Cleared songwriter & producer credits.",
             finishedAtMs = System.currentTimeMillis(),
         )
         cleared
     }
 
-    private suspend fun runEnrichment(forceRefresh: Boolean) {
+    private fun updateStateIfCurrent(
+        runId: Long,
+        transform: (CreditsEnrichmentState) -> CreditsEnrichmentState,
+    ) {
+        if (activeRunId.get() != runId) return
+        _state.update { current ->
+            if (activeRunId.get() == runId) transform(current) else current
+        }
+    }
+
+    private suspend fun runEnrichment(runId: Long, forceRefresh: Boolean) {
         if (!hasInternetConnection()) {
-            _state.value = CreditsEnrichmentState(
-                isRunning = false,
-                statusMessage = "No internet connection — connect to fetch MusicBrainz songwriter credits.",
-                isError = true,
-            )
+            updateStateIfCurrent(runId) {
+                CreditsEnrichmentState(
+                    isRunning = false,
+                    isPaused = false,
+                    statusMessage = "No internet connection — connect to fetch MusicBrainz songwriter credits.",
+                    isError = true,
+                )
+            }
             return
         }
 
         val allTracks = rankerDao.getAllTracksOnce()
+        currentCoroutineContext().ensureActive()
         if (allTracks.isEmpty()) {
-            _state.value = CreditsEnrichmentState(
-                isRunning = false,
-                statusMessage = "Seed your library first to fetch songwriter credits.",
-                isError = false,
-            )
+            updateStateIfCurrent(runId) {
+                CreditsEnrichmentState(
+                    isRunning = false,
+                    isPaused = false,
+                    statusMessage = "Seed your library first to fetch songwriter credits.",
+                    isError = false,
+                )
+            }
             return
         }
 
@@ -129,26 +181,32 @@ class SongwriterMetadataResolver(
 
         if (targets.isEmpty()) {
             val credited = allTracks.count { it.parsedAllCredits().isNotEmpty() }
-            _state.value = CreditsEnrichmentState(
-                isRunning = false,
-                processedTracks = allTracks.size,
-                totalTracks = allTracks.size,
-                matchedTracks = credited,
-                statusMessage = "All ${allTracks.size} songs already checked ($credited with songwriter/producer credits).",
-                isError = false,
-                finishedAtMs = System.currentTimeMillis(),
-            )
+            updateStateIfCurrent(runId) {
+                CreditsEnrichmentState(
+                    isRunning = false,
+                    isPaused = false,
+                    processedTracks = allTracks.size,
+                    totalTracks = allTracks.size,
+                    matchedTracks = credited,
+                    statusMessage = "All ${allTracks.size} songs already checked ($credited with songwriter/producer credits).",
+                    isError = false,
+                    finishedAtMs = System.currentTimeMillis(),
+                )
+            }
             return
         }
 
-        _state.value = CreditsEnrichmentState(
-            isRunning = true,
-            processedTracks = 0,
-            totalTracks = targets.size,
-            matchedTracks = 0,
-            statusMessage = "Grouping ${targets.size} songs into albums for fast MusicBrainz lookup…",
-            isError = false,
-        )
+        updateStateIfCurrent(runId) {
+            CreditsEnrichmentState(
+                isRunning = true,
+                isPaused = false,
+                processedTracks = 0,
+                totalTracks = targets.size,
+                matchedTracks = 0,
+                statusMessage = "Grouping ${targets.size} songs into albums for fast MusicBrainz lookup…",
+                isError = false,
+            )
+        }
 
         // Group tracks into album buckets so multi-track albums resolve in 1-2 requests
         val albumBuckets = LinkedHashMap<String, MutableList<TrackEloEntity>>()
@@ -190,19 +248,24 @@ class SongwriterMetadataResolver(
         try {
             // 1. Multi-track albums: batch lookup release recordings + work/artist rels
             for (bucket in multiTrackAlbums) {
+                currentCoroutineContext().ensureActive()
                 val sample = bucket.first()
                 val albumTitle = (sample.resolvedAlbumName ?: sample.albumName).orEmpty().trim()
                 val primaryArtist = primaryArtistFor(sample)
 
-                _state.value = _state.value.copy(
-                    statusMessage = "Album lookup: $albumTitle · $primaryArtist (${bucket.size} songs)…",
-                )
+                updateStateIfCurrent(runId) {
+                    it.copy(
+                        statusMessage = "Album lookup: $albumTitle · $primaryArtist (${bucket.size} songs)…",
+                    )
+                }
 
                 val releaseCreditsByNormTitle = fetchAlbumReleaseCredits(
                     albumTitle = albumTitle,
                     primaryArtist = primaryArtist,
                     bucket = bucket,
                 )
+                // Never stamp tracks as checked if the user paused during this album's HTTP call.
+                currentCoroutineContext().ensureActive()
 
                 val nowMs = System.currentTimeMillis()
                 val unresolvedInBucket = ArrayList<TrackEloEntity>()
@@ -216,69 +279,90 @@ class SongwriterMetadataResolver(
                         unresolvedInBucket.add(track)
                     }
                 }
-                flushPending()
+                if (pendingUpdates.size >= DB_FLUSH_BATCH_SIZE) flushPending()
 
-                _state.value = _state.value.copy(
-                    processedTracks = processedCount,
-                    matchedTracks = matchedCount,
-                )
+                updateStateIfCurrent(runId) {
+                    it.copy(
+                        processedTracks = processedCount,
+                        matchedTracks = matchedCount,
+                    )
+                }
 
                 // Fall back to per-track ISRC / recording lookup for tracks missing from release
                 for (track in unresolvedInBucket) {
+                    currentCoroutineContext().ensureActive()
                     val credits = fetchSingleTrackCredits(track)
+                    currentCoroutineContext().ensureActive()
                     if (!credits.isEmpty) matchedCount++
                     processedCount++
                     pendingUpdates.add(applyCreditsToTrack(track, credits, System.currentTimeMillis()))
-                    if (pendingUpdates.size >= 3) flushPending()
-                    _state.value = _state.value.copy(
-                        processedTracks = processedCount,
-                        matchedTracks = matchedCount,
-                        statusMessage = "Checking ${track.title} · $primaryArtist ($processedCount/${targets.size})…",
-                    )
+                    if (pendingUpdates.size >= DB_FLUSH_BATCH_SIZE) flushPending()
+                    updateStateIfCurrent(runId) {
+                        it.copy(
+                            processedTracks = processedCount,
+                            matchedTracks = matchedCount,
+                            statusMessage = "Checking ${track.title} · $primaryArtist ($processedCount/${targets.size})…",
+                        )
+                    }
                 }
-                flushPending()
             }
 
             // 2. Standalone / single tracks
             for (track in singleTracks) {
+                currentCoroutineContext().ensureActive()
                 val primaryArtist = primaryArtistFor(track)
-                _state.value = _state.value.copy(
-                    statusMessage = "Checking ${track.title} · $primaryArtist (${processedCount + 1}/${targets.size})…",
-                )
+                updateStateIfCurrent(runId) {
+                    it.copy(
+                        statusMessage = "Checking ${track.title} · $primaryArtist (${processedCount + 1}/${targets.size})…",
+                    )
+                }
                 val credits = fetchSingleTrackCredits(track)
+                currentCoroutineContext().ensureActive()
                 if (!credits.isEmpty) matchedCount++
                 processedCount++
                 pendingUpdates.add(applyCreditsToTrack(track, credits, System.currentTimeMillis()))
-                if (pendingUpdates.size >= 3) flushPending()
-                _state.value = _state.value.copy(
-                    processedTracks = processedCount,
-                    matchedTracks = matchedCount,
-                )
+                if (pendingUpdates.size >= DB_FLUSH_BATCH_SIZE) flushPending()
+                updateStateIfCurrent(runId) {
+                    it.copy(
+                        processedTracks = processedCount,
+                        matchedTracks = matchedCount,
+                    )
+                }
             }
 
             flushPending()
 
-            _state.value = CreditsEnrichmentState(
-                isRunning = false,
-                processedTracks = processedCount,
-                totalTracks = targets.size,
-                matchedTracks = matchedCount,
-                statusMessage = "Done! Found songwriter/producer credits for $matchedCount of $processedCount checked songs.",
-                isError = false,
-                finishedAtMs = System.currentTimeMillis(),
-            )
+            updateStateIfCurrent(runId) {
+                CreditsEnrichmentState(
+                    isRunning = false,
+                    isPaused = false,
+                    processedTracks = processedCount,
+                    totalTracks = targets.size,
+                    matchedTracks = matchedCount,
+                    statusMessage = "Done! Found songwriter/producer credits for $matchedCount of $processedCount checked songs.",
+                    isError = false,
+                    finishedAtMs = System.currentTimeMillis(),
+                )
+            }
         } catch (ce: CancellationException) {
-            flushPending()
+            withContext(NonCancellable) {
+                runCatching { flushPending() }
+            }
             throw ce
         } catch (t: Throwable) {
-            flushPending()
-            _state.value = _state.value.copy(
-                isRunning = false,
-                processedTracks = processedCount,
-                matchedTracks = matchedCount,
-                statusMessage = "Credits fetch paused: ${t.message ?: "network error"} ($matchedCount credited so far).",
-                isError = true,
-            )
+            withContext(NonCancellable) {
+                runCatching { flushPending() }
+            }
+            updateStateIfCurrent(runId) {
+                it.copy(
+                    isRunning = false,
+                    isPaused = false,
+                    processedTracks = processedCount,
+                    matchedTracks = matchedCount,
+                    statusMessage = "Credits fetch interrupted: ${t.message ?: "network error"} ($matchedCount credited so far).",
+                    isError = true,
+                )
+            }
         }
     }
 
@@ -370,10 +454,12 @@ class SongwriterMetadataResolver(
     private suspend fun executeMusicBrainzGet(url: String): String? {
         var attempt = 0
         while (attempt < 2) {
+            currentCoroutineContext().ensureActive()
             attempt++
             val now = System.currentTimeMillis()
             val waitMs = MUSICBRAINZ_MIN_INTERVAL_MS - (now - lastMusicBrainzCallMs)
             if (waitMs > 0L) delay(waitMs)
+            currentCoroutineContext().ensureActive()
             lastMusicBrainzCallMs = System.currentTimeMillis()
 
             val result = withContext(Dispatchers.IO) {
@@ -382,15 +468,20 @@ class SongwriterMetadataResolver(
                     .header("User-Agent", MUSICBRAINZ_USER_AGENT)
                     .header("Accept", "application/json")
                     .build()
-                runCatching {
-                    okHttpClient.newCall(request).execute().use { resp ->
+                try {
+                    okHttpClient.newCall(request).executeCancellable().use { resp ->
                         when (resp.code) {
                             in 200..299 -> HttpResult.Success(resp.body?.string())
                             429, 503 -> HttpResult.RateLimited
                             else -> HttpResult.NotFound
                         }
                     }
-                }.getOrElse { HttpResult.NotFound }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    HttpResult.NotFound
+                }
             }
 
             when (result) {
@@ -425,6 +516,7 @@ class SongwriterMetadataResolver(
     companion object {
         private const val MUSICBRAINZ_USER_AGENT = "SpotifyEloRanker/1.0 (Android; personal-library-stats)"
         private const val MUSICBRAINZ_MIN_INTERVAL_MS = 1_100L
+        private const val DB_FLUSH_BATCH_SIZE = 20
 
         private val WRITER_REL_TYPES = setOf(
             "writer",

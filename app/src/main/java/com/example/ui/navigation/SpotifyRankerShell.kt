@@ -31,6 +31,8 @@ import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.Leaderboard
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -75,6 +77,7 @@ import com.example.AppContainer
 import com.example.domain.guide.GuideTopicId
 import com.example.ui.audit.AuditScreen
 import com.example.ui.audit.AuditViewModel
+import com.example.ui.components.GlobalEnrichmentStatusBanner
 import com.example.ui.components.GlobalSpotifyStatusBanner
 import com.example.ui.favorites.FavoriteEntitiesViewModel
 import com.example.ui.favorites.RankingCategoryTab
@@ -96,9 +99,13 @@ import com.example.ui.stats.StatsScreen
 import com.example.ui.stats.StatsViewModel
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -118,6 +125,7 @@ enum class AppTab(
     STATS("stats", "Stats", Icons.Filled.BarChart, Icons.Outlined.BarChart, "nav_tab_stats"),
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @Composable
 fun SpotifyRankerShell(
     container: AppContainer,
@@ -154,9 +162,15 @@ fun SpotifyRankerShell(
     val settings by container.settingsStore.settingsFlow.collectAsStateWithLifecycle(
         initialValue = com.example.data.store.AppSettings(),
     )
-    val settingsUiState by settingsViewModel.uiState.collectAsStateWithLifecycle()
+    val drivePromptState by settingsViewModel.drivePromptState.collectAsStateWithLifecycle()
     val apiStatusState by container.spotifyApiStatusTracker.state.collectAsStateWithLifecycle()
     val authState by container.authManager.authState.collectAsStateWithLifecycle()
+    val isAnyEnrichmentRunning by remember(container) {
+        combine(
+            container.genreMetadataResolver.state.map { it.isRunning }.distinctUntilChanged(),
+            container.songwriterMetadataResolver.state.map { it.isRunning }.distinctUntilChanged(),
+        ) { genreRunning, creditsRunning -> genreRunning || creditsRunning }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = false)
     val isSessionReorderEditorActive by remember(sessionsViewModel) {
         sessionsViewModel.activeArenaState
             .map { it.mode == ActiveRankingMode.SESSION_REORDER && it.completionSummary == null }
@@ -194,8 +208,8 @@ fun SpotifyRankerShell(
         settingsViewModel.onDriveConsentResult(context, result.resultCode, result.data)
     }
 
-    LaunchedEffect(settingsUiState.driveState.pendingConsentIntent) {
-        val intentSender = settingsUiState.driveState.pendingConsentIntent ?: return@LaunchedEffect
+    LaunchedEffect(drivePromptState.pendingConsentIntent) {
+        val intentSender = drivePromptState.pendingConsentIntent ?: return@LaunchedEffect
         runCatching {
             driveConsentLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
         }.onFailure {
@@ -215,7 +229,7 @@ fun SpotifyRankerShell(
         }
     }
 
-    val pendingGuardrail = settingsUiState.driveState.pendingGuardrailBackup
+    val pendingGuardrail = drivePromptState.pendingGuardrailBackup
     if (pendingGuardrail != null) {
         DriveBackupGuardrailDialog(
             staged = pendingGuardrail,
@@ -232,12 +246,20 @@ fun SpotifyRankerShell(
     }
 
     // Automatically detect mutations made while on any non-Leaderboard tab so returning
-    // to Leaderboard reinitializes it cleanly to the top.
+    // to Leaderboard reinitializes it cleanly to the top. Unsubscribes immediately while
+    // on Leaderboard or once a mutation has already been armed to avoid per-vote SQL scans.
     LaunchedEffect(container) {
         launch {
-            container.rankerDao.observeDataMutationFingerprint()
-                .distinctUntilChanged()
-                .drop(1)
+            container.leaderboardRefreshTracker.needsMutationWatch
+                .flatMapLatest { needsWatch ->
+                    if (needsWatch) {
+                        container.rankerDao.observeDataMutationFingerprint()
+                            .distinctUntilChanged()
+                            .drop(1)
+                    } else {
+                        emptyFlow()
+                    }
+                }
                 .collect { container.leaderboardRefreshTracker.recordExternalAction() }
         }
         launch {
@@ -338,10 +360,21 @@ fun SpotifyRankerShell(
                                 selected = selected,
                                 onClick = { navigateToTab(tab) },
                                 icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label,
-                                    )
+                                    if (tab == AppTab.STATS && isAnyEnrichmentRunning) {
+                                        BadgedBox(
+                                            badge = { Badge(containerColor = studio.sky) },
+                                        ) {
+                                            Icon(
+                                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                contentDescription = "${tab.label} (enrichment running)",
+                                            )
+                                        }
+                                    } else {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = tab.label,
+                                        )
+                                    }
                                 },
                                 label = {
                                     Text(
@@ -383,10 +416,21 @@ fun SpotifyRankerShell(
                                 selected = selected,
                                 onClick = { navigateToTab(tab) },
                                 icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label,
-                                    )
+                                    if (tab == AppTab.STATS && isAnyEnrichmentRunning) {
+                                        BadgedBox(
+                                            badge = { Badge(containerColor = studio.sky) },
+                                        ) {
+                                            Icon(
+                                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                contentDescription = "${tab.label} (enrichment running)",
+                                            )
+                                        }
+                                    } else {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = tab.label,
+                                        )
+                                    }
                                 },
                                 label = {
                                     Text(
@@ -493,6 +537,12 @@ fun SpotifyRankerShell(
                         onExpand = { container.spotifyApiStatusTracker.expand() },
                         onClearRateLimitOverride = { group -> container.spotifyApiStatusTracker.clearRateLimitOverride(group) },
                         onExpireRateLimit = { container.spotifyApiStatusTracker.expireIfElapsed() },
+                    )
+
+                    GlobalEnrichmentBannerHost(
+                        container = container,
+                        isOnStatsTab = currentDestination?.route == AppTab.STATS.route,
+                        onOpenStats = { navigateToTab(AppTab.STATS) },
                     )
 
                     Box(modifier = Modifier.weight(1f).fillMaxSize()) {
@@ -649,4 +699,33 @@ fun SpotifyRankerShell(
             )
         }
     }
+}
+
+/**
+ * Isolates enrichment StateFlow collection to the top banner's own recomposition scope so
+ * background enrichment progress updates never trigger recomposition of the shell or NavHost.
+ */
+@Composable
+private fun GlobalEnrichmentBannerHost(
+    container: AppContainer,
+    isOnStatsTab: Boolean,
+    onOpenStats: () -> Unit,
+) {
+    val genreState by container.genreMetadataResolver.state.collectAsStateWithLifecycle()
+    val creditsState by container.songwriterMetadataResolver.state.collectAsStateWithLifecycle()
+
+    GlobalEnrichmentStatusBanner(
+        genreState = genreState,
+        creditsState = creditsState,
+        isOnStatsTab = isOnStatsTab,
+        onPauseGenres = { container.genreMetadataResolver.cancelEnrichment() },
+        onPauseCredits = { container.songwriterMetadataResolver.cancelEnrichment() },
+        onResumeGenres = { container.genreMetadataResolver.resumeEnrichment() },
+        onResumeCredits = { container.songwriterMetadataResolver.resumeEnrichment() },
+        onDismissPaused = {
+            container.genreMetadataResolver.dismissPausedState()
+            container.songwriterMetadataResolver.dismissPausedState()
+        },
+        onOpenStats = onOpenStats,
+    )
 }

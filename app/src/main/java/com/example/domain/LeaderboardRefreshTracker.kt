@@ -23,22 +23,36 @@ class LeaderboardRefreshTracker {
     private val _resetToTopEpoch = MutableStateFlow(0L)
     val resetToTopEpoch: StateFlow<Long> = _resetToTopEpoch.asStateFlow()
 
+    /**
+     * `true` only while the user is away from the Leaderboard and no external mutation has been
+     * recorded yet. Callers gate expensive Room table-fingerprint queries on this flag so rapid
+     * voting or editing never keeps running 14 SQL subqueries after the first change is detected.
+     */
+    private val _needsMutationWatch = MutableStateFlow(true)
+    val needsMutationWatch: StateFlow<Boolean> = _needsMutationWatch.asStateFlow()
+
     val isOnLeaderboard: Boolean
         get() = onLeaderboard.get()
 
     val hasPendingReset: Boolean
         get() = pendingResetToTop.get()
 
+    private fun refreshWatchFlag() {
+        _needsMutationWatch.value = !onLeaderboard.get() && !pendingResetToTop.get()
+    }
+
     fun setOnLeaderboard(active: Boolean) {
         val wasActive = onLeaderboard.getAndSet(active)
         if (active && !wasActive && pendingResetToTop.getAndSet(false)) {
             _resetToTopEpoch.update { it + 1L }
         }
+        refreshWatchFlag()
     }
 
     fun recordExternalAction() {
         if (!onLeaderboard.get()) {
             pendingResetToTop.set(true)
+            refreshWatchFlag()
         }
     }
 
@@ -49,5 +63,6 @@ class LeaderboardRefreshTracker {
         } else {
             pendingResetToTop.set(true)
         }
+        refreshWatchFlag()
     }
 }

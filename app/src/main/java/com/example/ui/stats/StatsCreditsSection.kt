@@ -28,6 +28,8 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -79,9 +81,37 @@ internal fun CreditsEnrichCard(
     enrichment: CreditsEnrichmentState,
     onOpenDialog: () -> Unit,
     onCancel: () -> Unit,
+    onResume: () -> Unit,
 ) {
     val studio = LocalStudioColors.current
-    StudioCard {
+    StudioCard(
+        borderColor = when {
+            enrichment.isRunning -> studio.sky.copy(alpha = 0.5f)
+            enrichment.isPaused -> studio.amber.copy(alpha = 0.45f)
+            else -> studio.border
+        },
+    ) {
+        if (enrichment.isRunning || enrichment.isPaused) {
+            val badgeColor = if (enrichment.isRunning) studio.sky else studio.amber
+            val badgeContainer = if (enrichment.isRunning) studio.skyContainer else studio.amberContainer
+            val badgeLabel = if (enrichment.isRunning) "RUNNING IN BACKGROUND" else "PAUSED · PROGRESS SAVED"
+            Surface(
+                color = badgeContainer,
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.4f)),
+            ) {
+                Text(
+                    text = badgeLabel,
+                    style = MonoTabularStyle.copy(
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = badgeColor,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -96,36 +126,62 @@ internal fun CreditsEnrichCard(
                 Text(
                     text = "${snapshot.creditsTaggedTracksCount}/${snapshot.totalTracks} credited · ${snapshot.creditsCheckedTracksCount}/${snapshot.totalTracks} checked via MusicBrainz",
                     style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
-                    color = if (enrichment.isRunning) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = when {
+                        enrichment.isRunning -> studio.sky
+                        enrichment.isPaused -> studio.amber
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                 )
             }
             Spacer(modifier = Modifier.width(8.dp))
-            if (enrichment.isRunning) {
-                OutlinedButton(
-                    onClick = onCancel,
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("stats_cancel_credits_button"),
-                ) {
-                    Icon(Icons.Outlined.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Pause")
+            when {
+                enrichment.isRunning -> {
+                    OutlinedButton(
+                        onClick = onCancel,
+                        border = BorderStroke(1.dp, studio.sky.copy(alpha = 0.6f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.sky),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("stats_cancel_credits_button"),
+                    ) {
+                        Icon(Icons.Rounded.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Pause")
+                    }
                 }
-            } else {
-                Button(
-                    onClick = onOpenDialog,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = studio.emerald,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("stats_fetch_credits_button"),
-                ) {
-                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (snapshot.creditsCheckedTracksCount == 0) "Fetch Credits" else "Enrich")
+                enrichment.isPaused -> {
+                    Button(
+                        onClick = onResume,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = studio.emerald,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("stats_resume_credits_button"),
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Resume")
+                    }
+                }
+                else -> {
+                    Button(
+                        onClick = onOpenDialog,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = studio.emerald,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("stats_fetch_credits_button"),
+                    ) {
+                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (snapshot.creditsCheckedTracksCount == 0) "Fetch Credits" else "Enrich")
+                    }
                 }
             }
         }
@@ -139,7 +195,7 @@ internal fun CreditsEnrichCard(
             }
             LinearProgressIndicator(
                 progress = { frac },
-                color = studio.emerald,
+                color = studio.sky,
                 trackColor = studio.surfaceElevated,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -153,6 +209,19 @@ internal fun CreditsEnrichCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = if (enrichment.isError) studio.rose else MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        if (enrichment.isPaused) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(
+                    onClick = onOpenDialog,
+                    modifier = Modifier.testTag("stats_credits_options_button"),
+                ) {
+                    Text("Options / Clear…", style = MaterialTheme.typography.labelMedium)
+                }
+            }
         }
     }
 }

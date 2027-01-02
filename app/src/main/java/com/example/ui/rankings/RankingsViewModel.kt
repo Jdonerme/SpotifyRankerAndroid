@@ -41,6 +41,7 @@ import com.example.domain.TierSyncDirection
 import com.example.domain.TierSyncEngine
 import com.example.domain.TierSyncSuggestion
 import com.example.domain.TrackSearchQuery
+import com.example.domain.throttleLatest
 import com.example.ui.components.LibrarySyncUiState
 import com.example.ui.components.SnippetPlaybackState
 import java.util.Locale
@@ -417,7 +418,7 @@ class RankingsViewModel(
         container.authManager.authState,
         container.settingsStore.settingsFlow,
         container.cacheStore.summary,
-        container.rankerDao.observeAllTracks(),
+        container.rankerDao.observeAllTracks().throttleLatest(400L),
         telemetryPlaysFlow,
     ) { auth, settings, cache, tracks, (boostPlays, weightedBoostPlays, fatiguePlays) ->
         BaseData(auth, settings, cache, tracks, boostPlays, weightedBoostPlays, fatiguePlays)

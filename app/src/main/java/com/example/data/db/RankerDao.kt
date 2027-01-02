@@ -242,6 +242,14 @@ interface RankerDao {
     @Query("SELECT * FROM track_elo WHERE trackId = :trackId LIMIT 1")
     suspend fun getTrackById(trackId: String): TrackEloEntity?
 
+    @Query(
+        "SELECT * FROM track_elo WHERE LOWER(title) LIKE :titlePattern OR LOWER(artist) LIKE :artistPattern"
+    )
+    suspend fun findCandidateTracksForOfflineMatch(
+        titlePattern: String,
+        artistPattern: String,
+    ): List<TrackEloEntity>
+
     @Query("SELECT * FROM track_elo WHERE trackId IN (:trackIds)")
     suspend fun getTracksByIds(trackIds: List<String>): List<TrackEloEntity>
 

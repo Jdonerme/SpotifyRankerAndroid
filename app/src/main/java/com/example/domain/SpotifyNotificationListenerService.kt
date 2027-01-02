@@ -15,6 +15,8 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.example.SpotifyRankerApp
 import com.example.data.db.PlayEventEntity
+import com.example.data.db.TrackEloEntity
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,6 +27,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -63,6 +67,10 @@ class SpotifyNotificationListenerService : NotificationListenerService() {
     private var activeController: MediaController? = null
     private var lastSavedSpinTrackId: String? = null
     private var lastSavedSpinPlayedAtMs: Long? = null
+    private var settingsObserverJob: Job? = null
+
+    @Volatile
+    private var cachedLoggingEnabled: Boolean? = null
 
     init {
         serviceScope.launch {
@@ -117,11 +125,13 @@ class SpotifyNotificationListenerService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         _state.value = _state.value.copy(isServiceConnected = true)
+        startSettingsObserver()
         registerSessionListener()
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
+        stopSettingsObserver()
         unregisterSessionListener()
         detachController()
         _state.value = _state.value.copy(
@@ -131,6 +141,7 @@ class SpotifyNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onDestroy() {
+        stopSettingsObserver()
         unregisterSessionListener()
         detachController()
         thresholdTimerJob?.cancel()
@@ -245,10 +256,33 @@ class SpotifyNotificationListenerService : NotificationListenerService() {
         _state.value = _state.value.copy(isTrackingSpotifySession = false)
     }
 
+    private fun startSettingsObserver() {
+        val app = applicationContext as? SpotifyRankerApp ?: return
+        settingsObserverJob?.cancel()
+        settingsObserverJob = serviceScope.launch {
+            runCatching {
+                app.container.settingsStore.settingsFlow
+                    .map { it.offlineNotificationLoggerEnabled }
+                    .distinctUntilChanged()
+                    .collect { enabled ->
+                        cachedLoggingEnabled = enabled
+                    }
+            }
+        }
+    }
+
+    private fun stopSettingsObserver() {
+        settingsObserverJob?.cancel()
+        settingsObserverJob = null
+    }
+
     private suspend fun isLoggingEnabled(): Boolean {
+        cachedLoggingEnabled?.let { return it }
         val app = applicationContext as? SpotifyRankerApp ?: return false
-        return runCatching { app.container.settingsStore.current().offlineNotificationLoggerEnabled }
+        val enabled = runCatching { app.container.settingsStore.current().offlineNotificationLoggerEnabled }
             .getOrDefault(true)
+        cachedLoggingEnabled = enabled
+        return enabled
     }
 
     private suspend fun handleMetadata(metadata: PlaybackMetadata, eventAtMs: Long) {
@@ -332,8 +366,7 @@ class SpotifyNotificationListenerService : NotificationListenerService() {
     private suspend fun persistQualifiedPlay(qualified: QualifiedPlay) {
         val app = applicationContext as? SpotifyRankerApp ?: return
         val container = app.container
-        val catalog = runCatching { container.rankerDao.getAllTracksOnce() }.getOrNull().orEmpty()
-        val matched = OfflinePlayMatcher.matchTrack(qualified.metadata, catalog) ?: return
+        val matched = resolveMatchedTrack(container, qualified.metadata) ?: return
 
         val saved = runCatching {
             container.listeningHistorySyncer.recordLocalPlayEvent(
@@ -359,6 +392,34 @@ class SpotifyNotificationListenerService : NotificationListenerService() {
             lastSavedSpinTrackId = null
             lastSavedSpinPlayedAtMs = null
         }
+    }
+
+    private suspend fun resolveMatchedTrack(
+        container: com.example.AppContainer,
+        metadata: PlaybackMetadata,
+    ): TrackEloEntity? {
+        val exactId = metadata.spotifyTrackId
+        if (exactId != null) {
+            val byId = runCatching { container.rankerDao.getTrackById(exactId) }.getOrNull()
+            if (byId != null) return byId
+        }
+
+        val titlePattern = buildOfflineLikePattern(metadata.title)
+        val artistPattern = buildOfflineLikePattern(metadata.artist)
+        if (titlePattern.isNotEmpty() || artistPattern.isNotEmpty()) {
+            val candidates = runCatching {
+                container.rankerDao.findCandidateTracksForOfflineMatch(
+                    titlePattern = titlePattern,
+                    artistPattern = artistPattern,
+                )
+            }.getOrNull().orEmpty()
+            if (candidates.isNotEmpty()) {
+                OfflinePlayMatcher.matchTrack(metadata, candidates)?.let { return it }
+            }
+        }
+
+        val catalog = runCatching { container.rankerDao.getAllTracksOnce() }.getOrNull().orEmpty()
+        return OfflinePlayMatcher.matchTrack(metadata, catalog)
     }
 
     private suspend fun finalizePlayTimestamp(finalized: FinalizedPlayTimestamp) {
@@ -437,6 +498,16 @@ class SpotifyNotificationListenerService : NotificationListenerService() {
                     component.packageName == targetPackage &&
                     component.className == targetClass
             }
+        }
+
+        internal fun buildOfflineLikePattern(raw: String): String {
+            val cleaned = raw.trim()
+                .lowercase(Locale.US)
+                .replace("%", "")
+                .replace("_", "")
+            if (cleaned.isEmpty()) return ""
+            val firstWord = cleaned.split(Regex("\\s+")).firstOrNull { it.length >= 2 } ?: cleaned
+            return "%${firstWord.take(12)}%"
         }
 
         fun openNotificationAccessSettings(context: Context) {

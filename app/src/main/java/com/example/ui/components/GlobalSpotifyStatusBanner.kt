@@ -101,11 +101,12 @@ fun GlobalSpotifyStatusBanner(
         while (true) {
             val current = System.currentTimeMillis()
             nowMs = current
-            if (current >= targetMs) {
+            val remainingMs = targetMs - current
+            if (remainingMs <= 0L) {
                 onExpireRateLimit()
                 break
             }
-            delay(1_000L)
+            delay(if (remainingMs > 65_000L) 15_000L else 1_000L)
         }
     }
 

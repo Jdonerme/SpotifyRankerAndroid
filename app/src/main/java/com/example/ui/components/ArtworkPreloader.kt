@@ -8,7 +8,6 @@ import coil.annotation.ExperimentalCoilApi
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.request.SuccessResult
-import coil.size.Size
 import com.example.data.db.RankerDao
 import java.io.File
 import java.util.Locale
@@ -122,7 +121,19 @@ class ArtworkPreloader(
     suspend fun warmAllLibraryArtwork(
         rankerDao: RankerDao,
         silentIfOffline: Boolean = false,
+        wifiOnly: Boolean = false,
     ): ArtworkWarmResult = withContext(Dispatchers.IO) {
+        if (wifiOnly && !hasUnmeteredConnection(appContext)) {
+            val current = _cacheState.value
+            return@withContext ArtworkWarmResult(
+                totalUniqueUrls = current.totalLibraryUrlsCount,
+                alreadyCached = current.cachedUrlsCount,
+                newlyCached = 0,
+                failed = 0,
+                offlineSkipped = true,
+                diskSizeBytes = current.diskSizeBytes,
+            )
+        }
         if (!warmMutex.tryLock()) {
             val current = _cacheState.value
             return@withContext ArtworkWarmResult(
@@ -234,7 +245,7 @@ class ArtworkPreloader(
                                     .data(url)
                                     .memoryCachePolicy(CachePolicy.DISABLED)
                                     .diskCachePolicy(CachePolicy.ENABLED)
-                                    .size(Size.ORIGINAL)
+                                    .size(64, 64)
                                     .allowHardware(false)
                                     .build()
                                 loader.execute(request) is SuccessResult
@@ -382,11 +393,22 @@ class ArtworkPreloader(
         }.getOrDefault(true)
     }
 
+    private fun hasUnmeteredConnection(context: Context): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return@runCatching false
+            val network = cm.activeNetwork ?: return@runCatching false
+            val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        }.getOrDefault(false)
+    }
+
     companion object {
         const val ARTWORK_CACHE_DIR_NAME = "artwork_cache"
         const val MAX_DISK_CACHE_BYTES = 120L * 1024L * 1024L
         private const val MAX_TRACKED_URLS = 240
-        private const val MAX_WARM_CONCURRENCY = 6
+        private const val MAX_WARM_CONCURRENCY = 3
         private const val PROGRESS_UPDATE_STRIDE = 5
 
         fun isHttpArtworkUrl(raw: String?): Boolean {

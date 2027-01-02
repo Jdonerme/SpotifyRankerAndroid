@@ -10,17 +10,21 @@ import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -29,6 +33,7 @@ import org.json.JSONObject
 
 data class MetadataEnrichmentState(
     val isRunning: Boolean = false,
+    val isPaused: Boolean = false,
     val processedBuckets: Int = 0,
     val totalBuckets: Int = 0,
     val taggedTracksInRun: Int = 0,
@@ -63,7 +68,9 @@ class GenreMetadataResolver(
         .build()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
     private var activeJob: Job? = null
+    private val activeRunId = AtomicLong(0L)
 
     private val _state = MutableStateFlow(MetadataEnrichmentState())
     val state: StateFlow<MetadataEnrichmentState> = _state.asStateFlow()
@@ -81,23 +88,48 @@ class GenreMetadataResolver(
         includeMusicBrainz: Boolean = false,
         forceRefreshUnlocked: Boolean = false,
     ) {
-        if (_state.value.isRunning) return
+        if (activeJob?.isActive == true && _state.value.isRunning) return
+        val previousJob = activeJob
+        val runId = activeRunId.incrementAndGet()
+        _state.update {
+            it.copy(
+                isRunning = true,
+                isPaused = false,
+                includeMusicBrainz = includeMusicBrainz,
+                isError = false,
+            )
+        }
         activeJob = scope.launch {
+            previousJob?.cancelAndJoin()
             runEnrichment(
+                runId = runId,
                 includeMusicBrainz = includeMusicBrainz,
                 forceRefreshUnlocked = forceRefreshUnlocked,
             )
         }
     }
 
+    fun resumeEnrichment() {
+        startEnrichment(
+            includeMusicBrainz = _state.value.includeMusicBrainz,
+            forceRefreshUnlocked = false,
+        )
+    }
+
     fun cancelEnrichment() {
+        activeRunId.incrementAndGet()
         activeJob?.cancel()
-        activeJob = null
         _state.update {
             if (it.isRunning) {
+                val progressNote = if (it.totalBuckets > 0) {
+                    "at ${it.processedBuckets}/${it.totalBuckets} albums"
+                } else {
+                    "in progress"
+                }
                 it.copy(
                     isRunning = false,
-                    statusMessage = "Paused metadata fetch (${it.taggedTracksInRun} tracks tagged so far).",
+                    isPaused = true,
+                    statusMessage = "Paused $progressNote (${it.taggedTracksInRun} songs tagged). Progress saved.",
                     isError = false,
                 )
             } else {
@@ -106,14 +138,20 @@ class GenreMetadataResolver(
         }
     }
 
+    fun dismissPausedState() {
+        _state.update { if (!it.isRunning && it.isPaused) it.copy(isPaused = false) else it }
+    }
+
     suspend fun clearAutoTaggedGenres(): Int = withContext(Dispatchers.IO) {
-        activeJob?.cancel()
+        activeRunId.incrementAndGet()
+        activeJob?.cancelAndJoin()
         activeJob = null
         deezerAlbumGenresCache.clear()
         artistMusicBrainzCache.clear()
         val cleared = rankerDao.clearAutoTaggedGenres()
         _state.value = MetadataEnrichmentState(
             isRunning = false,
+            isPaused = false,
             statusMessage = if (cleared > 0) {
                 "Cleared auto-tagged genres on $cleared song${if (cleared == 1) "" else "s"} (manual edits kept)."
             } else {
@@ -167,17 +205,31 @@ class GenreMetadataResolver(
         }
     }
 
+    private fun updateStateIfCurrent(
+        runId: Long,
+        transform: (MetadataEnrichmentState) -> MetadataEnrichmentState,
+    ) {
+        if (activeRunId.get() != runId) return
+        _state.update { current ->
+            if (activeRunId.get() == runId) transform(current) else current
+        }
+    }
+
     private suspend fun runEnrichment(
+        runId: Long,
         includeMusicBrainz: Boolean,
         forceRefreshUnlocked: Boolean,
     ) {
         if (!hasInternetConnection(appContext)) {
-            _state.value = MetadataEnrichmentState(
-                isRunning = false,
-                includeMusicBrainz = includeMusicBrainz,
-                statusMessage = "Offline — connect to the internet to fetch genres and release years.",
-                isError = true,
-            )
+            updateStateIfCurrent(runId) {
+                MetadataEnrichmentState(
+                    isRunning = false,
+                    isPaused = false,
+                    includeMusicBrainz = includeMusicBrainz,
+                    statusMessage = "Offline — connect to the internet to fetch genres and release years.",
+                    isError = true,
+                )
+            }
             return
         }
 
@@ -188,6 +240,7 @@ class GenreMetadataResolver(
 
         val locale = deviceLocale()
         val allTracks = runCatching { rankerDao.getAllTracksOnce() }.getOrDefault(emptyList())
+        currentCoroutineContext().ensureActive()
         val eligible = allTracks.filter { track ->
             val needsGenres = !track.genresManualOverride &&
                 (forceRefreshUnlocked || (track.parsedGenres().isEmpty() && track.genreEnrichedAt == null))
@@ -196,12 +249,15 @@ class GenreMetadataResolver(
         }
 
         if (eligible.isEmpty()) {
-            _state.value = MetadataEnrichmentState(
-                isRunning = false,
-                includeMusicBrainz = includeMusicBrainz,
-                statusMessage = "All library songs are already checked for genres and release years.",
-                isError = false,
-            )
+            updateStateIfCurrent(runId) {
+                MetadataEnrichmentState(
+                    isRunning = false,
+                    isPaused = false,
+                    includeMusicBrainz = includeMusicBrainz,
+                    statusMessage = "All library songs are already checked for genres and release years.",
+                    isError = false,
+                )
+            }
             return
         }
 
@@ -220,27 +276,40 @@ class GenreMetadataResolver(
         var taggedTracks = 0
         var yearsFound = 0
 
-        _state.value = MetadataEnrichmentState(
-            isRunning = true,
-            processedBuckets = 0,
-            totalBuckets = totalBuckets,
-            taggedTracksInRun = 0,
-            releaseYearsFoundInRun = 0,
-            includeMusicBrainz = includeMusicBrainz,
-            statusMessage = "Fetching genres & release years for $totalBuckets albums…",
-            isError = false,
-        )
+        updateStateIfCurrent(runId) {
+            MetadataEnrichmentState(
+                isRunning = true,
+                isPaused = false,
+                processedBuckets = 0,
+                totalBuckets = totalBuckets,
+                taggedTracksInRun = 0,
+                releaseYearsFoundInRun = 0,
+                includeMusicBrainz = includeMusicBrainz,
+                statusMessage = "Fetching genres & release years for $totalBuckets albums…",
+                isError = false,
+            )
+        }
+
+        val pendingUpdates = ArrayList<TrackEloEntity>()
+        suspend fun flushPending() {
+            if (pendingUpdates.isNotEmpty()) {
+                val batch = pendingUpdates.toList()
+                pendingUpdates.clear()
+                runCatching { rankerDao.upsertTracks(batch) }
+            }
+        }
 
         try {
-            val pendingUpdates = ArrayList<TrackEloEntity>()
             for (group in bucketList) {
-                if (!scope.isActive) break
+                currentCoroutineContext().ensureActive()
                 val rep = group.firstOrNull { !it.isrc.isNullOrBlank() } ?: group.first()
                 val lookup = resolveBucketMetadata(
                     rep = rep,
                     includeMusicBrainz = includeMusicBrainz,
                     locale = locale,
                 )
+                // Never stamp a bucket as enriched if the user paused during its HTTP lookup.
+                currentCoroutineContext().ensureActive()
                 val nowMs = System.currentTimeMillis()
 
                 for (track in group) {
@@ -276,13 +345,11 @@ class GenreMetadataResolver(
                 }
 
                 processed++
-                if (pendingUpdates.size >= 16 || processed == totalBuckets) {
-                    val batch = pendingUpdates.toList()
-                    pendingUpdates.clear()
-                    runCatching { rankerDao.upsertTracks(batch) }
+                if (pendingUpdates.size >= 32 || processed == totalBuckets) {
+                    flushPending()
                 }
 
-                _state.update {
+                updateStateIfCurrent(runId) {
                     it.copy(
                         processedBuckets = processed,
                         totalBuckets = totalBuckets,
@@ -293,9 +360,12 @@ class GenreMetadataResolver(
                 }
             }
 
-            _state.update {
+            flushPending()
+
+            updateStateIfCurrent(runId) {
                 it.copy(
                     isRunning = false,
+                    isPaused = false,
                     processedBuckets = processed,
                     totalBuckets = totalBuckets,
                     taggedTracksInRun = taggedTracks,
@@ -305,11 +375,18 @@ class GenreMetadataResolver(
                 )
             }
         } catch (ce: CancellationException) {
+            withContext(NonCancellable) {
+                flushPending()
+            }
             throw ce
         } catch (err: Exception) {
-            _state.update {
+            withContext(NonCancellable) {
+                flushPending()
+            }
+            updateStateIfCurrent(runId) {
                 it.copy(
                     isRunning = false,
+                    isPaused = false,
                     statusMessage = err.message ?: "Metadata fetch interrupted after $processed/$totalBuckets albums.",
                     isError = true,
                 )
@@ -512,12 +589,13 @@ class GenreMetadataResolver(
         return normalizeGenreList(topNames, allowCustom = false, locale = locale).take(3)
     }
 
-    private fun fetchJson(
+    private suspend fun fetchJson(
         url: String,
         userAgent: String? = null,
         locale: Locale = deviceLocale(),
     ): JSONObject? {
-        return runCatching {
+        currentCoroutineContext().ensureActive()
+        return try {
             val builder = Request.Builder()
                 .url(url)
                 .header("Accept-Language", buildAcceptLanguageHeader(locale))
@@ -525,12 +603,17 @@ class GenreMetadataResolver(
             if (!userAgent.isNullOrBlank()) {
                 builder.header("User-Agent", userAgent)
             }
-            httpClient.newCall(builder.build()).execute().use { resp ->
+            httpClient.newCall(builder.build()).executeCancellable().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body?.string()?.takeIf { it.isNotBlank() } ?: return@use null
                 JSONObject(body)
             }
-        }.getOrNull()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            null
+        }
     }
 
     private fun deviceLocale(): Locale = runCatching {

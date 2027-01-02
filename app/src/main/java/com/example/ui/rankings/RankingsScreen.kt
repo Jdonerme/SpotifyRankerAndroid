@@ -111,13 +111,260 @@ fun RankingsScreen(
     onReconnectSpotify: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    if (selectedCategory != RankingCategoryTab.SONGS) {
+        FavoriteEntityLeaderboardScreenHost(
+            favoriteEntitiesViewModel = favoriteEntitiesViewModel,
+            selectedCategory = selectedCategory,
+            onSelectCategory = onSelectCategory,
+            resetToTopEpoch = resetToTopEpoch,
+            onNavigateToSettings = onNavigateToSettings,
+            onReconnectSpotify = onReconnectSpotify,
+            modifier = modifier,
+        )
+    } else {
+        SongsLeaderboardScreenHost(
+            viewModel = viewModel,
+            favoriteEntitiesViewModel = favoriteEntitiesViewModel,
+            selectedCategory = selectedCategory,
+            onSelectCategory = onSelectCategory,
+            resetToTopEpoch = resetToTopEpoch,
+            onNavigateToAudit = onNavigateToAudit,
+            onOpenTierMoveSuggestions = onOpenTierMoveSuggestions,
+            onNavigateToSettings = onNavigateToSettings,
+            onReconnectSpotify = onReconnectSpotify,
+            modifier = modifier,
+        )
+    }
+}
+
+@Composable
+private fun FavoriteEntityLeaderboardScreenHost(
+    favoriteEntitiesViewModel: FavoriteEntitiesViewModel,
+    selectedCategory: RankingCategoryTab,
+    onSelectCategory: (RankingCategoryTab) -> Unit,
+    resetToTopEpoch: Long,
+    onNavigateToSettings: () -> Unit,
+    onReconnectSpotify: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val favoriteState by favoriteEntitiesViewModel.uiState.collectAsStateWithLifecycle()
+    val favoriteSearchQuery by favoriteEntitiesViewModel.leaderboardSearchState.collectAsStateWithLifecycle()
+    val studio = LocalStudioColors.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    var lastHandledSubViewResetEpoch by rememberSaveable { mutableLongStateOf(resetToTopEpoch) }
+
+    LaunchedEffect(resetToTopEpoch) {
+        if (resetToTopEpoch > lastHandledSubViewResetEpoch) {
+            if (favoriteState.leaderboardSubView == FavoriteLeaderboardSubView.SUGGESTIONS ||
+                favoriteState.leaderboardSubView == FavoriteLeaderboardSubView.REORDER
+            ) {
+                favoriteEntitiesViewModel.closeLeaderboardSubView()
+            }
+            lastHandledSubViewResetEpoch = resetToTopEpoch
+        }
+    }
+
+    val activeEntityType = if (selectedCategory == RankingCategoryTab.ALBUMS) {
+        FavoriteEntityType.ALBUM
+    } else {
+        FavoriteEntityType.ARTIST
+    }
+
+    when (favoriteState.leaderboardSubView) {
+        FavoriteLeaderboardSubView.SUGGESTIONS -> {
+            FavoriteEntitySuggestionsView(
+                entityType = activeEntityType,
+                state = favoriteState,
+                onApplySuggestion = { favoriteEntitiesViewModel.applySuggestion(it) },
+                onDismissSuggestion = { favoriteEntitiesViewModel.dismissSuggestion(it) },
+                onRestoreDismissed = { favoriteEntitiesViewModel.restoreDismissedSuggestions() },
+                onReconnectSpotify = onReconnectSpotify,
+                onBack = { favoriteEntitiesViewModel.closeLeaderboardSubView() },
+            )
+            return
+        }
+        FavoriteLeaderboardSubView.REORDER -> {
+            FavoriteEntityReorderView(
+                entityType = activeEntityType,
+                reorderState = favoriteState.reorderState,
+                onRefreshPlan = { favoriteEntitiesViewModel.refreshReorderPlan(activeEntityType) },
+                onExecutePlan = { favoriteEntitiesViewModel.executeReorderPlan() },
+                onOpenSettings = {
+                    favoriteEntitiesViewModel.closeLeaderboardSubView()
+                    onNavigateToSettings()
+                },
+                onBack = { favoriteEntitiesViewModel.closeLeaderboardSubView() },
+            )
+            return
+        }
+        FavoriteLeaderboardSubView.BINARY_SEARCH_RANK -> {
+            EntityBinarySearchRankView(
+                state = favoriteState.binarySearchState,
+                topSongsByKey = if (activeEntityType == FavoriteEntityType.ALBUM) {
+                    favoriteState.albumTopSongsByKey
+                } else {
+                    favoriteState.artistTopSongsByKey
+                },
+                scoreMetricsByKey = favoriteState.metricsFor(activeEntityType),
+                onVote = { favoriteEntitiesViewModel.voteBinarySearch(it) },
+                onSkip = { favoriteEntitiesViewModel.skipBinarySearchChallenger() },
+                onUndoStep = { favoriteEntitiesViewModel.undoBinarySearchStep() },
+                onUndoCompleted = { favoriteEntitiesViewModel.undoCompletedBinarySearch() },
+                onDoneLocate = { favoriteEntitiesViewModel.finishBinarySearchAndLocate() },
+                onCancel = { favoriteEntitiesViewModel.cancelBinarySearch() },
+                onLoadEntityDetail = { favoriteEntitiesViewModel.loadEntityDetailSnapshot(it) },
+                modifier = modifier,
+            )
+            return
+        }
+        FavoriteLeaderboardSubView.LIST -> Unit
+    }
+
+    LaunchedEffect(favoriteState.notice?.id) {
+        val favNotice = favoriteState.notice ?: return@LaunchedEffect
+        snackbarHostState.currentSnackbarData?.dismiss()
+        val result = snackbarHostState.showSnackbar(
+            message = favNotice.message,
+            actionLabel = if (favNotice.showUndoDrag) "Undo" else null,
+            duration = if (favNotice.showUndoDrag) SnackbarDuration.Long else SnackbarDuration.Short,
+        )
+        if (result == SnackbarResult.ActionPerformed && favNotice.showUndoDrag) {
+            favoriteEntitiesViewModel.undoLastDragReorder()
+        } else {
+            favoriteEntitiesViewModel.dismissNotice()
+        }
+    }
+
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 720.dp)
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Leaderboard",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    val entities = favoriteState.entitiesFor(activeEntityType)
+                    val inPl = entities.count { it.inPlaylist }
+                    Text(
+                        text = "${entities.size} ${activeEntityType.pluralLabel.lowercase()} · $inPl in playlist · ${entities.size - inPl} library candidates",
+                        style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(
+                    onClick = onNavigateToSettings,
+                    modifier = Modifier.testTag("top_bar_settings_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = "Open Settings",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            RankingCategorySubTabBar(
+                selected = selectedCategory,
+                onSelect = {
+                    onSelectCategory(it)
+                    favoriteEntitiesViewModel.closeLeaderboardSubView()
+                },
+                testTagPrefix = "leaderboard_subtab",
+            )
+
+            FavoriteEntityLeaderboardContent(
+                entityType = activeEntityType,
+                state = favoriteState,
+                searchQuery = favoriteSearchQuery,
+                resetToTopEpoch = resetToTopEpoch,
+                onSelectFilter = { favoriteEntitiesViewModel.selectLeaderboardFilter(it) },
+                onSelectSortMode = { favoriteEntitiesViewModel.selectLeaderboardSortMode(it) },
+                onSearchChange = { favoriteEntitiesViewModel.updateLeaderboardSearch(it) },
+                onToggleEditMode = { favoriteEntitiesViewModel.setEditMode(it) },
+                onMoveEntity = { rows, from, to ->
+                    favoriteEntitiesViewModel.moveEntityInLeaderboard(activeEntityType, rows, from, to)
+                },
+                onUndoDrag = { favoriteEntitiesViewModel.undoLastDragReorder() },
+                onOpenSuggestions = { favoriteEntitiesViewModel.openSuggestionsView() },
+                onOpenReorder = { favoriteEntitiesViewModel.openReorderView(activeEntityType) },
+                onSeedFavoritesOnly = {
+                    favoriteEntitiesViewModel.seedFavoritesOnly(
+                        wipeEntityLogs = false,
+                        targetType = activeEntityType,
+                    )
+                },
+                onSyncFavoritePlaylists = {
+                    favoriteEntitiesViewModel.syncFavoritePlaylists(targetType = activeEntityType)
+                },
+                onManualAddCandidate = { favoriteEntitiesViewModel.manualAddCandidateToPlaylist(it) },
+                onNavigateToSettings = onNavigateToSettings,
+                onReconnectSpotify = onReconnectSpotify,
+                onRankEntity = { favoriteEntitiesViewModel.startBinarySearchRank(it) },
+                onLocateEntity = { favoriteEntitiesViewModel.locateEntityInFullList(it) },
+                onConsumePendingScroll = { favoriteEntitiesViewModel.consumePendingScroll() },
+                onClearHighlight = { favoriteEntitiesViewModel.clearHighlight(it) },
+                onLoadEntityRecentForm = { favoriteEntitiesViewModel.loadEntityRecentForm(it) },
+                onSyncEntity = { favoriteEntitiesViewModel.syncTargetedEntity(it) },
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .widthIn(max = 720.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .testTag("rankings_feedback_snackbar"),
+        ) { data ->
+            com.example.ui.components.SwipeToDismissContainer(
+                dismissKey = data,
+                onDismiss = { data.dismiss() },
+            ) {
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = studio.surfaceElevated,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    actionColor = studio.emerald,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SongsLeaderboardScreenHost(
+    viewModel: RankingsViewModel,
+    favoriteEntitiesViewModel: FavoriteEntitiesViewModel,
+    selectedCategory: RankingCategoryTab,
+    onSelectCategory: (RankingCategoryTab) -> Unit,
+    resetToTopEpoch: Long,
+    onNavigateToAudit: () -> Unit,
+    onOpenTierMoveSuggestions: () -> Unit,
+    onNavigateToSettings: () -> Unit,
+    onReconnectSpotify: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
     val librarySyncState by viewModel.librarySyncState.collectAsStateWithLifecycle()
     val liveVersionLookupState by viewModel.liveVersionLookupState.collectAsStateWithLifecycle()
     val snippetState by viewModel.snippetPlaybackState.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQueryState.collectAsStateWithLifecycle()
-    val favoriteSearchQuery by favoriteEntitiesViewModel.leaderboardSearchState.collectAsStateWithLifecycle()
     val studio = LocalStudioColors.current
     var lastHandledSubViewResetEpoch by rememberSaveable { mutableLongStateOf(resetToTopEpoch) }
     var alsoSeedFavoritesChecked by remember { mutableStateOf(true) }
@@ -132,11 +379,6 @@ fun RankingsScreen(
             ) {
                 viewModel.closeSubView()
             }
-            if (favoriteState.leaderboardSubView == FavoriteLeaderboardSubView.SUGGESTIONS ||
-                favoriteState.leaderboardSubView == FavoriteLeaderboardSubView.REORDER
-            ) {
-                favoriteEntitiesViewModel.closeLeaderboardSubView()
-            }
             lastHandledSubViewResetEpoch = resetToTopEpoch
         }
     }
@@ -146,63 +388,6 @@ fun RankingsScreen(
     val isSinglePlaylistMode = state.settings.isSinglePlaylistMode
     val canSeed = isMockMode || state.authState.isConnected ||
         (state.settings.cacheModeEnabled && state.cacheSummary.playlistCount > 0)
-
-    if (selectedCategory != RankingCategoryTab.SONGS) {
-        val activeEntityType = if (selectedCategory == RankingCategoryTab.ALBUMS) {
-            FavoriteEntityType.ALBUM
-        } else {
-            FavoriteEntityType.ARTIST
-        }
-        when (favoriteState.leaderboardSubView) {
-            FavoriteLeaderboardSubView.SUGGESTIONS -> {
-                FavoriteEntitySuggestionsView(
-                    entityType = activeEntityType,
-                    state = favoriteState,
-                    onApplySuggestion = { favoriteEntitiesViewModel.applySuggestion(it) },
-                    onDismissSuggestion = { favoriteEntitiesViewModel.dismissSuggestion(it) },
-                    onRestoreDismissed = { favoriteEntitiesViewModel.restoreDismissedSuggestions() },
-                    onReconnectSpotify = onReconnectSpotify,
-                    onBack = { favoriteEntitiesViewModel.closeLeaderboardSubView() },
-                )
-                return
-            }
-            FavoriteLeaderboardSubView.REORDER -> {
-                FavoriteEntityReorderView(
-                    entityType = activeEntityType,
-                    reorderState = favoriteState.reorderState,
-                    onRefreshPlan = { favoriteEntitiesViewModel.refreshReorderPlan(activeEntityType) },
-                    onExecutePlan = { favoriteEntitiesViewModel.executeReorderPlan() },
-                    onOpenSettings = {
-                        favoriteEntitiesViewModel.closeLeaderboardSubView()
-                        onNavigateToSettings()
-                    },
-                    onBack = { favoriteEntitiesViewModel.closeLeaderboardSubView() },
-                )
-                return
-            }
-            FavoriteLeaderboardSubView.BINARY_SEARCH_RANK -> {
-                EntityBinarySearchRankView(
-                    state = favoriteState.binarySearchState,
-                    topSongsByKey = if (activeEntityType == FavoriteEntityType.ALBUM) {
-                        favoriteState.albumTopSongsByKey
-                    } else {
-                        favoriteState.artistTopSongsByKey
-                    },
-                    scoreMetricsByKey = favoriteState.metricsFor(activeEntityType),
-                    onVote = { favoriteEntitiesViewModel.voteBinarySearch(it) },
-                    onSkip = { favoriteEntitiesViewModel.skipBinarySearchChallenger() },
-                    onUndoStep = { favoriteEntitiesViewModel.undoBinarySearchStep() },
-                    onUndoCompleted = { favoriteEntitiesViewModel.undoCompletedBinarySearch() },
-                    onDoneLocate = { favoriteEntitiesViewModel.finishBinarySearchAndLocate() },
-                    onCancel = { favoriteEntitiesViewModel.cancelBinarySearch() },
-                    onLoadEntityDetail = { favoriteEntitiesViewModel.loadEntityDetailSnapshot(it) },
-                    modifier = modifier,
-                )
-                return
-            }
-            FavoriteLeaderboardSubView.LIST -> Unit
-        }
-    }
 
     when (state.subView) {
         RankingsSubView.TIER1_AUTO_SORT -> {
@@ -421,117 +606,10 @@ fun RankingsScreen(
         }
     }
 
-    // Show Undo / informational snackbars for Albums & Artists actions
-    LaunchedEffect(favoriteState.notice?.id) {
-        val favNotice = favoriteState.notice ?: return@LaunchedEffect
-        snackbarHostState.currentSnackbarData?.dismiss()
-        val result = snackbarHostState.showSnackbar(
-            message = favNotice.message,
-            actionLabel = if (favNotice.showUndoDrag) "Undo" else null,
-            duration = if (favNotice.showUndoDrag) SnackbarDuration.Long else SnackbarDuration.Short,
-        )
-        if (result == SnackbarResult.ActionPerformed && favNotice.showUndoDrag) {
-            favoriteEntitiesViewModel.undoLastDragReorder()
-        } else {
-            favoriteEntitiesViewModel.dismissNotice()
-        }
-    }
-
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
-        if (selectedCategory != RankingCategoryTab.SONGS) {
-            val activeEntityType = if (selectedCategory == RankingCategoryTab.ALBUMS) {
-                FavoriteEntityType.ALBUM
-            } else {
-                FavoriteEntityType.ARTIST
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .widthIn(max = 720.dp)
-                    .padding(horizontal = 16.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Leaderboard",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = MaterialTheme.colorScheme.onBackground,
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        val entities = favoriteState.entitiesFor(activeEntityType)
-                        val inPl = entities.count { it.inPlaylist }
-                        Text(
-                            text = "${entities.size} ${activeEntityType.pluralLabel.lowercase()} · $inPl in playlist · ${entities.size - inPl} library candidates",
-                            style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    IconButton(
-                        onClick = onNavigateToSettings,
-                        modifier = Modifier.testTag("top_bar_settings_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = "Open Settings",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-
-                RankingCategorySubTabBar(
-                    selected = selectedCategory,
-                    onSelect = {
-                        onSelectCategory(it)
-                        favoriteEntitiesViewModel.closeLeaderboardSubView()
-                    },
-                    testTagPrefix = "leaderboard_subtab",
-                )
-
-                FavoriteEntityLeaderboardContent(
-                    entityType = activeEntityType,
-                    state = favoriteState,
-                    searchQuery = favoriteSearchQuery,
-                    resetToTopEpoch = resetToTopEpoch,
-                    onSelectFilter = { favoriteEntitiesViewModel.selectLeaderboardFilter(it) },
-                    onSelectSortMode = { favoriteEntitiesViewModel.selectLeaderboardSortMode(it) },
-                    onSearchChange = { favoriteEntitiesViewModel.updateLeaderboardSearch(it) },
-                    onToggleEditMode = { favoriteEntitiesViewModel.setEditMode(it) },
-                    onMoveEntity = { rows, from, to ->
-                        favoriteEntitiesViewModel.moveEntityInLeaderboard(activeEntityType, rows, from, to)
-                    },
-                    onUndoDrag = { favoriteEntitiesViewModel.undoLastDragReorder() },
-                    onOpenSuggestions = { favoriteEntitiesViewModel.openSuggestionsView() },
-                    onOpenReorder = { favoriteEntitiesViewModel.openReorderView(activeEntityType) },
-                    onSeedFavoritesOnly = {
-                        favoriteEntitiesViewModel.seedFavoritesOnly(
-                            wipeEntityLogs = false,
-                            targetType = activeEntityType,
-                        )
-                    },
-                    onSyncFavoritePlaylists = {
-                        favoriteEntitiesViewModel.syncFavoritePlaylists(targetType = activeEntityType)
-                    },
-                    onManualAddCandidate = { favoriteEntitiesViewModel.manualAddCandidateToPlaylist(it) },
-                    onNavigateToSettings = onNavigateToSettings,
-                    onReconnectSpotify = onReconnectSpotify,
-                    onRankEntity = { favoriteEntitiesViewModel.startBinarySearchRank(it) },
-                    onLocateEntity = { favoriteEntitiesViewModel.locateEntityInFullList(it) },
-                    onConsumePendingScroll = { favoriteEntitiesViewModel.consumePendingScroll() },
-                    onClearHighlight = { favoriteEntitiesViewModel.clearHighlight(it) },
-                    onLoadEntityRecentForm = { favoriteEntitiesViewModel.loadEntityRecentForm(it) },
-                    onSyncEntity = { favoriteEntitiesViewModel.syncTargetedEntity(it) },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        } else {
         val songsHeaderCount = remember(
             state.authState.needsScopeUpgrade,
             isMockMode,
@@ -1112,7 +1190,6 @@ fun RankingsScreen(
             },
             testTagPrefix = "songs_leaderboard",
         )
-        }
         }
 
         SnackbarHost(

@@ -18,6 +18,7 @@ import com.example.domain.MetadataEnrichmentState
 import com.example.domain.StatsAnalyticsEngine
 import com.example.domain.TrackFormCalculator
 import com.example.domain.TrackRecentForm
+import com.example.domain.throttleLatest
 import com.example.ui.rankings.TrackDetailSnapshot
 import com.example.ui.rankings.loadTrackDetailSnapshot
 import java.util.Locale
@@ -74,6 +75,7 @@ data class StatsUiState(
     val enrichment: MetadataEnrichmentState = MetadataEnrichmentState(),
     val creditsEnrichment: CreditsEnrichmentState = CreditsEnrichmentState(),
     val showTierBadges: Boolean = true,
+    val hasFavoriteEntities: Boolean = false,
     val isLoading: Boolean = true,
     val suggestedGenres: List<String> = DEFAULT_SUGGESTED_GENRES,
 ) {
@@ -106,6 +108,21 @@ class StatsViewModel(
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
+    private data class RawStatsInputs(
+        val tracks: List<TrackEloEntity>,
+        val plays: List<com.example.data.db.PlayEventEntity>,
+        val logs: List<com.example.data.db.ComparisonLogEntity>,
+        val sessions: List<com.example.data.db.RankingSessionEntity>,
+        val settings: com.example.data.store.AppSettings,
+    )
+
+    private val hasFavoriteEntitiesFlow = combine(
+        container.rankerDao.observeFavoriteEntityCount(FavoriteEntityType.ALBUM.dbValue),
+        container.rankerDao.observeFavoriteEntityCount(FavoriteEntityType.ARTIST.dbValue),
+    ) { albumCount, artistCount ->
+        (albumCount + artistCount) > 0
+    }
+
     private val rawDataFlow = combine(
         container.rankerDao.observeAllTracks(),
         container.rankerDao.observeAllPlayEvents(),
@@ -113,34 +130,52 @@ class StatsViewModel(
         container.rankerDao.observeAllSessions(),
         container.settingsStore.settingsFlow,
     ) { tracks, plays, logs, sessions, settings ->
-        val snapshot = StatsAnalyticsEngine.computeSnapshot(
-            tracks = tracks,
-            playEvents = plays,
-            comparisonLogs = logs,
-            sessions = sessions,
-            phase3Config = settings.phase3Config,
-            tierCount = settings.tierCount,
-            isSinglePlaylistMode = settings.isSinglePlaylistMode,
-            prunedSongComparisonsCount = settings.prunedSongComparisonsCount,
-        )
-        val libraryGenres = snapshot.genreRows.map { it.genreName }
-        val mergedSuggested = (libraryGenres + StatsUiState.DEFAULT_SUGGESTED_GENRES)
-            .distinctBy { it.lowercase() }
-        Triple(snapshot, !settings.isSinglePlaylistMode, mergedSuggested)
-    }.flowOn(Dispatchers.Default)
+        RawStatsInputs(tracks, plays, logs, sessions, settings)
+    }
+        .throttleLatest(STATS_RECOMPUTE_THROTTLE_MS)
+        .combine(hasFavoriteEntitiesFlow) { inputs, hasFavorites ->
+            val snapshot = StatsAnalyticsEngine.computeSnapshot(
+                tracks = inputs.tracks,
+                playEvents = inputs.plays,
+                comparisonLogs = inputs.logs,
+                sessions = inputs.sessions,
+                phase3Config = inputs.settings.phase3Config,
+                tierCount = inputs.settings.tierCount,
+                isSinglePlaylistMode = inputs.settings.isSinglePlaylistMode,
+                prunedSongComparisonsCount = inputs.settings.prunedSongComparisonsCount,
+            )
+            val libraryGenres = snapshot.genreRows.map { it.genreName }
+            val mergedSuggested = (libraryGenres + StatsUiState.DEFAULT_SUGGESTED_GENRES)
+                .distinctBy { it.lowercase() }
+            RawStatsBundle(
+                snapshot = snapshot,
+                showTiers = !inputs.settings.isSinglePlaylistMode,
+                hasFavorites = hasFavorites,
+                suggested = mergedSuggested,
+            )
+        }
+        .flowOn(Dispatchers.Default)
+
+    private data class RawStatsBundle(
+        val snapshot: LibraryStatsSnapshot,
+        val showTiers: Boolean,
+        val hasFavorites: Boolean,
+        val suggested: List<String>,
+    )
 
     val uiState: StateFlow<StatsUiState> = combine(
         rawDataFlow,
         container.genreMetadataResolver.state,
         container.songwriterMetadataResolver.state,
-    ) { (snapshot, showTiers, suggested), enrichment, creditsEnrichment ->
+    ) { bundle, enrichment, creditsEnrichment ->
         StatsUiState(
-            snapshot = snapshot,
+            snapshot = bundle.snapshot,
             enrichment = enrichment,
             creditsEnrichment = creditsEnrichment,
-            showTierBadges = showTiers,
+            showTierBadges = bundle.showTiers,
+            hasFavoriteEntities = bundle.hasFavorites,
             isLoading = false,
-            suggestedGenres = suggested,
+            suggestedGenres = bundle.suggested,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -157,6 +192,10 @@ class StatsViewModel(
         container.rankerDao.observeFavoriteEntities(FavoriteEntityType.ALBUM.dbValue),
         container.rankerDao.observeFavoriteEntities(FavoriteEntityType.ARTIST.dbValue),
     ) { tracks, albums, artists ->
+        Triple(tracks, albums, artists)
+    }
+        .throttleLatest(STATS_RECOMPUTE_THROTTLE_MS)
+        .combine(kotlinx.coroutines.flow.flowOf(Unit)) { (tracks, albums, artists), _ ->
         val rankedTracks = tracks
             .sortedWith(
                 compareByDescending<TrackEloEntity> { it.elo }
@@ -250,6 +289,10 @@ class StatsViewModel(
         container.genreMetadataResolver.cancelEnrichment()
     }
 
+    fun resumeMetadataEnrichment() {
+        container.genreMetadataResolver.resumeEnrichment()
+    }
+
     fun clearAutoTaggedGenres() {
         viewModelScope.launch {
             val cleared = runCatching {
@@ -269,6 +312,10 @@ class StatsViewModel(
 
     fun cancelCreditsEnrichment() {
         container.songwriterMetadataResolver.cancelEnrichment()
+    }
+
+    fun resumeCreditsEnrichment() {
+        container.songwriterMetadataResolver.resumeEnrichment()
     }
 
     fun clearSongCredits() {
@@ -392,5 +439,9 @@ class StatsViewModel(
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return StatsViewModel(container) as T
         }
+    }
+
+    companion object {
+        private const val STATS_RECOMPUTE_THROTTLE_MS = 1_500L
     }
 }

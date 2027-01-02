@@ -52,6 +52,7 @@ class SpotifyRankerApp : Application(), ImageLoaderFactory {
                 container.artworkPreloader.warmAllLibraryArtwork(
                     rankerDao = container.rankerDao,
                     silentIfOffline = true,
+                    wifiOnly = true,
                 )
             }
         }

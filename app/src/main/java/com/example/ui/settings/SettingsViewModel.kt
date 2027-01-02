@@ -41,6 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -103,6 +104,7 @@ class SettingsViewModel(
     private val pendingImportPreview = MutableStateFlow<BackupPreview?>(null)
     private val statusFeedback = MutableStateFlow<SettingsStatusFeedback?>(null)
     private val driveUiState = MutableStateFlow(DriveBackupUiState())
+    val drivePromptState: StateFlow<DriveBackupUiState> = driveUiState.asStateFlow()
 
     private var stagedAwaitingConsent: StagedDriveBackup? = null
     private var lastAutoCheckDayKey: String? = null

@@ -35,6 +35,7 @@ import com.example.domain.RepresentativeTrackPick
 import com.example.domain.Tier1ReorderProgress
 import com.example.domain.TrackFormCalculator
 import com.example.domain.TrackRecentForm
+import com.example.domain.throttleLatest
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -517,8 +518,9 @@ class FavoriteEntitiesViewModel(
         val notice: EntityNotice?,
     )
 
-    // Computed ONLY when track_elo changes — never recomputed while voting on albums or artists
+    // Computed ONLY when track_elo changes — throttled so rapid bursts coalesce without thrashing CPU
     private val trackTopSongsFlow = container.rankerDao.observeAllTracks()
+        .throttleLatest(1_200L)
         .map { tracks ->
             val tracksByElo = tracks.sortedByDescending { it.elo }
             val albumTopMap = HashMap<String, MutableList<String>>()

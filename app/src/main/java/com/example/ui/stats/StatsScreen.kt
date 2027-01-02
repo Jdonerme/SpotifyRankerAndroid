@@ -27,6 +27,8 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -41,6 +43,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -108,7 +111,6 @@ fun StatsScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val lookupCatalog by viewModel.lookupCatalog.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.statusBanner.collectAsStateWithLifecycle()
     val studio = LocalStudioColors.current
     val scope = rememberCoroutineScope()
@@ -258,9 +260,7 @@ fun StatsScreen(
                 }
             }
 
-            val hasAnyCatalogData = snapshot.totalTracks > 0 ||
-                lookupCatalog.albums.isNotEmpty() ||
-                lookupCatalog.artists.isNotEmpty()
+            val hasAnyCatalogData = snapshot.totalTracks > 0 || state.hasFavoriteEntities
             if (!hasAnyCatalogData && !state.isLoading) {
                 Box(
                     modifier = Modifier
@@ -292,6 +292,25 @@ fun StatsScreen(
                             )
                         }
                     }
+                }
+            } else if (activeSubTab == StatsSubTab.LOOKUP) {
+                val lookupCatalog by viewModel.lookupCatalog.collectAsStateWithLifecycle()
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("stats_main_list"),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    statsLookupItems(
+                        catalog = lookupCatalog,
+                        query = lookupQuery,
+                        category = lookupCategory,
+                        onQueryChange = { lookupQuery = it },
+                        onCategoryChange = { lookupCategory = it },
+                        onTrackClick = ::openTrackDetail,
+                        onEntityClick = ::openEntityDetail,
+                    )
                 }
             } else {
                 LazyColumn(
@@ -326,6 +345,7 @@ fun StatsScreen(
                                     enrichment = state.enrichment,
                                     onOpenEnrichDialog = { showEnrichDialog = true },
                                     onCancelEnrich = { viewModel.cancelMetadataEnrichment() },
+                                    onResumeEnrich = { viewModel.resumeMetadataEnrichment() },
                                 )
                             }
                             item(key = "top_genres_card") {
@@ -354,6 +374,7 @@ fun StatsScreen(
                                     enrichment = state.creditsEnrichment,
                                     onOpenDialog = { showCreditsEnrichDialog = true },
                                     onCancel = { viewModel.cancelCreditsEnrichment() },
+                                    onResume = { viewModel.resumeCreditsEnrichment() },
                                 )
                             }
                             item(key = "top_credits_card") {
@@ -404,17 +425,7 @@ fun StatsScreen(
                             }
                         }
 
-                        StatsSubTab.LOOKUP -> {
-                            statsLookupItems(
-                                catalog = lookupCatalog,
-                                query = lookupQuery,
-                                category = lookupCategory,
-                                onQueryChange = { lookupQuery = it },
-                                onCategoryChange = { lookupCategory = it },
-                                onTrackClick = ::openTrackDetail,
-                                onEntityClick = ::openEntityDetail,
-                            )
-                        }
+                        StatsSubTab.LOOKUP -> Unit
                     }
                 }
             }
@@ -758,9 +769,37 @@ private fun MetadataEnrichCard(
     enrichment: MetadataEnrichmentState,
     onOpenEnrichDialog: () -> Unit,
     onCancelEnrich: () -> Unit,
+    onResumeEnrich: () -> Unit,
 ) {
     val studio = LocalStudioColors.current
-    StudioCard {
+    StudioCard(
+        borderColor = when {
+            enrichment.isRunning -> studio.sky.copy(alpha = 0.5f)
+            enrichment.isPaused -> studio.amber.copy(alpha = 0.45f)
+            else -> studio.border
+        },
+    ) {
+        if (enrichment.isRunning || enrichment.isPaused) {
+            val badgeColor = if (enrichment.isRunning) studio.sky else studio.amber
+            val badgeContainer = if (enrichment.isRunning) studio.skyContainer else studio.amberContainer
+            val badgeLabel = if (enrichment.isRunning) "RUNNING IN BACKGROUND" else "PAUSED · PROGRESS SAVED"
+            Surface(
+                color = badgeContainer,
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.4f)),
+            ) {
+                Text(
+                    text = badgeLabel,
+                    style = MonoTabularStyle.copy(
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = badgeColor,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -775,35 +814,62 @@ private fun MetadataEnrichCard(
                 Text(
                     text = "${snapshot.taggedTracksCount}/${snapshot.totalTracks} genres · ${snapshot.releaseYearTracksCount}/${snapshot.totalTracks} release years",
                     style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
-                    color = if (enrichment.isRunning) studio.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = when {
+                        enrichment.isRunning -> studio.sky
+                        enrichment.isPaused -> studio.amber
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                 )
             }
-            if (enrichment.isRunning) {
-                OutlinedButton(
-                    onClick = onCancelEnrich,
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("stats_cancel_enrich_button"),
-                ) {
-                    Icon(Icons.Outlined.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Pause")
+            Spacer(modifier = Modifier.width(8.dp))
+            when {
+                enrichment.isRunning -> {
+                    OutlinedButton(
+                        onClick = onCancelEnrich,
+                        border = BorderStroke(1.dp, studio.sky.copy(alpha = 0.6f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = studio.sky),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("stats_cancel_enrich_button"),
+                    ) {
+                        Icon(Icons.Rounded.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Pause")
+                    }
                 }
-            } else {
-                Button(
-                    onClick = onOpenEnrichDialog,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = studio.emerald,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("stats_fetch_genres_button"),
-                ) {
-                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (snapshot.taggedTracksCount == 0) "Fetch Genres" else "Enrich")
+                enrichment.isPaused -> {
+                    Button(
+                        onClick = onResumeEnrich,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = studio.emerald,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("stats_resume_genres_button"),
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Resume")
+                    }
+                }
+                else -> {
+                    Button(
+                        onClick = onOpenEnrichDialog,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = studio.emerald,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("stats_fetch_genres_button"),
+                    ) {
+                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (snapshot.taggedTracksCount == 0) "Fetch Genres" else "Enrich")
+                    }
                 }
             }
         }
@@ -817,7 +883,7 @@ private fun MetadataEnrichCard(
             }
             LinearProgressIndicator(
                 progress = { frac },
-                color = studio.emerald,
+                color = studio.sky,
                 trackColor = studio.surfaceElevated,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -831,6 +897,19 @@ private fun MetadataEnrichCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = if (enrichment.isError) studio.rose else MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        if (enrichment.isPaused) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(
+                    onClick = onOpenEnrichDialog,
+                    modifier = Modifier.testTag("stats_genres_options_button"),
+                ) {
+                    Text("Options / Clear…", style = MaterialTheme.typography.labelMedium)
+                }
+            }
         }
     }
 }

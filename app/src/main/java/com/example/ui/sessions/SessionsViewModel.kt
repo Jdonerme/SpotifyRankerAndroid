@@ -154,6 +154,13 @@ data class ArenaState(
     val completionSummary: ArenaCompletionSummary? = null,
 )
 
+data class ArenaChromeState(
+    val tierDisplayLabels: Map<Int, String> = mapOf(1 to "T1", 2 to "T2", 3 to "T3", 4 to "T4"),
+    val tierCounts: Map<Int, Int> = emptyMap(),
+    val tierCount: Int = AppSettings.DEFAULT_TIER_COUNT,
+    val isSinglePlaylistMode: Boolean = false,
+)
+
 data class PastSessionDetail(
     val session: RankingSessionEntity,
     val tracks: List<TrackEloEntity>,
@@ -332,6 +339,36 @@ class SessionsViewModel(
             resolveTierDisplayLabels(settings, snapshots, manifest)
         }
     }
+
+    /**
+     * Lightweight metadata flow consumed inside [PairwiseArenaView] so active voting never keeps
+     * the heavier [sessionsDataFlow] (play-event grouping & session preview track loading) running.
+     */
+    val arenaChromeState: StateFlow<ArenaChromeState> = combine(
+        container.settingsStore.settingsFlow
+            .map { it.tierCount to it.isSinglePlaylistMode }
+            .distinctUntilChanged(),
+        container.rankerDao.observeTierCounts().distinctUntilChanged(),
+        tierLabelsFlow,
+    ) { (tierCount, isSinglePlaylist), tierRows, tierLabels ->
+        val countsByTier = tierRows.associate { it.currentTier to it.trackCount }
+        ArenaChromeState(
+            tierDisplayLabels = tierLabels,
+            tierCounts = mapOf(
+                1 to (countsByTier[1] ?: 0),
+                2 to (countsByTier[2] ?: 0),
+                3 to (countsByTier[3] ?: 0),
+                4 to (countsByTier[4] ?: 0),
+            ),
+            tierCount = tierCount,
+            isSinglePlaylistMode = isSinglePlaylist,
+        )
+    }.flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = ArenaChromeState(),
+        )
 
     val uiState: StateFlow<SessionsUiState> = combine(
         summaryFlow,

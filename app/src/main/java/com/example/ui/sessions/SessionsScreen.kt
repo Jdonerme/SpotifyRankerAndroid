@@ -87,15 +87,12 @@ fun SessionsScreen(
     onOpenHelp: (GuideTopicId) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
     val songArena by viewModel.activeArenaState.collectAsStateWithLifecycle()
     val snippetState by viewModel.snippetPlaybackState.collectAsStateWithLifecycle()
-    val favoriteState by favoriteEntitiesViewModel.uiState.collectAsStateWithLifecycle()
     val favoriteArena by favoriteEntitiesViewModel.activeArenaState.collectAsStateWithLifecycle()
-    val studio = LocalStudioColors.current
     var selectedCategory by remember { mutableStateOf(RankingCategoryTab.SONGS) }
 
-    // Switch into Album/Artist Pairwise Arena when active (observed directly for zero-latency card swaps)
+    // Switch into Album/Artist Pairwise Arena when active (zero song-hub or favorite-hub DB flows active)
     if (favoriteArena.activeType != null) {
         EntityPairwiseArenaView(
             arena = favoriteArena,
@@ -112,13 +109,14 @@ fun SessionsScreen(
     // Switch cleanly into the Pairwise Arena or Ordered List Ranker when active
     when (songArena.mode) {
         ActiveRankingMode.QUICK_COMPARE, ActiveRankingMode.SESSION_BURST -> {
+            val arenaChrome by viewModel.arenaChromeState.collectAsStateWithLifecycle()
             PairwiseArenaView(
                 arena = songArena,
                 snippetState = snippetState,
-                tierDisplayLabels = state.tierDisplayLabels,
-                tierCounts = state.tierCounts,
-                tierCount = state.settings.tierCount,
-                isSinglePlaylistMode = state.settings.isSinglePlaylistMode,
+                tierDisplayLabels = arenaChrome.tierDisplayLabels,
+                tierCounts = arenaChrome.tierCounts,
+                tierCount = arenaChrome.tierCount,
+                isSinglePlaylistMode = arenaChrome.isSinglePlaylistMode,
                 onSwitchQuickCompareScope = { viewModel.switchQuickCompareScopeInArena(it) },
                 onVote = { viewModel.recordComparison(it) },
                 onSkip = { viewModel.skipCurrentMatchup() },
@@ -157,6 +155,173 @@ fun SessionsScreen(
         ActiveRankingMode.HUB -> Unit
     }
 
+    if (selectedCategory != RankingCategoryTab.SONGS) {
+        FavoriteRankHubHost(
+            selectedCategory = selectedCategory,
+            onSelectCategory = { selectedCategory = it },
+            favoriteEntitiesViewModel = favoriteEntitiesViewModel,
+            onNavigateToRankings = onNavigateToRankings,
+            onNavigateToSettings = onNavigateToSettings,
+            onOpenHelp = onOpenHelp,
+            modifier = modifier,
+        )
+    } else {
+        SongsRankHubHost(
+            selectedCategory = selectedCategory,
+            onSelectCategory = { selectedCategory = it },
+            viewModel = viewModel,
+            onNavigateToRankings = onNavigateToRankings,
+            onNavigateToSettings = onNavigateToSettings,
+            onReconnectSpotify = onReconnectSpotify,
+            onOpenHelp = onOpenHelp,
+            modifier = modifier,
+        )
+    }
+}
+
+@Composable
+private fun FavoriteRankHubHost(
+    selectedCategory: RankingCategoryTab,
+    onSelectCategory: (RankingCategoryTab) -> Unit,
+    favoriteEntitiesViewModel: FavoriteEntitiesViewModel,
+    onNavigateToRankings: (RankingCategoryTab) -> Unit,
+    onNavigateToSettings: () -> Unit,
+    onOpenHelp: (GuideTopicId) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val favoriteState by favoriteEntitiesViewModel.uiState.collectAsStateWithLifecycle()
+    val studio = LocalStudioColors.current
+    val entityType = if (selectedCategory == RankingCategoryTab.ALBUMS) {
+        FavoriteEntityType.ALBUM
+    } else {
+        FavoriteEntityType.ARTIST
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("sessions_hub_screen"),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 720.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(key = "header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Rank",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = when (selectedCategory) {
+                                RankingCategoryTab.ALBUMS ->
+                                    "${favoriteState.albums.size} albums · ${favoriteState.albumComparisonsCount} pairwise matches"
+                                else ->
+                                    "${favoriteState.artists.size} artists · ${favoriteState.artistComparisonsCount} pairwise matches"
+                            },
+                            style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    InlineHelpButton(
+                        topicId = GuideTopicId.SESSION_RANKING,
+                        onOpenHelp = onOpenHelp,
+                        contentDescription = "Learn about Listening Sessions and Quick Compare",
+                    )
+                    IconButton(
+                        onClick = onNavigateToSettings,
+                        modifier = Modifier.testTag("top_bar_settings_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = "Open Settings",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            item(key = "category_subtabs") {
+                RankingCategorySubTabBar(
+                    selected = selectedCategory,
+                    onSelect = onSelectCategory,
+                    testTagPrefix = "rank_subtab",
+                )
+            }
+
+            val favNotice = favoriteState.notice
+            if (favNotice != null) {
+                item(key = "fav_notice_${favNotice.id}") {
+                    StudioCard(
+                        containerColor = if (favNotice.isError) MaterialTheme.colorScheme.errorContainer else studio.emeraldContainer,
+                        borderColor = (if (favNotice.isError) MaterialTheme.colorScheme.error else studio.emerald).copy(alpha = 0.4f),
+                        contentPadding = 12.dp,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = favNotice.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (favNotice.isError) MaterialTheme.colorScheme.onErrorContainer else studio.emerald,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(onClick = { favoriteEntitiesViewModel.dismissNotice() }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Dismiss message",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            item(key = "favorite_rank_hub_${entityType.name}") {
+                FavoriteEntityRankHub(
+                    entityType = entityType,
+                    state = favoriteState,
+                    onSeedFavoritesOnly = {
+                        favoriteEntitiesViewModel.seedFavoritesOnly(
+                            wipeEntityLogs = false,
+                            targetType = entityType,
+                        )
+                    },
+                    onSelectScope = { favoriteEntitiesViewModel.selectCompareScope(entityType, it) },
+                    onStartCompare = { favoriteEntitiesViewModel.startPairwiseArena(entityType, it) },
+                    onOpenLeaderboard = onNavigateToRankings,
+                    onNavigateToSettings = onNavigateToSettings,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SongsRankHubHost(
+    selectedCategory: RankingCategoryTab,
+    onSelectCategory: (RankingCategoryTab) -> Unit,
+    viewModel: SessionsViewModel,
+    onNavigateToRankings: (RankingCategoryTab) -> Unit,
+    onNavigateToSettings: () -> Unit,
+    onReconnectSpotify: () -> Unit,
+    onOpenHelp: (GuideTopicId) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val studio = LocalStudioColors.current
     val isMockMode = state.settings.mockDevModeEnabled
     val canSyncHistory = state.seededTrackCount > 0 && (
         isMockMode || (state.authState.isConnected && state.authState.hasRecentlyPlayedScope)
@@ -189,14 +354,7 @@ fun SessionsScreen(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = when (selectedCategory) {
-                                RankingCategoryTab.SONGS ->
-                                    "${state.totalComparisonsCount} lifetime comparisons · Quick Compare & listening sessions"
-                                RankingCategoryTab.ALBUMS ->
-                                    "${favoriteState.albums.size} albums · ${favoriteState.albumComparisonsCount} pairwise matches"
-                                RankingCategoryTab.ARTISTS ->
-                                    "${favoriteState.artists.size} artists · ${favoriteState.artistComparisonsCount} pairwise matches"
-                            },
+                            text = "${state.totalComparisonsCount} lifetime comparisons · Quick Compare & listening sessions",
                             style = MonoTabularStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -222,63 +380,11 @@ fun SessionsScreen(
             item(key = "category_subtabs") {
                 RankingCategorySubTabBar(
                     selected = selectedCategory,
-                    onSelect = { selectedCategory = it },
+                    onSelect = onSelectCategory,
                     testTagPrefix = "rank_subtab",
                 )
             }
 
-            if (selectedCategory != RankingCategoryTab.SONGS) {
-                val entityType = if (selectedCategory == RankingCategoryTab.ALBUMS) {
-                    FavoriteEntityType.ALBUM
-                } else {
-                    FavoriteEntityType.ARTIST
-                }
-                val favNotice = favoriteState.notice
-                if (favNotice != null) {
-                    item(key = "fav_notice_${favNotice.id}") {
-                        StudioCard(
-                            containerColor = if (favNotice.isError) MaterialTheme.colorScheme.errorContainer else studio.emeraldContainer,
-                            borderColor = (if (favNotice.isError) MaterialTheme.colorScheme.error else studio.emerald).copy(alpha = 0.4f),
-                            contentPadding = 12.dp,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = favNotice.message,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (favNotice.isError) MaterialTheme.colorScheme.onErrorContainer else studio.emerald,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                IconButton(onClick = { favoriteEntitiesViewModel.dismissNotice() }) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Dismiss message",
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                item(key = "favorite_rank_hub_${entityType.name}") {
-                    FavoriteEntityRankHub(
-                        entityType = entityType,
-                        state = favoriteState,
-                        onSeedFavoritesOnly = {
-                            favoriteEntitiesViewModel.seedFavoritesOnly(
-                                wipeEntityLogs = false,
-                                targetType = entityType,
-                            )
-                        },
-                        onSelectScope = { favoriteEntitiesViewModel.selectCompareScope(entityType, it) },
-                        onStartCompare = { favoriteEntitiesViewModel.startPairwiseArena(entityType, it) },
-                        onOpenLeaderboard = onNavigateToRankings,
-                        onNavigateToSettings = onNavigateToSettings,
-                    )
-                }
-            } else {
             // Status / Error Banner
             if (!state.statusMessage.isNullOrBlank()) {
                 item(key = "status_banner") {
@@ -664,7 +770,6 @@ fun SessionsScreen(
                         )
                     }
                 }
-            }
             }
 
             item(key = "bottom_spacer") {
