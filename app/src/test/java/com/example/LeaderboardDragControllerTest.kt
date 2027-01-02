@@ -125,6 +125,37 @@ class LeaderboardDragControllerTest {
     }
 
     @Test
+    fun directionReversal_startsSlowerAndRampsOverLongerPrecisionWindow() {
+        assertTrue(LeaderboardDragController.isDirectionReversal(lastNonZeroDirection = -1, targetDirection = 1))
+        assertTrue(LeaderboardDragController.isDirectionReversal(lastNonZeroDirection = 1, targetDirection = -1))
+        assertTrue(!LeaderboardDragController.isDirectionReversal(lastNonZeroDirection = -1, targetDirection = -1))
+        assertTrue(!LeaderboardDragController.isDirectionReversal(lastNonZeroDirection = 0, targetDirection = 1))
+
+        val cardHeight = 180f
+        val normalAtStart = LeaderboardDragController.computeProgressiveRampMultiplier(0f, cardHeight, isReversal = false)
+        val reversalAtStart = LeaderboardDragController.computeProgressiveRampMultiplier(0f, cardHeight, isReversal = true)
+        val reversalAtTwoCards = LeaderboardDragController.computeProgressiveRampMultiplier(cardHeight * 2f, cardHeight, isReversal = true)
+        val reversalAtSevenCards = LeaderboardDragController.computeProgressiveRampMultiplier(cardHeight * 7f, cardHeight, isReversal = true)
+
+        assertTrue(
+            "Expected reversal start multiplier ($reversalAtStart) to be much lower than normal ($normalAtStart)",
+            reversalAtStart < normalAtStart * 0.25f,
+        )
+        assertTrue(
+            "Expected reversal at 2 cards ($reversalAtTwoCards) to stay gently damped (< 20% speed) for overshoot correction",
+            reversalAtTwoCards < 0.20f && reversalAtTwoCards > reversalAtStart,
+        )
+        assertEquals(1.0f, reversalAtSevenCards, 0.001f)
+
+        val normalStep1 = LeaderboardDragController.smoothAutoScrollVelocity(0f, 40f, dtFactor = 1f, isReversal = false)
+        val reversalStep1 = LeaderboardDragController.smoothAutoScrollVelocity(0f, 40f, dtFactor = 1f, isReversal = true)
+        assertTrue(
+            "Expected much gentler initial acceleration on direction reversal ($reversalStep1 < $normalStep1)",
+            reversalStep1 > 0f && reversalStep1 < normalStep1 * 0.35f,
+        )
+    }
+
+    @Test
     fun computeSwapTargetIndex_handlesOffscreenRecycledPlaceholderDuringAutoScroll() {
         // Dragged item started at index 24 (now recycled off-screen below).
         // Viewport currently shows rows 5..9 while scrolling upward.
@@ -264,6 +295,53 @@ class LeaderboardDragControllerTest {
         assertTrue(
             "Expected outer edge speed to remain gentle for precision nudges, got $leaderboardMildEdge",
             leaderboardMildEdge < 0f && leaderboardMildEdge > -5f,
+        )
+    }
+
+    @Test
+    fun computeAutoScrollSpeedPx_sessionCurveIsSlowerAcrossBoardAndCappedAtTopEnd() {
+        val defaultMid = LeaderboardDragController.computeAutoScrollSpeedPx(
+            pointerViewportY = 750f,
+            viewportHeightPx = 800f,
+            edgeZonePx = 100f,
+            cardCenterY = 730f,
+            cardHeightPx = 80f,
+        )
+        val sessionMid = LeaderboardDragController.computeAutoScrollSpeedPx(
+            pointerViewportY = 750f,
+            viewportHeightPx = 800f,
+            edgeZonePx = 100f,
+            cardCenterY = 730f,
+            cardHeightPx = 80f,
+            maxScrollBoostPx = LeaderboardDragController.SESSION_MAX_SCROLL_BOOST_PX,
+            minScrollSpeedPx = LeaderboardDragController.SESSION_MIN_SCROLL_SPEED_PX,
+            maxEdgePenetration = LeaderboardDragController.SESSION_MAX_EDGE_PENETRATION,
+        )
+        assertTrue(
+            "Expected session mid-edge speed ($sessionMid) to remain slower than default ($defaultMid)",
+            sessionMid > 0f && sessionMid < defaultMid * 0.85f,
+        )
+
+        val defaultTopEnd = LeaderboardDragController.computeAutoScrollSpeedPx(
+            pointerViewportY = 860f,
+            viewportHeightPx = 800f,
+            edgeZonePx = 100f,
+            cardCenterY = 760f,
+            cardHeightPx = 80f,
+        )
+        val sessionTopEnd = LeaderboardDragController.computeAutoScrollSpeedPx(
+            pointerViewportY = 860f,
+            viewportHeightPx = 800f,
+            edgeZonePx = 100f,
+            cardCenterY = 760f,
+            cardHeightPx = 80f,
+            maxScrollBoostPx = LeaderboardDragController.SESSION_MAX_SCROLL_BOOST_PX,
+            minScrollSpeedPx = LeaderboardDragController.SESSION_MIN_SCROLL_SPEED_PX,
+            maxEdgePenetration = LeaderboardDragController.SESSION_MAX_EDGE_PENETRATION,
+        )
+        assertTrue(
+            "Expected session top-end speed ($sessionTopEnd) to sit cleanly between old slow cap and default ($defaultTopEnd)",
+            sessionTopEnd in 50f..70f && sessionTopEnd < defaultTopEnd * 0.65f,
         )
     }
 

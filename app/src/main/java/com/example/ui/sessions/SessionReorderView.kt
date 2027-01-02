@@ -71,6 +71,7 @@ import com.example.ui.components.formatElo
 import com.example.ui.components.formatSignedDelta
 import com.example.ui.rankings.FloatingDragOverlay
 import com.example.ui.rankings.leaderboardDragGestureHost
+import com.example.ui.rankings.LeaderboardDragController
 import com.example.ui.rankings.rememberLeaderboardDragController
 import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.MonoTabularStyle
@@ -111,6 +112,9 @@ fun SessionReorderView(
         lazyListState = listState,
         keyOf = { it.trackId },
         onCommit = onCommitDragMove,
+        maxScrollBoostPx = LeaderboardDragController.SESSION_MAX_SCROLL_BOOST_PX,
+        minScrollSpeedPx = LeaderboardDragController.SESSION_MIN_SCROLL_SPEED_PX,
+        maxEdgePenetration = LeaderboardDragController.SESSION_MAX_EDGE_PENETRATION,
     )
 
     val haptic = LocalHapticFeedback.current
